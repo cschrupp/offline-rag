@@ -494,6 +494,7 @@ export type ConversationTurnResponse = {
   citations: WorkspaceCitation[];
   answer_blocks: AnswerBlock[];
   recovery_diagnostics?: ConversationRecoveryDiagnostics;
+  recovery_notice?: string;
   memory_recall?: boolean;
   memory_contributors?: {
     record_id: string;

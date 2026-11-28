@@ -107,6 +107,7 @@ class BoundSnapshotQueryOutcome:
     answer_blocks: list[dict[str, Any]]
     abstention_reason: str | None
     recovery_diagnostics: dict[str, int | bool] | None = None
+    transient_generation_recovered: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -327,6 +328,7 @@ def _execute_snapshot_query(
         retrieval_question=retrieval_question,
         answer_intent=answer_intent,
         checkpoint=checkpoint,
+        remaining_seconds=(None if control is None else control.remaining_seconds),
         document_ids=document_ids,
     )
 
@@ -611,6 +613,14 @@ def run_bound_snapshot_query(
                 _recovery_diagnostics(result)
                 if result is not None and status != "answered"
                 else None
+            ),
+            transient_generation_recovered=bool(
+                result is not None
+                and isinstance(result.diagnostics, dict)
+                and isinstance(result.diagnostics.get("trace_diagnostics"), dict)
+                and result.diagnostics["trace_diagnostics"].get(
+                    "recovered_after_local_runner_reset"
+                )
             ),
         )
     finally:

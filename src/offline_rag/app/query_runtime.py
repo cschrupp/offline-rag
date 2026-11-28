@@ -27,6 +27,7 @@ from offline_rag.rerank.retrieve import HybridRerankRetriever
 
 ResourcesProvider = Callable[[], Any]
 CheckpointFn = Callable[[str], None]
+RemainingSecondsFn = Callable[[], float]
 
 
 @dataclass
@@ -55,6 +56,7 @@ class _SnapshotQueryRuntimeEntry:
         retrieval_question: str | None = None,
         answer_intent: str | None = None,
         checkpoint: CheckpointFn | None = None,
+        remaining_seconds: RemainingSecondsFn | None = None,
         document_ids: frozenset[str] | None = None,
     ) -> GroundedAnswerResult:
         if self.closed:
@@ -62,7 +64,9 @@ class _SnapshotQueryRuntimeEntry:
         binding = self.binding
         # Dual-question path (A2-D05a): retrieval_question drives assembly;
         # answer_intent drives generation. Single question keeps legacy /query.
-        retrieval = (retrieval_question if retrieval_question is not None else question) or ""
+        retrieval = (
+            retrieval_question if retrieval_question is not None else question
+        ) or ""
         intent = (answer_intent if answer_intent is not None else question) or ""
         return self.orchestrator.run_grounded_query_core(
             retrieval_question=retrieval,
@@ -78,6 +82,7 @@ class _SnapshotQueryRuntimeEntry:
             corpus_id=binding.corpus_id,
             document_ids=document_ids,
             checkpoint=checkpoint,
+            remaining_seconds=remaining_seconds,
             product_v2=True,
         )
 
@@ -123,6 +128,7 @@ class SnapshotQueryRuntimeHandle:
         retrieval_question: str | None = None,
         answer_intent: str | None = None,
         checkpoint: CheckpointFn | None = None,
+        remaining_seconds: RemainingSecondsFn | None = None,
         document_ids: frozenset[str] | None = None,
     ) -> GroundedAnswerResult:
         return self._entry.answer(
@@ -130,6 +136,7 @@ class SnapshotQueryRuntimeHandle:
             retrieval_question=retrieval_question,
             answer_intent=answer_intent,
             checkpoint=checkpoint,
+            remaining_seconds=remaining_seconds,
             document_ids=document_ids,
         )
 
@@ -144,7 +151,9 @@ class QueryRuntimeCache:
     _entries: dict[tuple[str, str], _SnapshotQueryRuntimeEntry] = field(
         default_factory=dict, init=False
     )
-    _current_snapshot_by_corpus: dict[str, str] = field(default_factory=dict, init=False)
+    _current_snapshot_by_corpus: dict[str, str] = field(
+        default_factory=dict, init=False
+    )
     _closed: bool = field(default=False, init=False)
     build_counts: dict[tuple[str, str], int] = field(default_factory=dict, init=False)
 

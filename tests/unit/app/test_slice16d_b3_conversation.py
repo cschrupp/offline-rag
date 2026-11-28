@@ -339,6 +339,12 @@ def test_resolver_exact_json_only_fail_closed() -> None:
         "What tools are used for forcible entry?",
         "What is the purpose of forcible entry in firefighting?",
         "Explain the main principles of forcible entry.",
+        "Describe the naturalistic decision method.",
+        "What does ALVESCOUP stand for?",
+        "What does WALLACE WAS HOT stand for?",
+        "What does WASSPOC stand for?",
+        "What is SCBA?",
+        "Compare naturalistic and classical decision-making.",
     ],
 )
 def test_explicit_topic_questions_are_eligible_for_history_bypass(
@@ -352,6 +358,11 @@ def test_explicit_topic_questions_are_eligible_for_history_bypass(
     [
         "What cues does the decision maker use?",
         "What cues does the decision maker use in this situation?",
+        "What are the advantages and limitations of these tools?",
+        "What does the second method involve?",
+        "Explain the other approach.",
+        "Can you simplify that?",
+        "How does it work?",
         "What did we decide about forcible entry?",
         "Explain this in simple terms.",
         "Summarize that.",
@@ -764,21 +775,39 @@ def test_clarification_required_no_query_trace(tmp_path: Path) -> None:
         assert ctrace.status == "clarification_required"
 
 
+@pytest.mark.parametrize(
+    "question",
+    [
+        "Describe the naturalistic decision method.",
+        "What does ALVESCOUP stand for?",
+        "What does WALLACE WAS HOT stand for?",
+        "What does WASSPOC stand for?",
+        "What is SCBA?",
+        "What tools are used for forcible entry?",
+        "Compare naturalistic and classical decision-making.",
+    ],
+)
 def test_explicit_standalone_topic_bypasses_resolver_with_history(
     tmp_path: Path,
+    question: str,
 ) -> None:
     with _conversation_client(tmp_path) as (client, runtime, captures, _generator):
         wid, alpha_sid, _, _ = _seed_workspace(client)
         captures["generator_requests"].clear()
-        question = "What do the selected documents say about forcible entry?"
         response = client.post(
             f"/v1/workspaces/{wid}/conversation/turn",
             json={
                 "question": question,
                 "source_ids": [alpha_sid],
                 "prior_turns": [
-                    {"role": "user", "text": "What is NDM?"},
-                    {"role": "assistant", "text": "A decision approach."},
+                    {"role": "user", "text": "How do I prepare a pasta sauce?"},
+                    {"role": "assistant", "text": "Start with olive oil."},
+                    {"role": "user", "text": "What is the history of chess?"},
+                    {"role": "assistant", "text": "Chess developed over centuries."},
+                    {"role": "user", "text": "Explain basic color theory."},
+                    {"role": "assistant", "text": "Color relationships guide design."},
+                    {"role": "user", "text": "How do seasons affect gardens?"},
+                    {"role": "assistant", "text": "Plant timing depends on climate."},
                 ],
             },
         )
@@ -797,10 +826,89 @@ def test_explicit_standalone_topic_bypasses_resolver_with_history(
             body["conversation_trace_id"]
         )
         assert trace is not None
-        assert trace.prior_turn_count == 2
+        assert trace.prior_turn_count == 8
         assert trace.resolver_invoked is False
         assert trace.resolver_outcome == "bypassed"
         assert trace.context_used is False
+
+
+def test_transient_local_generation_reset_retries_same_request_once(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from offline_rag.app.traces import ProductTraceStore
+    from offline_rag.app.workspace.memory import WorkspaceMemory
+
+    with _conversation_client(tmp_path) as (client, runtime, captures, generator):
+        workspace_id, source_id, _, _ = _seed_workspace(client)
+        WorkspaceMemory(runtime.settings, workspace_id).set_enabled(True)
+        capture_calls: list[str] = []
+        original_capture = WorkspaceMemory.capture
+
+        def capture_once(self, *, event_id: str, **kwargs):
+            capture_calls.append(event_id)
+            return original_capture(self, event_id=event_id, **kwargs)
+
+        monkeypatch.setattr(WorkspaceMemory, "capture", capture_once)
+        original_generate = generator.generate
+        seen_requests = []
+
+        def fail_once(request):
+            seen_requests.append(request)
+            if len(seen_requests) == 1:
+                raise OpenAICompatibleGeneratorError(
+                    "generator HTTP 500",
+                    failure_reason="local_runner_connection_reset",
+                    http_status=500,
+                    safe_detail="ollama_local_runner_connection_reset",
+                )
+            return original_generate(request)
+
+        def retry_same(request, *, timeout_seconds):
+            assert request is seen_requests[0]
+            assert 0 < timeout_seconds <= runtime.settings.generation.timeout_seconds
+            seen_requests.append(request)
+            return original_generate(request)
+
+        monkeypatch.setattr(generator, "generate", fail_once)
+        monkeypatch.setattr(
+            generator, "generate_with_timeout", retry_same, raising=False
+        )
+
+        question = "What is SCBA?"
+        response = client.post(
+            f"/v1/workspaces/{workspace_id}/conversation/turn",
+            json={
+                "question": question,
+                "source_ids": [source_id],
+                "prior_turns": [
+                    {"role": "user", "text": "Describe the naturalistic decision method."},
+                    {"role": "assistant", "text": "A decision model."},
+                ],
+            },
+        )
+
+        assert response.status_code == 200, response.text
+        body = response.json()
+        assert body["status"] == "answered"
+        assert body["recovery_notice"].startswith(
+            "A brief local model connection issue"
+        )
+        assert len(seen_requests) == 2
+        assert seen_requests[0] is seen_requests[1]
+        assert captures["assemble_queries"] == [question]
+        assert len(captures["generator_requests"]) == 1
+        assert len(capture_calls) == 1
+
+        trace = ProductTraceStore(runtime.settings).get(body["query_trace_id"])
+        assert trace is not None
+        assert trace.execution.attempt_count == 2
+        assert trace.internal_diagnostics is not None
+        assert [
+            attempt.attempt
+            for attempt in trace.internal_diagnostics.generation_attempts
+        ] == [1, 2]
+        assert trace.internal_diagnostics.evidence_unit_ids
 
 
 @pytest.mark.parametrize(

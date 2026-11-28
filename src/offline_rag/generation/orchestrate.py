@@ -132,6 +132,7 @@ class GroundedAnswerOrchestrator:
         corpus_id: str | None = None,
         document_ids: frozenset[str] | None = None,
         checkpoint: Callable[[str], None] | None = None,
+        remaining_seconds: Callable[[], float] | None = None,
         product_v2: bool = False,
     ) -> GroundedAnswerResult:
         """Legacy single-query entrypoint; delegates to shared core (A2-D05a)."""
@@ -150,6 +151,7 @@ class GroundedAnswerOrchestrator:
             corpus_id=corpus_id,
             document_ids=document_ids,
             checkpoint=checkpoint,
+            remaining_seconds=remaining_seconds,
             product_v2=product_v2,
         )
 
@@ -169,6 +171,7 @@ class GroundedAnswerOrchestrator:
         corpus_id: str | None = None,
         document_ids: frozenset[str] | None = None,
         checkpoint: Callable[[str], None] | None = None,
+        remaining_seconds: Callable[[], float] | None = None,
         product_v2: bool = False,
     ) -> GroundedAnswerResult:
         """Shared grounded core: retrieval_question for assembly; answer_intent for generation."""
@@ -290,6 +293,8 @@ class GroundedAnswerOrchestrator:
                     retrieval_question=retrieval_q,
                     answer_intent=answer_q,
                     product_v2=True,
+                    checkpoint=checkpoint,
+                    remaining_seconds=remaining_seconds,
                 )
             else:
                 # Legacy v1: generation answers answer_intent (historically = query).
