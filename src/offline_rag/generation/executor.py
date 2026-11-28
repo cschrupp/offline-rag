@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import time
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -87,6 +87,154 @@ class PromptProvenanceUnavailable(Exception):
         super().__init__(message)
         self.failed_evidence_unit_id = failed_evidence_unit_id
         self.failed_document_id = failed_document_id
+
+
+@dataclass(frozen=True, slots=True)
+class _GenerationCallOutcome:
+    response: Any | None
+    failure: OpenAICompatibleGeneratorError | None
+    attempts: list[dict[str, Any]]
+    elapsed_ms: int
+    retry_attempted: bool
+    retry_skipped: str | None = None
+
+
+def _generate_with_local_reset_recovery(
+    generator: Generator,
+    request: GeneratorRequest,
+    *,
+    timeout_seconds: float,
+    checkpoint: Callable[[str], None] | None,
+    remaining_seconds: Callable[[], float] | None,
+) -> _GenerationCallOutcome:
+    """Retry one exact local Ollama runner reset with the same request."""
+    started = time.perf_counter()
+    attempts: list[dict[str, Any]] = []
+    try:
+        response = generator.generate(request)
+    except OpenAICompatibleGeneratorError as first_error:
+        first_ms = int((time.perf_counter() - started) * 1000)
+        attempts.append(_provider_attempt_record(1, first_error, first_ms))
+        if first_error.failure_reason != "local_runner_connection_reset":
+            return _GenerationCallOutcome(None, first_error, attempts, first_ms, False)
+        if checkpoint is not None:
+            checkpoint("before_transient_generation_retry")
+        retry_timeout = (
+            min(timeout_seconds, remaining_seconds())
+            if remaining_seconds is not None
+            else 0.0
+        )
+        retry = getattr(generator, "generate_with_timeout", None)
+        if retry_timeout <= 0:
+            return _GenerationCallOutcome(
+                None, first_error, attempts, first_ms, False, "deadline_exhausted"
+            )
+        if not callable(retry):
+            return _GenerationCallOutcome(
+                None,
+                first_error,
+                attempts,
+                first_ms,
+                False,
+                "provider_timeout_override_unavailable",
+            )
+        retry_started = time.perf_counter()
+        try:
+            response = retry(request, timeout_seconds=retry_timeout)
+        except OpenAICompatibleGeneratorError as retry_error:
+            retry_ms = int((time.perf_counter() - retry_started) * 1000)
+            attempts.append(_provider_attempt_record(2, retry_error, retry_ms))
+            return _GenerationCallOutcome(
+                None,
+                retry_error,
+                attempts,
+                first_ms + retry_ms,
+                True,
+            )
+        except Exception as retry_error:  # noqa: BLE001
+            retry_ms = int((time.perf_counter() - retry_started) * 1000)
+            attempts.append(
+                {
+                    "attempt": 2,
+                    "outcome": "provider_error",
+                    "failure_class": "unexpected_provider_exception",
+                    "error_type": type(retry_error).__name__,
+                    "latency_ms": retry_ms,
+                }
+            )
+            mapped = OpenAICompatibleGeneratorError(
+                "generation retry failed",
+                failure_reason="provider_error",
+                safe_detail="unexpected_provider_exception",
+            )
+            return _GenerationCallOutcome(
+                None, mapped, attempts, first_ms + retry_ms, True
+            )
+        retry_ms = int((time.perf_counter() - retry_started) * 1000)
+        attempts.append(_completed_attempt_record(2, response, retry_ms))
+        return _GenerationCallOutcome(
+            response, None, attempts, first_ms + retry_ms, True
+        )
+    except Exception as error:  # noqa: BLE001
+        elapsed_ms = int((time.perf_counter() - started) * 1000)
+        attempts.append(
+            {
+                "attempt": 1,
+                "outcome": "provider_error",
+                "failure_class": "unexpected_provider_exception",
+                "error_type": type(error).__name__,
+                "latency_ms": elapsed_ms,
+            }
+        )
+        mapped = OpenAICompatibleGeneratorError(
+            "generation request failed",
+            failure_reason="provider_error",
+            safe_detail="unexpected_provider_exception",
+        )
+        return _GenerationCallOutcome(None, mapped, attempts, elapsed_ms, False)
+    elapsed_ms = int((time.perf_counter() - started) * 1000)
+    attempts.append(_completed_attempt_record(1, response, elapsed_ms))
+    return _GenerationCallOutcome(response, None, attempts, elapsed_ms, False)
+
+
+def _provider_attempt_record(
+    attempt: int, error: OpenAICompatibleGeneratorError, latency_ms: int
+) -> dict[str, Any]:
+    return {
+        "attempt": attempt,
+        "outcome": "provider_error",
+        "failure_class": error.failure_reason,
+        "http_status": error.http_status,
+        "error_type": error.provider_error_type,
+        "error_code": error.provider_error_code,
+        "safe_detail": error.safe_detail,
+        "latency_ms": latency_ms,
+    }
+
+
+def _completed_attempt_record(
+    attempt: int, response: Any, latency_ms: int
+) -> dict[str, Any]:
+    usage = response.usage if isinstance(response.usage, dict) else {}
+    return {
+        "attempt": attempt,
+        "outcome": "completed",
+        "http_status": response.http_status,
+        "finish_reason": response.finish_reason,
+        "prompt_tokens": _usage_count(usage, "prompt_tokens", "input_tokens"),
+        "completion_tokens": _usage_count(
+            usage, "completion_tokens", "output_tokens", "eval_count"
+        ),
+        "latency_ms": latency_ms,
+    }
+
+
+def _usage_count(usage: dict[str, Any], *keys: str) -> int | None:
+    for key in keys:
+        value = usage.get(key)
+        if type(value) is int and value >= 0:
+            return value
+    return None
 
 
 @dataclass(frozen=True, slots=True)
@@ -178,6 +326,8 @@ class GroundedGenerationExecutor:
         retrieval_question: str | None = None,
         answer_intent: str | None = None,
         product_v2: bool = False,
+        checkpoint: Callable[[str], None] | None = None,
+        remaining_seconds: Callable[[], float] | None = None,
     ) -> GroundedAnswerResult:
         """Execute grounded generation from fixed EvidenceUnit[].
 
@@ -202,6 +352,8 @@ class GroundedGenerationExecutor:
                 check_ready=check_ready,
                 provider_only_ready=provider_only_ready,
                 source_name_by_document_id=source_name_by_document_id,
+                checkpoint=checkpoint,
+                remaining_seconds=remaining_seconds,
             )
 
         if not query or not query.strip():
@@ -699,6 +851,8 @@ class GroundedGenerationExecutor:
         check_ready: bool,
         provider_only_ready: bool,
         source_name_by_document_id: Mapping[str, str] | None,
+        checkpoint: Callable[[str], None] | None,
+        remaining_seconds: Callable[[], float] | None,
     ) -> GroundedAnswerResult:
         name = validate_corpus_name(corpus_name)
         if check_ready:
@@ -809,12 +963,16 @@ class GroundedGenerationExecutor:
         prompt_ms = int((time.perf_counter() - prompt_t0) * 1000)
         request_diagnostics = self._request_diagnostics(request, units, provenance)
 
-        gen_t0 = time.perf_counter()
-        try:
-            response = self._generator.generate(request)
-            gen_ms = int((time.perf_counter() - gen_t0) * 1000)
-        except OpenAICompatibleGeneratorError as exc:
-            gen_ms = int((time.perf_counter() - gen_t0) * 1000)
+        generation_call = _generate_with_local_reset_recovery(
+            self._generator,
+            request,
+            timeout_seconds=float(gen.timeout_seconds),
+            checkpoint=checkpoint,
+            remaining_seconds=remaining_seconds,
+        )
+        gen_ms = generation_call.elapsed_ms
+        if generation_call.failure is not None:
+            exc = generation_call.failure
             return self._failed(
                 query=query_text,
                 status="generation_failed",
@@ -823,7 +981,7 @@ class GroundedGenerationExecutor:
                 semantics=semantics,
                 provenance=provenance,
                 sufficiency=sufficiency,
-                attempt_count=1,
+                attempt_count=len(generation_call.attempts),
                 latency={
                     "context": context_ms,
                     "prompt_assembly": prompt_ms,
@@ -840,41 +998,16 @@ class GroundedGenerationExecutor:
                         "provider_error_code": exc.provider_error_code,
                         "provider_safe_detail": exc.safe_detail,
                         "provider_response_excerpt": exc.provider_response_excerpt,
+                        "generation_attempts": generation_call.attempts,
+                        "retry_skipped": generation_call.retry_skipped,
                         "stage_latency_ms": self._diagnostic_stage_timings(
                             provenance, prompt_ms=prompt_ms, generation_ms=gen_ms
                         ),
                     }
                 },
             )
-        except Exception as exc:  # noqa: BLE001
-            gen_ms = int((time.perf_counter() - gen_t0) * 1000)
-            return self._failed(
-                query=query_text,
-                status="generation_failed",
-                failure_reason="provider_error",
-                gencfg=gencfg,
-                semantics=semantics,
-                provenance=provenance,
-                sufficiency=sufficiency,
-                attempt_count=1,
-                latency={
-                    "context": context_ms,
-                    "prompt_assembly": prompt_ms,
-                    "generation": gen_ms,
-                    "validation": 0,
-                    "total": context_ms + prompt_ms + gen_ms,
-                },
-                extra_diagnostics={
-                    "trace_diagnostics": {
-                        **request_diagnostics,
-                        "provider_failure_class": "unexpected_provider_exception",
-                        "provider_error_type": type(exc).__name__,
-                        "stage_latency_ms": self._diagnostic_stage_timings(
-                            provenance, prompt_ms=prompt_ms, generation_ms=gen_ms
-                        ),
-                    }
-                },
-            )
+        response = generation_call.response
+        assert response is not None
 
         val_t0 = time.perf_counter()
         parsed = parse_grounded_answer_v2(
@@ -897,7 +1030,7 @@ class GroundedGenerationExecutor:
                 semantics=semantics,
                 provenance=provenance,
                 sufficiency=sufficiency,
-                attempt_count=1,
+                attempt_count=len(generation_call.attempts),
                 latency={
                     "context": context_ms,
                     "prompt_assembly": prompt_ms,
@@ -910,6 +1043,8 @@ class GroundedGenerationExecutor:
                     "trace_diagnostics": {
                         **request_diagnostics,
                         **self._response_diagnostics(response),
+                        "generation_attempts": generation_call.attempts,
+                        "recovered_after_local_runner_reset": generation_call.retry_attempted,
                         "validation_failure_detail": parsed.failure_detail,
                         "stage_latency_ms": self._diagnostic_stage_timings(
                             provenance,
@@ -937,7 +1072,7 @@ class GroundedGenerationExecutor:
                 abstention_reason="model_abstain",
                 product_abstention_reason=reason,  # type: ignore[arg-type]
                 generator_invoked=True,
-                attempt_count=1,
+                attempt_count=len(generation_call.attempts),
                 generation_config_hash=gencfg,
                 context_config_hash=provenance.context_config_hash,
                 dense_index_id=provenance.dense_index_id,
@@ -949,12 +1084,14 @@ class GroundedGenerationExecutor:
                     "abstention_reason": "model_abstain",
                     "product_abstention_reason": reason,
                     "generator_invoked": True,
-                    "attempt_count": 1,
+                    "attempt_count": len(generation_call.attempts),
                     **decision_diagnostics(sufficiency),
                     "usage": response.usage,
                     "trace_diagnostics": {
                         **request_diagnostics,
                         **self._response_diagnostics(response),
+                        "generation_attempts": generation_call.attempts,
+                        "recovered_after_local_runner_reset": generation_call.retry_attempted,
                         "abstention_reason": reason,
                         "stage_latency_ms": self._diagnostic_stage_timings(
                             provenance,
@@ -1012,7 +1149,7 @@ class GroundedGenerationExecutor:
             citations=citations,
             answer_blocks=domain_blocks,
             generator_invoked=True,
-            attempt_count=1,
+            attempt_count=len(generation_call.attempts),
             generation_config_hash=gencfg,
             context_config_hash=provenance.context_config_hash,
             dense_index_id=provenance.dense_index_id,
@@ -1022,12 +1159,14 @@ class GroundedGenerationExecutor:
             effective_generation_semantics=semantics,
             diagnostics={
                 "generator_invoked": True,
-                "attempt_count": 1,
+                "attempt_count": len(generation_call.attempts),
                 **decision_diagnostics(sufficiency),
                 "usage": response.usage,
                 "trace_diagnostics": {
                     **request_diagnostics,
                     **self._response_diagnostics(response),
+                    "generation_attempts": generation_call.attempts,
+                    "recovered_after_local_runner_reset": generation_call.retry_attempted,
                     "stage_latency_ms": self._diagnostic_stage_timings(
                         provenance,
                         prompt_ms=prompt_ms,

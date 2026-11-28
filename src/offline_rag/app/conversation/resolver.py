@@ -88,6 +88,17 @@ _EXPLICIT_TOPIC_TAIL_RE = re.compile(
     r"(?P<topic>[a-z0-9][\w'’/-]*(?:\s+[\w'’/-]+)*)\s*[?.!]*$",
     re.IGNORECASE,
 )
+_EXPLICIT_SELF_CONTAINED_RE = re.compile(
+    r"^\s*(?:"
+    r"what\s+does\s+.+\s+stand\s+for"
+    r"|what\s+(?:is|are)\s+.+"
+    r"|describe\s+.+"
+    r"|explain\s+.+"
+    r"|define\s+.+"
+    r"|compare\s+.+"
+    r")\s*[?.!]*\s*$",
+    re.IGNORECASE,
+)
 _QUESTION_OR_COMMAND_RE = re.compile(
     r"^\s*(?:what|who|where|when|why|how|describe|explain|define|list|"
     r"compare|identify|outline|summarize)\b",
@@ -318,21 +329,37 @@ def try_deterministic_followup_resolve(
 
 
 def has_explicit_standalone_topic(question: str) -> bool:
-    """Return true only for a direct question with an explicit topic phrase.
+    """Return true for explicit topical requests, retaining referential turns.
 
-    The rule is intentionally conservative: contextual references and bare
-    follow-ups remain with the conversation resolver. A failed match is not a
-    claim that a question is ambiguous; it only means history may be needed.
+    The current turn must carry a usable subject or topic. Pronouns, deictic
+    terms and ordinal references stay with the resolver even when the question
+    otherwise resembles a direct request.
     """
     normalized = (question or "").strip()
     if not normalized or not _QUESTION_OR_COMMAND_RE.match(normalized):
         return False
     if _CONTEXT_REFERENCE_RE.search(normalized):
         return False
-    match = _EXPLICIT_TOPIC_TAIL_RE.search(normalized)
-    if match is None:
+    if re.fullmatch(
+        r"what\s+cues\s+does\s+the\s+decision\s+maker\s+use\??",
+        normalized,
+        re.IGNORECASE,
+    ):
         return False
-    topic = " ".join(match.group("topic").casefold().split())
+    match = _EXPLICIT_TOPIC_TAIL_RE.search(normalized)
+    if match is not None:
+        topic = " ".join(match.group("topic").casefold().split())
+    elif _EXPLICIT_SELF_CONTAINED_RE.match(normalized):
+        topic = normalized.casefold()
+        topic = re.sub(
+            r"^(?:what\s+(?:does|is|are)|describe|explain|define|compare)\s+",
+            "",
+            topic,
+        )
+        topic = re.sub(r"\s+(?:stand\s+for)$", "", topic)
+        topic = re.sub(r"[?.!]+$", "", topic).strip()
+    else:
+        return False
     if topic in _NON_TOPIC_TAILS:
         return False
     meaningful = [

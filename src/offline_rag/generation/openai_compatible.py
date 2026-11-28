@@ -217,6 +217,23 @@ class OpenAICompatibleGenerator:
         )
 
     def generate(self, request: GeneratorRequest) -> GeneratorResponse:
+        return self._generate(request)
+
+    def generate_with_timeout(
+        self, request: GeneratorRequest, *, timeout_seconds: float
+    ) -> GeneratorResponse:
+        """Generate with a call-scoped timeout used by bounded recovery."""
+        if timeout_seconds <= 0:
+            raise OpenAICompatibleGeneratorError(
+                "generator request deadline exhausted",
+                failure_reason="timeout",
+                safe_detail="request_deadline_exhausted",
+            )
+        return self._generate(request, timeout_seconds=timeout_seconds)
+
+    def _generate(
+        self, request: GeneratorRequest, *, timeout_seconds: float | None = None
+    ) -> GeneratorResponse:
         self._assert_authorized()
         body: dict[str, Any] = {
             "model": request.model,
@@ -239,6 +256,7 @@ class OpenAICompatibleGenerator:
                 self._chat_url(),
                 json=body,
                 headers=self._request_headers() or None,
+                **({"timeout": timeout_seconds} if timeout_seconds is not None else {}),
             )
         except httpx.TimeoutException as exc:
             raise OpenAICompatibleGeneratorError(
@@ -268,6 +286,13 @@ class OpenAICompatibleGenerator:
                     "length" in text or "window" in text or "too long" in text
                 ):
                     reason = "context_window_exceeded"
+                elif (
+                    response.status_code == 500
+                    and _is_local_ollama_endpoint(self.base_url)
+                    and "wsarecv: an existing connection was forcibly closed by the remote host"
+                    in text
+                ):
+                    reason = "local_runner_connection_reset"
             provider_type, provider_code = _provider_error_identity(response)
             raise OpenAICompatibleGeneratorError(
                 _redact_secret(
@@ -352,6 +377,17 @@ def _provider_error_identity(response: httpx.Response) -> tuple[str | None, str 
         else None
     )
     return safe_type, safe_code
+
+
+def _is_local_ollama_endpoint(base_url: str) -> bool:
+    endpoint = urlparse(base_url)
+    return (
+        endpoint.scheme == "http"
+        and endpoint.hostname
+        in {"127.0.0.1", "localhost", "::1", "host.docker.internal"}
+        and endpoint.port == 11434
+        and endpoint.path.rstrip("/") == "/v1"
+    )
 
 
 def _safe_provider_error_detail(

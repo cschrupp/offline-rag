@@ -202,6 +202,10 @@ class OperationHandle:
     def deadline_expired(self) -> bool:
         return time.monotonic() >= self.deadline_mono
 
+    def remaining_seconds(self) -> float:
+        """Return non-negative time left in this operation's deadline."""
+        return max(0.0, self.deadline_mono - time.monotonic())
+
     def checkpoint(self, where: str = "") -> None:
         """Raise AppError when cancel/deadline forbids continuing work.
 

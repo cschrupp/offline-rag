@@ -367,7 +367,9 @@ export function AskPanel({
                   <p className="conversation-role">Seneca</p>
                   {turn.status === "pending" ? (
                     <p className="muted" role="status">
-                      Searching your selected sources…
+                      Searching your selected sources… If the local generator
+                      reports the known runner connection reset, Seneca retries
+                      once using the same evidence.
                     </p>
                   ) : (
                     <>
@@ -576,6 +578,11 @@ export function AskPanel({
                       ? "From this conversation — not re-checked against your sources"
                       : sourceScopeLabel(entry)}
                 </p>
+                {entry.response.recovery_notice ? (
+                  <p className="muted" role="status" aria-live="polite">
+                    {entry.response.recovery_notice}
+                  </p>
+                ) : null}
 
                 {trainingMode && isAnswered ? (
                   <div

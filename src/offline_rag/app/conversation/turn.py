@@ -87,6 +87,7 @@ class ConversationTurnResponse:
     answer_origin: Literal["sources", "conversation"] = "sources"
 
     recovery_diagnostics: dict[str, int | bool] | None = None
+    recovery_notice: str | None = None
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -108,6 +109,11 @@ class ConversationTurnResponse:
             **(
                 {"recovery_diagnostics": self.recovery_diagnostics}
                 if self.recovery_diagnostics is not None
+                else {}
+            ),
+            **(
+                {"recovery_notice": self.recovery_notice}
+                if self.recovery_notice is not None
                 else {}
             ),
         }
@@ -479,6 +485,12 @@ def execute_prepared_conversation_turn(
                 "source_count": len(source_scope.source_ids),
             }
             if outcome.status != "answered"
+            else None
+        ),
+        recovery_notice=(
+            "A brief local model connection issue occurred. Seneca retried once "
+            "using the same selected-source evidence."
+            if outcome.transient_generation_recovered
             else None
         ),
         question=normalized_question,

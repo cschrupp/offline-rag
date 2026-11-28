@@ -1337,6 +1337,8 @@ describe("Slice 16D-B3 conversation workspace UI", () => {
             turnResponse({
               answer: "Recovered.",
               answer_blocks: [{ text: "Recovered.", citation_refs: ["c1"] }],
+              recovery_notice:
+                "A brief local model connection issue occurred. Seneca retried once using the same selected-source evidence.",
             }),
           );
         }
@@ -1369,6 +1371,9 @@ describe("Slice 16D-B3 conversation workspace UI", () => {
     expect(bodies[1]?.prior_turns).toEqual([]);
     expect(JSON.stringify(bodies[1])).not.toContain("Q1 failed first");
     expect(await screen.findByText("Recovered.")).toBeInTheDocument();
+    expect(
+      screen.getByText(/Seneca retried once using the same selected-source evidence/),
+    ).toBeInTheDocument();
     expect(screen.getByText("Q1 failed first")).toBeInTheDocument();
 
     const thread = document.querySelector(".conversation-thread");
@@ -1387,7 +1392,7 @@ describe("Slice 16D-B3 conversation workspace UI", () => {
     ]);
     expect(JSON.stringify(bodies[2])).not.toContain("Q1 failed first");
     expect(await screen.findByText("Q3 pending end")).toBeInTheDocument();
-    expect(screen.getByText("Searching your selected sources…")).toBeInTheDocument();
+    expect(screen.getByText(/Searching your selected sources/)).toBeInTheDocument();
     const userTextsPending = Array.from(
       thread!.querySelectorAll(".conversation-user-text"),
     ).map((el) => el.textContent);

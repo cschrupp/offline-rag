@@ -141,6 +141,22 @@ class ProductTraceCandidateScore(BaseModel):
         return value
 
 
+class ProductTraceGenerationAttempt(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    attempt: int = Field(ge=1, le=2)
+    outcome: Literal["completed", "provider_error"]
+    failure_class: str | None = Field(default=None, max_length=80)
+    http_status: int | None = Field(default=None, ge=100, le=599)
+    error_type: str | None = Field(default=None, max_length=80)
+    error_code: str | None = Field(default=None, max_length=80)
+    safe_detail: str | None = Field(default=None, max_length=256)
+    prompt_tokens: int | None = Field(default=None, ge=0)
+    completion_tokens: int | None = Field(default=None, ge=0)
+    finish_reason: str | None = Field(default=None, max_length=80)
+    latency_ms: int = Field(ge=0)
+
+
 class ProductTraceDiagnosticSummary(BaseModel):
     """Bounded local-only diagnostics; excluded from the public trace API."""
 
@@ -180,6 +196,11 @@ class ProductTraceDiagnosticSummary(BaseModel):
     stage_latency_ms: dict[str, int] = Field(default_factory=dict)
     rejected_response_excerpt: str | None = Field(default=None, max_length=2048)
     provider_response_excerpt: str | None = Field(default=None, max_length=2048)
+    generation_attempts: list[ProductTraceGenerationAttempt] = Field(
+        default_factory=list, max_length=2
+    )
+    recovered_after_local_runner_reset: bool = False
+    retry_skipped: str | None = Field(default=None, max_length=80)
 
     @field_validator(
         "stage_latency_ms",
