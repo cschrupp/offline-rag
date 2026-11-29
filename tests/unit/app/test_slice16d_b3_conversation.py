@@ -2489,6 +2489,67 @@ def test_was_hot_selected_source_lookup_accepts_enumerated_page_nine_factors(
             }
         ]
 
+        preview_path = f"/v1/workspaces/{workspace_id}/knowledge/study-aids/preview"
+        aid_input = payload["inputs"][0]
+
+        def preview(group: dict[str, Any]) -> dict[str, Any]:
+            response = client.post(
+                preview_path,
+                json={"title": "WALLACE WAS HOT study aid", "inputs": [group]},
+            )
+            assert response.status_code == 200, response.text
+            return response.json()
+
+        complete_aid = preview(aid_input)
+        complete_assessment = complete_aid["coverage_assessment"][0]
+        assert complete_assessment["original_concept_coverage"] == (
+            "source_verified_complete"
+        )
+        assert complete_assessment["derived_aid_concept_coverage"] == (
+            "source_verified_complete"
+        )
+        assert complete_assessment["source_verified_concept_count"] == 13
+        assert complete_assessment["retained_source_verified_concept_count"] == 13
+        assert complete_assessment["source_explanatory_definition_count"] == 0
+        assert complete_assessment["explanatory_definitions_available"] == 0
+
+        trimmed_input = {**aid_input, "concepts": aid_input["concepts"][:-2]}
+        trimmed_aid = preview(trimmed_input)
+        trimmed_assessment = trimmed_aid["coverage_assessment"][0]
+        assert trimmed_assessment["original_concept_coverage"] == (
+            "source_verified_complete"
+        )
+        assert trimmed_assessment["derived_aid_concept_coverage"] == (
+            "source_verified_incomplete"
+        )
+        assert trimmed_assessment["source_verified_concept_count"] == 13
+        assert trimmed_assessment["retained_source_verified_concept_count"] == 11
+
+        restored_assessment = preview(aid_input)["coverage_assessment"][0]
+        assert restored_assessment["derived_aid_concept_coverage"] == (
+            "source_verified_complete"
+        )
+        assert restored_assessment["retained_source_verified_concept_count"] == 13
+
+        # A source record whose stored inventory says an enumeration was capped
+        # must not retain a complete status when its previous assessment did.
+        with WorkspaceMemory(runtime.settings, workspace_id)._connect() as connection:
+            source_record_id = aid_input["source_record_id"]
+            source_record = connection.execute(
+                "SELECT provenance FROM records WHERE id = ?", (source_record_id,)
+            ).fetchone()
+            source_provenance = json.loads(source_record["provenance"])
+            for entry in source_provenance["verified_definitions"]:
+                if entry["original"] == "WALLACE WAS HOT":
+                    entry["enumeration_complete"] = False
+            connection.execute(
+                "UPDATE records SET provenance = ? WHERE id = ?",
+                (json.dumps(source_provenance), source_record_id),
+            )
+        capped_assessment = preview(aid_input)["coverage_assessment"][0]
+        assert capped_assessment["original_concept_coverage"] == "not_established"
+        assert capped_assessment["derived_aid_concept_coverage"] == "not_established"
+
         prompts = "\n".join(
             message.content
             for request in captures["generator_requests"]

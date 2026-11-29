@@ -418,12 +418,33 @@ class WorkspaceMemory:
             original = group["name"]
             matching_rows = [row for row in rows if row["original"] == original]
             source_assessment = {}
+            source_provenance = {}
             source_record_id = group.get("source_record_id")
             if source_record_id in sources:
-                provenance = sources[source_record_id]["provenance"]
-                source_assessment = provenance.get("source_concept_coverage", {}).get(
-                    original, {}
+                source_provenance = sources[source_record_id]["provenance"]
+                source_assessment = source_provenance.get(
+                    "source_concept_coverage", {}
+                ).get(original, {})
+            verified_inventory = {
+                entry["term"].casefold(): entry
+                for entry in source_provenance.get("verified_definitions", [])
+                if entry.get("original", "").casefold() == original.casefold()
+                and isinstance(entry.get("term"), str)
+                and entry["term"].strip()
+            }
+            expected_count = int(
+                source_assessment.get("source_verified_concept_count", 0)
+            )
+            source_enumeration_complete = (
+                source_assessment.get("original_concept_coverage")
+                == "source_verified_complete"
+                and expected_count > 0
+                and len(verified_inventory) == expected_count
+                and all(
+                    entry.get("enumeration_complete") is True
+                    for entry in verified_inventory.values()
                 )
+            )
             learner_confirmed = [
                 row["term"]
                 for row in matching_rows
@@ -440,13 +461,35 @@ class WorkspaceMemory:
             source_rows = [
                 row for row in matching_rows if row.get("origin") == "source_grounded"
             ]
+            retained_terms = {
+                row["term"].casefold()
+                for row in source_rows
+                if row.get("term")
+            }
+            retained_original_terms = set(verified_inventory) & retained_terms
+            if not source_enumeration_complete:
+                derived_coverage = "not_established"
+            elif set(verified_inventory).issubset(retained_terms):
+                derived_coverage = "source_verified_complete"
+            else:
+                derived_coverage = "source_verified_incomplete"
             assessments.append(
                 {
                     "original": original,
-                    "original_concept_coverage": source_assessment.get(
-                        "original_concept_coverage", "not_established"
+                    "original_concept_coverage": (
+                        "source_verified_complete"
+                        if source_enumeration_complete
+                        else "not_established"
                     ),
-                    "source_verified_concept_count": len(source_rows),
+                    "derived_aid_concept_coverage": derived_coverage,
+                    "source_verified_concept_count": len(verified_inventory),
+                    "retained_source_verified_concept_count": len(
+                        retained_original_terms
+                    ),
+                    "source_explanatory_definition_count": sum(
+                        bool(entry.get("definition"))
+                        for entry in verified_inventory.values()
+                    ),
                     "explanatory_definitions_available": sum(
                         bool(row["definition"]) for row in source_rows
                     ),
