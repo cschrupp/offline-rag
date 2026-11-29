@@ -32,6 +32,7 @@ export type StudyAid = {
   suggested_phrase?: string | null;
   inputs?: Input["inputs"];
   missing: string[];
+  coverage_assessment?: CoverageAssessment[];
   coverage: {
     original: string;
     term: string;
@@ -41,6 +42,15 @@ export type StudyAid = {
     origin?: string;
     citation?: Citation;
   }[];
+};
+type CoverageAssessment = {
+  original: string;
+  original_concept_coverage: "source_verified_complete" | "not_established";
+  source_verified_concept_count: number;
+  explanatory_definitions_available: number;
+  enumerated_without_explanation: number;
+  unknown_or_unverified_concepts: string[];
+  learner_confirmed_additions: string[];
 };
 export type Input = {
   title: string;
@@ -53,6 +63,7 @@ export type Input = {
 };
 type Proposal = {
   inputs: Input["inputs"];
+  coverage_assessment?: CoverageAssessment[];
   verified_definitions?: {
     original: string;
     term: string;
@@ -94,6 +105,21 @@ export function StudyAidCoverage({ aid }: { aid: StudyAid }) {
       {aid.suggested_phrase ? <p><strong>Suggested learning phrase</strong> {aid.suggested_phrase}</p> : null}
       <p>{aid.complete ? "All listed concepts are mapped." : "Partial study aid; some source concepts may still be unknown."}</p>
       {aid.missing.length ? <p>Definitions not established for {aid.missing.join(", ")}.</p> : null}
+      {aid.coverage_assessment?.map((assessment) => (
+        <div key={assessment.original} className="study-aid-coverage-assessment">
+          <strong>{assessment.original}</strong>
+          <p>Original concept coverage: {assessment.original_concept_coverage === "source_verified_complete"
+            ? `source enumeration verified (${assessment.source_verified_concept_count} concepts)`
+            : `not established; ${assessment.source_verified_concept_count} concepts are individually source-verified`}.</p>
+          <p>Explanatory definitions available: {assessment.explanatory_definitions_available}; enumerated concepts without an explanation: {assessment.enumerated_without_explanation}.</p>
+          <p>Unknown or unverified concepts: {assessment.unknown_or_unverified_concepts.length
+            ? assessment.unknown_or_unverified_concepts.join(", ")
+            : "none reported by the source lookup"}.</p>
+          <p>Learner-confirmed additions: {assessment.learner_confirmed_additions.length
+            ? assessment.learner_confirmed_additions.join(", ")
+            : "none"}.</p>
+        </div>
+      ))}
       {aid.coverage.length ? (
         <dl>{aid.coverage.map((row, index) => (
           <div key={index}>
@@ -102,7 +128,7 @@ export function StudyAidCoverage({ aid }: { aid: StudyAid }) {
               {row.definition || "Definition not stated in the cited excerpt."}{" "}
               <small>{row.origin === "source_grounded"
                 ? `${row.citation?.source_display_name ?? "Selected source"} · Version ${row.citation?.source_version ?? "unknown"} · Evidence ${row.citation?.evidence_unit_id ?? "reference retained"}`
-                : "Learner-provided"}</small>
+                : row.origin === "learner_confirmed" ? "Learner-confirmed addition" : "Learner-provided"}</small>
             </dd>
           </div>
         ))}</dl>
@@ -136,6 +162,7 @@ export function StudyAidEditor({
   const [selectedAidId, setSelectedAidId] = useState("");
   const [error, setError] = useState("");
   const [preview, setPreview] = useState<{ input: Input; aid: StudyAid } | null>(null);
+  const [sourceCoverage, setSourceCoverage] = useState<CoverageAssessment[]>([]);
   const [saved, setSaved] = useState(false);
   const intent = useRef<IntentHandle | null>(null);
   const propose = useMutation({
@@ -144,6 +171,7 @@ export function StudyAidEditor({
       { method: "POST", json: { names, source_ids: sourceIds } },
     ),
     onSuccess: (proposal) => {
+      setSourceCoverage(proposal.coverage_assessment ?? []);
       setGroups(proposal.inputs.map((input) => ({
         ...toGroup(input),
         concepts: input.concepts.map((concept) => {
@@ -196,6 +224,22 @@ export function StudyAidEditor({
   function updateGroup(index: number, update: Partial<Group>) {
     setGroups((previous) => previous.map((group, i) => i === index ? { ...group, ...update } : group));
     setPreview(null);
+  }
+
+  function confirmUnverifiedConcept(original: string, term: string) {
+    const index = groups.findIndex((group) => group.name === original);
+    if (index < 0 || groups[index].concepts.some((concept) => concept.term === term)) return;
+    updateGroup(index, {
+      concepts: [...groups[index].concepts, { term, definition: "", origin: "learner_confirmed" }],
+      incomplete: true,
+    });
+    setSourceCoverage((current) => current.map((assessment) => assessment.original !== original
+      ? assessment
+      : {
+        ...assessment,
+        unknown_or_unverified_concepts: assessment.unknown_or_unverified_concepts.filter((item) => item !== term),
+        learner_confirmed_additions: [...assessment.learner_confirmed_additions, term],
+      }));
   }
 
   function updateConcept(groupIndex: number, conceptIndex: number, update: Partial<Concept>) {
@@ -252,7 +296,11 @@ export function StudyAidEditor({
     const inputs = groups.map((group) => ({
       name: group.name.trim(),
       concepts: group.concepts.filter((concept) => concept.term.trim())
-        .map((concept) => ({ term: concept.term.trim(), definition: concept.definition.trim() })),
+        .map((concept) => ({
+          term: concept.term.trim(),
+          definition: concept.definition.trim(),
+          ...(concept.origin === "learner_confirmed" ? { origin: "learner_confirmed" as const } : {}),
+        })),
       source_record_id: group.reference || null,
       incomplete: group.incomplete || group.concepts.some((concept) => !concept.definition.trim()),
     }));
@@ -396,6 +444,33 @@ export function StudyAidEditor({
         <p role="alert" className="error-box">{error || userFacingErrorMessage(prepare.error ?? save.error ?? propose.error)}</p>
       ) : null}
       {propose.isSuccess ? <p role="status">Concept names and any explicit definitions shown above were checked against selected evidence. Review the citation beside each supported item.</p> : null}
+      {sourceCoverage.length ? (
+        <section className="stack" aria-label="Source concept coverage">
+          {sourceCoverage.map((assessment) => (
+            <div key={assessment.original} className="study-aid-coverage-assessment">
+              <strong>{assessment.original}</strong>
+              <p>Original concept coverage: {assessment.original_concept_coverage === "source_verified_complete"
+                ? `source enumeration verified (${assessment.source_verified_concept_count} concepts)`
+                : `not established; ${assessment.source_verified_concept_count} concepts are individually source-verified`}.</p>
+              <p>Explanatory definitions available: {assessment.explanatory_definitions_available}; enumerated concepts without an explanation: {assessment.enumerated_without_explanation}.</p>
+              {assessment.unknown_or_unverified_concepts.length ? (
+                <div>
+                  <p>These source-lookup suggestions were not verified. Add one only if you confirm it as a learner-provided concept:</p>
+                  {assessment.unknown_or_unverified_concepts.map((term) => (
+                    <Button key={term} type="button" variant="secondary" disabled={pending}
+                      onClick={() => confirmUnverifiedConcept(assessment.original, term)}>
+                      Confirm “{term}” as a learner concept
+                    </Button>
+                  ))}
+                </div>
+              ) : <p>Unknown or unverified concepts: none reported by the source lookup.</p>}
+              <p>Learner-confirmed additions: {assessment.learner_confirmed_additions.length
+                ? assessment.learner_confirmed_additions.join(", ")
+                : "none"}.</p>
+            </div>
+          ))}
+        </section>
+      ) : null}
       {preview ? (
         <section className="stack study-aid-preview" aria-label="Study aid preview">
           <h3>3. Review original concept coverage</h3>

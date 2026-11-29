@@ -71,6 +71,7 @@ from offline_rag.app.workspace.study import (
 from offline_rag.app.workspace.synthesis import (
     SourceMnemonicRequest,
     propose_phrase,
+    source_coverage_assessment,
     synthesis_topic,
     synthesize_discussions,
     verified_definitions,
@@ -1012,7 +1013,17 @@ async def propose_source_mnemonics(
             capture_memory=False,
         )
         definitions = verified_definitions(
-            body.names, result.answer_blocks, result.citations
+            body.names,
+            result.answer_blocks,
+            result.citations,
+            evidence_unit_texts=result.bound_evidence_texts,
+        )
+        coverage_assessment = source_coverage_assessment(
+            body.names,
+            result.answer_blocks,
+            definitions,
+            result.citations,
+            result.bound_evidence_texts,
         )
         reference = None
         if definitions:
@@ -1047,9 +1058,12 @@ async def propose_source_mnemonics(
                 topic_question="mnemonic " + " ".join(body.names),
                 require_enabled=True,
                 answer="\n".join(
-                    f"{row['term']} — {row['definition']}" if row["definition"]
-                    else row["term"]
-                    for row in definitions
+                    [
+                        f"{row['term']} — {row['definition']}"
+                        if row["definition"]
+                        else row["term"]
+                        for row in definitions
+                    ]
                 ),
                 provenance={
                     "workspace_revision": result.workspace_revision,
@@ -1058,6 +1072,9 @@ async def propose_source_mnemonics(
                     "source_scope": prepared.source_scope.model_dump(mode="json"),
                     "citations": [row["citation"] for row in definitions],
                     "verified_definitions": definitions,
+                    "source_concept_coverage": {
+                        row["original"]: row for row in coverage_assessment
+                    },
                     "verified_initials": initial_aid["cue"],
                     "suggested_phrase": phrase,
                 },
@@ -1080,7 +1097,11 @@ async def propose_source_mnemonics(
                 }
             )
         return JSONResponse(
-            {"inputs": inputs, "verified_definitions": definitions},
+            {
+                "inputs": inputs,
+                "verified_definitions": definitions,
+                "coverage_assessment": coverage_assessment,
+            },
             headers={"Cache-Control": "no-store"},
         )
 

@@ -2219,7 +2219,8 @@ def test_was_hot_source_lookup_preserves_all_thirteen_factor_rows() -> None:
         "| Weather Auxiliary appliances* Special hazards   | Height Occupancy Time   |\n"
         "|------------------------------------------------------------------------------"
         "|-------------------------------------------------|-------------------------|\n"
-        "*Standpipes, sprinklers, heat detectors, etc."
+        "*Standpipes, sprinklers, heat detectors, etc.\n\n"
+        "These 13 points are specific enough to encompass emergency incident scene factors."
     )
     blocks = [
         {"text": f"WALLACE WAS HOT | {term}", "citation_refs": ["page-9"]}
@@ -2241,6 +2242,7 @@ def test_was_hot_source_lookup_preserves_all_thirteen_factor_rows() -> None:
     assert [row["term"] for row in verified] == factors
     assert all(row["definition"] == "" for row in verified)
     assert all(row["support_kind"] == "enumerated" for row in verified)
+    assert all(row["enumeration_complete"] is True for row in verified)
     assert all(row["citation"]["source_version"] == 1 for row in verified)
     split_labels = verified_definitions(
         ["WALLACE WAS HOT"],
@@ -2283,6 +2285,123 @@ def test_was_hot_source_lookup_preserves_all_thirteen_factor_rows() -> None:
     assert all(row["definition"] == "" for row in aid["coverage"])
 
 
+def test_mnemonic_enumeration_verification_requires_bounded_structure() -> None:
+    from offline_rag.app.workspace.synthesis import verified_definitions
+
+    def verify(name: str, excerpt: str, term: str, *, clipped: bool = False):
+        return verified_definitions(
+            [name],
+            [{"text": f"{name} | {term}", "citation_refs": ["source"]}],
+            [
+                {
+                    "citation_ref": "source",
+                    "excerpt": excerpt,
+                    "excerpt_clipped": clipped,
+                    "source_id": "source-1",
+                    "source_version": 1,
+                    "document_id": "document-1",
+                    "source_chunk_id": "chunk-1",
+                    "evidence_unit_id": "evidence-1",
+                }
+            ],
+        )
+
+    assert verify(
+        "WALLACE WAS HOT",
+        "WALLACE WAS HOT:\nNearby prose mentions Water.\n| Water Area |\n|---|---|",
+        "Water",
+    ) == []
+
+    # Explicit list boundaries retain title-cased, multiword labels and slash
+    # compounds as one concept instead of splitting every uppercase token.
+    list_excerpt = (
+        "FIRE SAFETY:\n"
+        "- Fire Safety Officers\n"
+        "- Location/Extent\n"
+        "Unrelated neighboring table:\n"
+        "| Apparatus | Personnel |\n"
+        "|---|---|"
+    )
+    assert [
+        row["term"]
+        for row in verify(
+            "FIRE SAFETY", list_excerpt, "Fire Safety Officers"
+        )
+    ] == ["Fire Safety Officers", "Location/Extent"]
+
+    assert verify(
+        "FIRE SAFETY", list_excerpt, "Fire Safety Officers", clipped=True
+    ) == []
+
+    # A table with one label per body cell preserves title-cased multiword
+    # concepts. It never splits words merely because each starts uppercase.
+    multiword_table = (
+        "F:\n"
+        "| Concept | Description |\n"
+        "|---|---|\n"
+        "| Fire Safety Officers | |\n"
+        "These 1 factors are enumerated."
+    )
+    assert [
+        row["term"] for row in verify("F", multiword_table, "Fire Safety Officers")
+    ] == ["Fire Safety Officers"]
+
+    # A clipped display excerpt stays fail-closed unless its exact bound
+    # evidence unit is available to the source-verification step.
+    page_nine = (
+        "WALLACE WAS HOT:\n"
+        "| Water Area Life Location/Extent Apparatus/Personnel Construction Exposures "
+        "| Weather Auxiliary appliances* Special hazards | Height Occupancy Time |\n"
+        "|---|---|---|\nThese 13 points are specific enough to encompass the factors."
+    )
+    clipped_citation = {
+        "citation_ref": "source",
+        "excerpt": page_nine[:175],
+        "excerpt_clipped": True,
+        "source_id": "source-1",
+        "source_version": 1,
+        "document_id": "document-1",
+        "source_chunk_id": "chunk-1",
+        "evidence_unit_id": "evidence-1",
+    }
+    clipped_block = [
+        {"text": "WALLACE WAS HOT | Water", "citation_refs": ["source"]}
+    ]
+    assert verified_definitions(
+        ["WALLACE WAS HOT"], clipped_block, [clipped_citation]
+    ) == []
+    assert [row["term"] for row in verified_definitions(
+        ["WALLACE WAS HOT"],
+        clipped_block,
+        [clipped_citation],
+        evidence_unit_texts={"evidence-1": page_nine},
+    )] == [
+        "Water", "Area", "Life", "Location/Extent", "Apparatus/Personnel",
+        "Construction", "Exposures", "Weather", "Auxiliary appliances",
+        "Special hazards", "Height", "Occupancy", "Time",
+    ]
+
+    # A table separated from the requested heading by ordinary text is not
+    # treated as belonging to that mnemonic.
+    assert verify(
+        "WALLACE WAS HOT",
+        "WALLACE WAS HOT:\nSee the unrelated table below.\n"
+        "| Water Area Life Location/Extent Apparatus/Personnel Construction Exposures "
+        "| Weather Auxiliary appliances Special hazards | Height Occupancy Time |\n"
+        "|---|---|---|\nThese 13 points follow.",
+        "Water",
+    ) == []
+
+    # A second mnemonic in the same excerpt has its own immediate list; it
+    # cannot inherit the preceding list's terms.
+    multiple = (
+        "FIRST CUE:\n- Fire Safety\n- Incident Command\n\n"
+        "SECOND CUE:\n- Ladder Company\n- Engine Company"
+    )
+    second_only = verify("SECOND CUE", multiple, "Fire Safety")
+    assert second_only == []
+
+
 def test_was_hot_selected_source_lookup_accepts_enumerated_page_nine_factors(
     tmp_path: Path,
 ) -> None:
@@ -2300,7 +2419,8 @@ def test_was_hot_selected_source_lookup_accepts_enumerated_page_nine_factors(
         "| Weather Auxiliary appliances* Special hazards   | Height Occupancy Time   |\n"
         "|------------------------------------------------------------------------------"
         "|-------------------------------------------------|-------------------------|\n"
-        "*Standpipes, sprinklers, heat detectors, etc."
+        "*Standpipes, sprinklers, heat detectors, etc.\n\n"
+        "These 13 points are specific enough to encompass emergency incident scene factors."
     )
 
     with _conversation_client(tmp_path) as (client, runtime, captures, generator):
@@ -2353,9 +2473,21 @@ def test_was_hot_selected_source_lookup_accepts_enumerated_page_nine_factors(
         verified = payload["verified_definitions"]
         assert [row["term"] for row in verified] == factors
         assert all(row["support_kind"] == "enumerated" for row in verified)
+        assert all(row["enumeration_complete"] is True for row in verified)
         assert all(row["citation"]["source_id"] == source_id for row in verified)
         assert all(row["citation"]["source_version"] == 1 for row in verified)
         assert all(row["citation"]["evidence_unit_id"] for row in verified)
+        assert payload["coverage_assessment"] == [
+            {
+                "original": "WALLACE WAS HOT",
+                "original_concept_coverage": "source_verified_complete",
+                "source_verified_concept_count": 13,
+                "explanatory_definitions_available": 0,
+                "enumerated_without_explanation": 13,
+                "unknown_or_unverified_concepts": [],
+                "learner_confirmed_additions": [],
+            }
+        ]
 
         prompts = "\n".join(
             message.content

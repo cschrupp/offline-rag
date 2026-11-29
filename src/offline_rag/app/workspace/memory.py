@@ -408,9 +408,59 @@ class WorkspaceMemory:
                     ):
                         row["origin"] = "source_grounded"
                         row["citation"] = entry["citation"]
+                        row["support_kind"] = entry.get("support_kind")
                         break
             rows.append(row)
         resolved = {**aid, "coverage": rows}
+
+        assessments = []
+        for group in aid.get("inputs", []):
+            original = group["name"]
+            matching_rows = [row for row in rows if row["original"] == original]
+            source_assessment = {}
+            source_record_id = group.get("source_record_id")
+            if source_record_id in sources:
+                provenance = sources[source_record_id]["provenance"]
+                source_assessment = provenance.get("source_concept_coverage", {}).get(
+                    original, {}
+                )
+            learner_confirmed = [
+                row["term"]
+                for row in matching_rows
+                if row.get("origin") == "learner_confirmed"
+            ]
+            learner_confirmed_keys = {item.casefold() for item in learner_confirmed}
+            unverified = [
+                term
+                for term in source_assessment.get(
+                    "unknown_or_unverified_concepts", []
+                )
+                if term.casefold() not in learner_confirmed_keys
+            ]
+            source_rows = [
+                row for row in matching_rows if row.get("origin") == "source_grounded"
+            ]
+            assessments.append(
+                {
+                    "original": original,
+                    "original_concept_coverage": source_assessment.get(
+                        "original_concept_coverage", "not_established"
+                    ),
+                    "source_verified_concept_count": len(source_rows),
+                    "explanatory_definitions_available": sum(
+                        bool(row["definition"]) for row in source_rows
+                    ),
+                    "enumerated_without_explanation": sum(
+                        row.get("support_kind") == "enumerated"
+                        and not row["definition"]
+                        for row in source_rows
+                    ),
+                    "unknown_or_unverified_concepts": unverified,
+                    "learner_confirmed_additions": learner_confirmed,
+                }
+            )
+        if assessments:
+            resolved["coverage_assessment"] = assessments
         if (
             len(sources) == 1
             and rows

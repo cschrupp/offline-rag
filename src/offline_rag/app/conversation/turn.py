@@ -92,6 +92,7 @@ class ConversationTurnResponse:
         Literal["captured", "already_captured", "paused", "not_captured", "unavailable"]
         | None
     ) = None
+    bound_evidence_texts: dict[str, str] | None = None
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -519,6 +520,7 @@ def execute_prepared_conversation_turn(
         answer=outcome.answer,
         answer_blocks=outcome.answer_blocks,
         citations=citations,
+        bound_evidence_texts=outcome.evidence_unit_texts,
     )
 
 

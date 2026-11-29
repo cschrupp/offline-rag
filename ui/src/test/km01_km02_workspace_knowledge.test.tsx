@@ -367,6 +367,12 @@ it("uses the selected sources for a mnemonic proposal and saves a structured rev
   const aid = {
     title: "Trial aid", inputs: [input], cue: "A", suggested_phrase: "Amber",
     complete: false, missing: ["Fixture A"],
+    coverage_assessment: [{
+      original: "Fixture A", original_concept_coverage: "not_established",
+      source_verified_concept_count: 1, explanatory_definitions_available: 1,
+      enumerated_without_explanation: 0, unknown_or_unverified_concepts: ["Fire Safety Officers"],
+      learner_confirmed_additions: ["Fire Safety Officers"],
+    }],
     coverage: [{
       original: "Fixture A", term: "Assess", definition: "Synthetic definition.",
       cue: "1. A", origin: "source_grounded",
@@ -402,6 +408,11 @@ it("uses the selected sources for a mnemonic proposal and saves a structured rev
       return jsonResponse({ inputs: [input], verified_definitions: [{
         original: "Fixture A", term: "Assess", definition: "Synthetic definition.",
         citation: { source_id: "src_1", source_version: 2, source_display_name: "Alpha.txt", evidence_unit_id: "eu_2" },
+      }], coverage_assessment: [{
+        original: "Fixture A", original_concept_coverage: "not_established",
+        source_verified_concept_count: 1, explanatory_definitions_available: 1,
+        enumerated_without_explanation: 0, unknown_or_unverified_concepts: ["Fire Safety Officers"],
+        learner_confirmed_additions: [],
       }] });
     }
     if (call.url === root + "/study-aids/preview") {
@@ -440,15 +451,25 @@ it("uses the selected sources for a mnemonic proposal and saves a structured rev
     expect(await training.findByText(/Concept names and any explicit definitions/)).toBeVisible();
     expect(training.getByLabelText("Original concept")).toHaveValue("Assess");
     expect(training.getByLabelText("Definition")).toHaveValue("Synthetic definition.");
+    expect(await training.findByText(/not established; 1 concepts are individually source-verified/)).toBeVisible();
+    await user.click(training.getByRole("button", { name: /Confirm “Fire Safety Officers” as a learner concept/ }));
+    expect(training.getAllByLabelText("Original concept").map((node) => (node as HTMLInputElement).value))
+      .toEqual(["Assess", "Fire Safety Officers"]);
     await user.click(training.getByLabelText(/I reviewed this incomplete original/));
     await user.click(training.getByRole("button", { name: "Preview study aid" }));
     expect(await training.findAllByText(/Alpha.txt · Version 2 · Evidence eu_2/)).toHaveLength(2);
+    expect(await training.findAllByText(/Learner-confirmed additions: Fire Safety Officers/)).toHaveLength(2);
     await user.click(training.getByRole("button", { name: "Save study aid" }));
     await waitFor(() => expect(saves).toHaveLength(1));
     expect(saves[0].method).toBe("POST");
     expect(saves[0].key).toBeTruthy();
     expect(saves[0].body).toEqual(previews[0]);
-
+    expect(previews[0]).toMatchObject({
+      inputs: [{ concepts: [
+        { term: "Assess", definition: "Synthetic definition." },
+        { term: "Fire Safety Officers", definition: "", origin: "learner_confirmed" },
+      ] }],
+    });
     await user.click(screen.getByRole("button", { name: "Exit Training Mode" }));
     const knowledge = within(screen.getByRole("region", { name: "Workspace knowledge" }));
     await user.click(knowledge.getByRole("button", { name: "Open full library" }));

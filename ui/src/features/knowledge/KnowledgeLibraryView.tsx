@@ -270,11 +270,26 @@ function StudyAidDetails({ record, snapshotId }: { record: KnowledgeRecord; snap
   return (
     <details open>
       <summary>Original concept coverage</summary>
+      {aid.coverage_assessment?.map((assessment) => (
+        <div key={assessment.original} className="study-aid-coverage-assessment">
+          <strong>{assessment.original}</strong>
+          <p>Original concept coverage: {assessment.original_concept_coverage === "source_verified_complete"
+            ? `source enumeration verified (${assessment.source_verified_concept_count} concepts)`
+            : `not established; ${assessment.source_verified_concept_count} concepts are individually source-verified`}.</p>
+          <p>Explanatory definitions available: {assessment.explanatory_definitions_available}; enumerated concepts without an explanation: {assessment.enumerated_without_explanation}.</p>
+          <p>Unknown or unverified concepts: {assessment.unknown_or_unverified_concepts.length
+            ? assessment.unknown_or_unverified_concepts.join(", ")
+            : "none reported by the source lookup"}.</p>
+          <p>Learner-confirmed additions: {assessment.learner_confirmed_additions.length
+            ? assessment.learner_confirmed_additions.join(", ")
+            : "none"}.</p>
+        </div>
+      ))}
       <p>{aid.complete ? "All supplied concepts are mapped." : "Partial study aid; unsupported concepts remain listed."}</p>
       {aid.missing.length ? <p>Definitions not established: {aid.missing.join(", ")}</p> : null}
       <ul>{aid.coverage.map((item, index) => (
         <li key={index}><strong>{item.original}</strong>: {item.term} — {item.definition}
-          <small> {item.origin === "source_grounded" ? `${item.citation?.source_display_name ?? "Selected source"} · Version ${item.citation?.source_version ?? "unknown"} · Evidence ${item.citation?.evidence_unit_id ?? "retained"}` : "Learner-provided"}</small>
+          <small> {item.origin === "source_grounded" ? `${item.citation?.source_display_name ?? "Selected source"} · Version ${item.citation?.source_version ?? "unknown"} · Evidence ${item.citation?.evidence_unit_id ?? "retained"}` : item.origin === "learner_confirmed" ? "Learner-confirmed addition" : "Learner-provided"}</small>
           {item.source_record_id ? <small> · linked record {item.source_record_id}</small> : null}
         </li>
       ))}</ul>
