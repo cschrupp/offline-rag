@@ -33,7 +33,9 @@ def is_learning_history_request(question: str) -> bool:
 class StudyConcept(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
     term: str = Field(min_length=1, max_length=80)
-    definition: str = Field(min_length=1, max_length=240)
+    # A source may enumerate a concept without defining it. Keep that concept
+    # visible and explicitly incomplete instead of inventing a definition.
+    definition: str = Field(default="", max_length=240)
 
 
 class MnemonicInput(BaseModel):
@@ -56,7 +58,11 @@ def compose_study_aid(request: StudyAidRequest) -> dict[str, Any]:
     missing = []
     cues: dict[tuple[str, str], tuple[int, str]] = {}
     for group in request.inputs:
-        if not group.concepts or group.incomplete:
+        if (
+            not group.concepts
+            or group.incomplete
+            or any(not concept.definition for concept in group.concepts)
+        ):
             missing.append(group.name)
         for concept in group.concepts:
             key = (concept.term, concept.definition)

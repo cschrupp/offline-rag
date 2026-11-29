@@ -23,6 +23,12 @@ const categories = [
   ["derived", "Study aids and excerpts"],
 ] as const;
 
+type RecordTarget = {
+  workspaceId: string;
+  recordId: string;
+  revision: number;
+};
+
 export function KnowledgeLibraryView({
   workspaceId,
   snapshotId,
@@ -43,8 +49,8 @@ export function KnowledgeLibraryView({
   const [category, setCategory] = useState("");
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [offset, setOffset] = useState(0);
-  const [editText, setEditText] = useState<string | null>(null);
-  const [confirmForget, setConfirmForget] = useState(false);
+  const [editing, setEditing] = useState<(RecordTarget & { text: string }) | null>(null);
+  const [forgetTarget, setForgetTarget] = useState<RecordTarget | null>(null);
   const queryClient = useQueryClient();
   const page = useQuery({
     queryKey: ["workspace-knowledge-library", workspaceId, query, category, offset],
@@ -61,23 +67,54 @@ export function KnowledgeLibraryView({
   const records = page.data?.records ?? [];
   const selected = records.find((record) => record.id === selectedId) ?? records[0] ?? null;
   const change = useMutation({
-    mutationFn: ({ record, text }: { record: KnowledgeRecord; text: string | null }) =>
-      apiRequest<void>(`/v1/workspaces/${encodeURIComponent(workspaceId)}/knowledge/records/${encodeURIComponent(record.id)}`, {
-        method: "PATCH", json: { revision: record.revision, text },
+    mutationFn: ({ target, text }: { target: RecordTarget; text: string | null }) =>
+      apiRequest<void>(`/v1/workspaces/${encodeURIComponent(target.workspaceId)}/knowledge/records/${encodeURIComponent(target.recordId)}`, {
+        method: "PATCH", json: { revision: target.revision, text },
       }),
-    onSuccess: async () => {
-      setEditText(null);
-      setConfirmForget(false);
-      await queryClient.invalidateQueries({ queryKey: ["workspace-knowledge-library", workspaceId] });
-      await queryClient.invalidateQueries({ queryKey: ["workspace-knowledge", workspaceId] });
+    onSuccess: async (_data, variables) => {
+      setEditing(null);
+      setForgetTarget(null);
+      await queryClient.invalidateQueries({
+        queryKey: ["workspace-knowledge-library", variables.target.workspaceId],
+      });
+      await queryClient.invalidateQueries({
+        queryKey: ["workspace-knowledge", variables.target.workspaceId],
+      });
     },
   });
+
+  function targetFor(record: KnowledgeRecord): RecordTarget {
+    return { workspaceId, recordId: record.id, revision: record.revision };
+  }
+
+  function selectRecord(record: KnowledgeRecord) {
+    setSelectedId(record.id);
+    setEditing(null);
+    setForgetTarget(null);
+  }
+
+  function changeCategory(value: string) {
+    setCategory(value);
+    setOffset(0);
+    setSelectedId(null);
+    setEditing(null);
+    setForgetTarget(null);
+  }
+
+  function changePage(nextOffset: number) {
+    setOffset(nextOffset);
+    setSelectedId(null);
+    setEditing(null);
+    setForgetTarget(null);
+  }
 
   function applyFilters(event: FormEvent) {
     event.preventDefault();
     setQuery(queryDraft.trim());
     setOffset(0);
     setSelectedId(null);
+    setEditing(null);
+    setForgetTarget(null);
   }
 
   return (
@@ -105,7 +142,7 @@ export function KnowledgeLibraryView({
             <div className="stack">
               {categories.map(([value, label]) => (
                 <Button key={value} type="button" variant="secondary" aria-pressed={category === value}
-                  onClick={() => { setCategory(value); setOffset(0); setSelectedId(null); }}>{label}</Button>
+                  onClick={() => changeCategory(value)}>{label}</Button>
               ))}
             </div>
             <p className="muted" role="status">{page.data ? `${page.data.total} items` : "Loading inventory…"}</p>
@@ -116,15 +153,15 @@ export function KnowledgeLibraryView({
             {records.length === 0 && page.data?.enabled ? <p>No items match this search.</p> : null}
             {records.map((record) => (
               <button type="button" key={record.id} className="knowledge-library-item"
-                aria-pressed={selected?.id === record.id} onClick={() => setSelectedId(record.id)}>
+                aria-pressed={selected?.id === record.id} onClick={() => selectRecord(record)}>
                 <strong>{record.provenance.topic_label ?? record.topic}</strong>
                 <span>{materialLabel(record)} · {record.origin.replaceAll("_", " ")}</span>
                 <span>{record.text.slice(0, 160)}{record.text.length > 160 ? "…" : ""}</span>
               </button>
             ))}
             <div className="row">
-              {offset > 0 ? <Button variant="secondary" onClick={() => { setOffset(Math.max(0, offset - 30)); setSelectedId(null); }}>Previous</Button> : null}
-              {page.data?.has_more ? <Button variant="secondary" onClick={() => { setOffset(offset + 30); setSelectedId(null); }}>Load more</Button> : null}
+              {offset > 0 ? <Button variant="secondary" onClick={() => changePage(Math.max(0, offset - 30))}>Previous</Button> : null}
+              {page.data?.has_more ? <Button variant="secondary" onClick={() => changePage(offset + 30)}>Load more</Button> : null}
             </div>
           </section>
           <section className="knowledge-library-detail" aria-label="Selected knowledge details">
@@ -155,31 +192,53 @@ export function KnowledgeLibraryView({
                   {selected.provenance.study_aid ? <Button variant="secondary" onClick={() => onReviseStudyAid(selected)}>Edit study aid in Training Mode</Button> : null}
                   {!selected.provenance.study_aid && !selected.provenance.training_card && !selected.provenance.training_outcome ? (
                     <Button variant="secondary" disabled={!page.data?.enabled || change.isPending}
-                      onClick={() => setEditText(selected.text)}>Correct item</Button>
+                      onClick={() => {
+                        const target = targetFor(selected);
+                        setSelectedId(selected.id);
+                        setEditing({ ...target, text: selected.text });
+                        setForgetTarget(null);
+                      }}>Correct item</Button>
                   ) : null}
                   <Button variant="secondary" disabled={!page.data?.enabled || change.isPending}
-                    onClick={() => setConfirmForget(true)}>Forget item</Button>
+                    onClick={() => {
+                      setSelectedId(selected.id);
+                      setForgetTarget(targetFor(selected));
+                      setEditing(null);
+                    }}>Forget item</Button>
                 </div>
-                {editText !== null ? (
+                {editing?.workspaceId === workspaceId
+                  && editing.recordId === selected.id
+                  && editing.revision === selected.revision ? (
                   <form className="stack" onSubmit={(event) => {
                     event.preventDefault();
-                    if (editText.trim()) change.mutate({ record: selected, text: editText });
+                    if (editing.text.trim()) {
+                      change.mutate({
+                        target: {
+                          workspaceId: editing.workspaceId,
+                          recordId: editing.recordId,
+                          revision: editing.revision,
+                        },
+                        text: editing.text,
+                      });
+                    }
                   }}>
                     <label htmlFor="knowledge-library-correction">Correct saved text</label>
-                    <textarea id="knowledge-library-correction" value={editText} maxLength={6000}
-                      onChange={(event) => setEditText(event.target.value)} />
+                    <textarea id="knowledge-library-correction" value={editing.text} maxLength={6000}
+                      onChange={(event) => setEditing({ ...editing, text: event.target.value })} />
                     <div className="row">
-                      <Button type="submit" disabled={change.isPending || !editText.trim()}>Save correction</Button>
-                      <Button type="button" variant="secondary" onClick={() => setEditText(null)}>Cancel</Button>
+                      <Button type="submit" disabled={change.isPending || !editing.text.trim()}>Save correction</Button>
+                      <Button type="button" variant="secondary" onClick={() => setEditing(null)}>Cancel</Button>
                     </div>
                   </form>
                 ) : null}
-                {confirmForget ? (
+                {forgetTarget?.workspaceId === workspaceId
+                  && forgetTarget.recordId === selected.id
+                  && forgetTarget.revision === selected.revision ? (
                   <div className="stack" role="group" aria-label="Confirm forgetting item">
                     <p>Forget this item and its dependent memory records?</p>
                     <div className="row">
-                      <Button disabled={change.isPending} onClick={() => change.mutate({ record: selected, text: null })}>Confirm forget</Button>
-                      <Button variant="secondary" disabled={change.isPending} onClick={() => setConfirmForget(false)}>Keep item</Button>
+                      <Button disabled={change.isPending} onClick={() => change.mutate({ target: forgetTarget, text: null })}>Confirm forget</Button>
+                      <Button variant="secondary" disabled={change.isPending} onClick={() => setForgetTarget(null)}>Keep item</Button>
                     </div>
                   </div>
                 ) : null}

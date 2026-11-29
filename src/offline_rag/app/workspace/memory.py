@@ -462,9 +462,12 @@ class WorkspaceMemory:
             if aid["missing"]:
                 lines.append("Missing definitions: " + ", ".join(aid["missing"]))
             for row in aid["coverage"]:
-                lines.append(
-                    f"{row['cue']} · {row['original']} · {row['term']} — {row['definition']}"
-                )
+                line = f"{row['cue']} · {row['original']} · {row['term']}"
+                if row["definition"]:
+                    line += f" — {row['definition']}"
+                else:
+                    line += " (definition not established)"
+                lines.append(line)
             text = "\n".join(lines)
             if len(text) > MAX_TEXT:
                 raise AppError(

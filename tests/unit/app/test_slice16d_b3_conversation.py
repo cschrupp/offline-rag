@@ -2209,57 +2209,66 @@ def test_was_hot_source_lookup_preserves_all_thirteen_factor_rows() -> None:
     from offline_rag.app.workspace.synthesis import verified_definitions
 
     factors = [
-        ("Water", "Identify the water supply."),
-        ("Area", "Identify the affected area."),
-        ("Life", "Assess life safety concerns."),
-        ("Location/Extent", "Determine the location and extent."),
-        ("Apparatus/Personnel", "Assess available apparatus and personnel."),
-        ("Construction", "Identify construction features."),
-        ("Exposures", "Assess exposures."),
-        ("Weather", "Review weather conditions."),
-        ("Auxiliary appliances", "Identify auxiliary appliances."),
-        ("Special hazards", "Identify special hazards."),
-        ("Height", "Determine building height."),
-        ("Occupancy", "Determine occupancy."),
-        ("Time", "Consider time factors."),
+        "Water", "Area", "Life", "Location/Extent", "Apparatus/Personnel",
+        "Construction", "Exposures", "Weather", "Auxiliary appliances",
+        "Special hazards", "Height", "Occupancy", "Time",
     ]
-    blocks = []
-    citations = []
-    for index, (term, definition) in enumerate(factors, start=1):
-        handle = f"E{index}"
-        blocks.append(
-            {
-                "text": f"WALLACE WAS HOT | {term} — {definition}",
-                "citation_refs": [handle],
-            }
-        )
-        citations.append(
-            {
-                "citation_ref": handle,
-                "excerpt": f"WALLACE WAS HOT: {term}: {definition}",
-                "excerpt_clipped": False,
-                "source_id": "module-1",
-                "source_version": 1,
-                "source_display_name": "Module 1 Incident Scene Decision Making SM.pdf",
-                "document_id": "module-1-document",
-                "source_chunk_id": f"chunk-{index}",
-                "evidence_unit_id": f"evidence-{index}",
-            }
-        )
+    page_nine_excerpt = (
+        "WALLACE WAS HOT :\n"
+        "| Water Area Life Location/Extent Apparatus/Personnel Construction Exposures   "
+        "| Weather Auxiliary appliances* Special hazards   | Height Occupancy Time   |\n"
+        "|------------------------------------------------------------------------------"
+        "|-------------------------------------------------|-------------------------|\n"
+        "*Standpipes, sprinklers, heat detectors, etc."
+    )
+    blocks = [
+        {"text": f"WALLACE WAS HOT | {term}", "citation_refs": ["page-9"]}
+        for term in factors
+    ]
+    citations = [{
+        "citation_ref": "page-9",
+        "excerpt": page_nine_excerpt,
+        "excerpt_clipped": False,
+        "source_id": "module-1",
+        "source_version": 1,
+        "source_display_name": "Module 1 Incident Scene Decision Making SM.pdf",
+        "document_id": "module-1-document",
+        "source_chunk_id": "module-1-page-9",
+        "evidence_unit_id": "module-1-evidence-page-9",
+    }]
 
     verified = verified_definitions(["WALLACE WAS HOT"], blocks, citations)
-    assert [row["term"] for row in verified] == [term for term, _ in factors]
+    assert [row["term"] for row in verified] == factors
+    assert all(row["definition"] == "" for row in verified)
+    assert all(row["support_kind"] == "enumerated" for row in verified)
     assert all(row["citation"]["source_version"] == 1 for row in verified)
+    split_labels = verified_definitions(
+        ["WALLACE WAS HOT"],
+        [
+            {
+                "text": f"WALLACE WAS HOT | {term}",
+                "citation_refs": ["page-9"],
+            }
+            for term in ("Location", "Extent", "Apparatus", "Personnel")
+        ],
+        citations,
+    )
+    assert split_labels == []
+    assert verified_definitions(
+        ["WALLACE WAS HOT"],
+        [
+            {"text": "WALLACE WAS HOT | Water — invented definition", "citation_refs": ["page-9"]},
+            {"text": "WALLACE WAS HOT | Invented factor", "citation_refs": ["page-9"]},
+        ],
+        citations,
+    ) == []
     request = StudyAidRequest.model_validate(
         {
             "title": "WALLACE WAS HOT",
             "inputs": [
                 {
                     "name": "WALLACE WAS HOT",
-                    "concepts": [
-                        {"term": term, "definition": definition}
-                        for term, definition in factors
-                    ],
+                    "concepts": [{"term": term} for term in factors],
                     "source_record_id": "module-1-lookup",
                     "incomplete": False,
                 }
@@ -2267,9 +2276,94 @@ def test_was_hot_source_lookup_preserves_all_thirteen_factor_rows() -> None:
         }
     )
     aid = compose_study_aid(request)
-    assert aid["complete"] is True
+    assert aid["complete"] is False
+    assert aid["missing"] == ["WALLACE WAS HOT"]
     assert len(aid["coverage"]) == 13
-    assert [row["term"] for row in aid["coverage"]] == [term for term, _ in factors]
+    assert [row["term"] for row in aid["coverage"]] == factors
+    assert all(row["definition"] == "" for row in aid["coverage"])
+
+
+def test_was_hot_selected_source_lookup_accepts_enumerated_page_nine_factors(
+    tmp_path: Path,
+) -> None:
+    """The source workflow preserves listed factors without inventing meanings."""
+    from offline_rag.app.workspace.memory import WorkspaceMemory
+
+    factors = [
+        "Water", "Area", "Life", "Location/Extent", "Apparatus/Personnel",
+        "Construction", "Exposures", "Weather", "Auxiliary appliances",
+        "Special hazards", "Height", "Occupancy", "Time",
+    ]
+    page_nine_excerpt = (
+        "WALLACE WAS HOT :\n"
+        "| Water Area Life Location/Extent Apparatus/Personnel Construction Exposures   "
+        "| Weather Auxiliary appliances* Special hazards   | Height Occupancy Time   |\n"
+        "|------------------------------------------------------------------------------"
+        "|-------------------------------------------------|-------------------------|\n"
+        "*Standpipes, sprinklers, heat detectors, etc."
+    )
+
+    with _conversation_client(tmp_path) as (client, runtime, captures, generator):
+        workspace_id, source_id, _, _ = _seed_workspace(
+            client, alpha_text=page_nine_excerpt, key="was-hot-page-nine",
+        )
+        WorkspaceMemory(runtime.settings, workspace_id).set_enabled(True)
+
+        def generate(request):
+            captures["generator_requests"].append(request)
+            if (request.metadata or {}).get("operation") == "mnemonic_phrase":
+                return "Useful original cue"
+            prompt = "\n".join(message.content for message in request.messages)
+            assert "one exact listed concept per block" in prompt
+            assert "never merge multiple listed concepts into one Term" in prompt
+            assert "split a slash-separated label" in prompt
+            handle = re.findall(r"\[EVIDENCE (E[1-9][0-9]*)\]", prompt)[0]
+            table_columns = [
+                "Water Area Life Location/Extent Apparatus/Personnel Construction Exposures",
+                "Weather Auxiliary appliances* Special hazards",
+                "Height Occupancy Time",
+            ]
+            return json.dumps({
+                "abstain": False,
+                "abstention_reason": None,
+                "blocks": [
+                    {
+                        "text": f"WALLACE WAS HOT | {column}",
+                        "evidence_handles": [handle],
+                    }
+                    for column in table_columns
+                ],
+            })
+
+        generator._response_fn = generate
+        response = client.post(
+            f"/v1/workspaces/{workspace_id}/knowledge/study-aids/from-sources",
+            json={"names": ["WALLACE WAS HOT"], "source_ids": [source_id]},
+        )
+
+        assert response.status_code == 200, response.text
+        payload = response.json()
+        assert len(payload["inputs"]) == 1
+        group = payload["inputs"][0]
+        assert group["name"] == "WALLACE WAS HOT"
+        assert group["incomplete"] is True
+        assert [row["term"] for row in group["concepts"]] == factors
+        assert all(row["definition"] == "" for row in group["concepts"])
+
+        verified = payload["verified_definitions"]
+        assert [row["term"] for row in verified] == factors
+        assert all(row["support_kind"] == "enumerated" for row in verified)
+        assert all(row["citation"]["source_id"] == source_id for row in verified)
+        assert all(row["citation"]["source_version"] == 1 for row in verified)
+        assert all(row["citation"]["evidence_unit_id"] for row in verified)
+
+        prompts = "\n".join(
+            message.content
+            for request in captures["generator_requests"]
+            for message in request.messages
+        )
+        assert "invented definition" not in prompts.casefold()
+        assert len(captures["assemble_queries"]) == 1
 
 
 def test_synthesis_provider_format_and_saved_history_fallback(

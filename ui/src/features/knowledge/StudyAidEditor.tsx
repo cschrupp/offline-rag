@@ -11,13 +11,19 @@ type Citation = {
   source_display_name?: string;
   evidence_unit_id: string;
 };
-type Concept = { term: string; definition: string };
+type Concept = {
+  term: string;
+  definition: string;
+  origin?: string;
+  citation?: Citation;
+  support_kind?: "defined" | "enumerated";
+};
 type Group = {
   name: string;
   concepts: Concept[];
   reference: string;
   incomplete: boolean;
-  citations: Citation[];
+  coverageReviewed: boolean;
 };
 export type StudyAid = {
   title: string;
@@ -51,21 +57,29 @@ type Proposal = {
     original: string;
     term: string;
     definition: string;
+    support_kind?: "defined" | "enumerated";
     citation: Citation;
   }[];
 };
 
 function emptyGroup(name = ""): Group {
-  return { name, concepts: [], reference: "", incomplete: false, citations: [] };
+  return { name, concepts: [], reference: "", incomplete: false, coverageReviewed: false };
 }
 
-function toGroup(input: Input["inputs"][number]): Group {
+function toGroup(input: Input["inputs"][number], coverage: StudyAid["coverage"] = []): Group {
   return {
     name: input.name,
-    concepts: input.concepts.map((concept) => ({ ...concept })),
+    concepts: input.concepts.map((concept) => {
+      const previous = coverage.find((row) =>
+        row.original === input.name
+        && row.term === concept.term
+        && row.definition === concept.definition,
+      );
+      return { ...concept, origin: previous?.origin, citation: previous?.citation };
+    }),
     reference: input.source_record_id ?? "",
     incomplete: input.incomplete,
-    citations: [],
+    coverageReviewed: false,
   };
 }
 
@@ -85,7 +99,7 @@ export function StudyAidCoverage({ aid }: { aid: StudyAid }) {
           <div key={index}>
             <dt>{row.cue} · {row.original} · {row.term}</dt>
             <dd>
-              {row.definition}{" "}
+              {row.definition || "Definition not stated in the cited excerpt."}{" "}
               <small>{row.origin === "source_grounded"
                 ? `${row.citation?.source_display_name ?? "Selected source"} · Version ${row.citation?.source_version ?? "unknown"} · Evidence ${row.citation?.evidence_unit_id ?? "reference retained"}`
                 : "Learner-provided"}</small>
@@ -113,7 +127,9 @@ export function StudyAidEditor({
 }) {
   const [title, setTitle] = useState(revision?.aid.title ?? safeTitle(initialTitle));
   const [groups, setGroups] = useState<Group[]>(() => {
-    if (revision?.aid.inputs?.length) return revision.aid.inputs.map(toGroup);
+    if (revision?.aid.inputs?.length) {
+      return revision.aid.inputs.map((input) => toGroup(input, revision.aid.coverage));
+    }
     if (initialNames.length) return initialNames.map((name) => emptyGroup(name));
     return [emptyGroup()];
   });
@@ -128,16 +144,18 @@ export function StudyAidEditor({
       { method: "POST", json: { names, source_ids: sourceIds } },
     ),
     onSuccess: (proposal) => {
-      const citations = new Map<string, Citation[]>();
-      for (const row of proposal.verified_definitions ?? []) {
-        const group = citations.get(row.original) ?? [];
-        if (!group.some((item) => item.evidence_unit_id === row.citation.evidence_unit_id)) {
-          group.push(row.citation);
-        }
-        citations.set(row.original, group);
-      }
       setGroups(proposal.inputs.map((input) => ({
-        ...toGroup(input), citations: citations.get(input.name) ?? [],
+        ...toGroup(input),
+        concepts: input.concepts.map((concept) => {
+          const verified = proposal.verified_definitions?.find((row) =>
+            row.original === input.name
+            && row.term === concept.term
+            && row.definition === concept.definition,
+          );
+          return verified
+            ? { ...concept, origin: "source_grounded", citation: verified.citation, support_kind: verified.support_kind }
+            : { ...concept };
+        }),
       })));
       setPreview(null);
     },
@@ -162,6 +180,18 @@ export function StudyAidEditor({
     },
   });
   const pending = prepare.isPending || save.isPending || propose.isPending;
+  const selectedSavedAid = savedAids.find((item) => item.id === selectedAidId);
+  const selectedSavedOriginalCount = selectedSavedAid
+    ? selectedSavedAid.aid.inputs?.length
+        || new Set([
+          ...selectedSavedAid.aid.coverage.map((row) => row.original),
+          ...selectedSavedAid.aid.missing,
+        ]).size
+    : 0;
+  const selectedOriginalCount = selectedSavedAid
+    ? Math.max(1, selectedSavedOriginalCount)
+    : 0;
+  const savedAidWouldExceedLimit = groups.length + selectedOriginalCount > 3;
 
   function updateGroup(index: number, update: Partial<Group>) {
     setGroups((previous) => previous.map((group, i) => i === index ? { ...group, ...update } : group));
@@ -171,14 +201,16 @@ export function StudyAidEditor({
   function updateConcept(groupIndex: number, conceptIndex: number, update: Partial<Concept>) {
     const group = groups[groupIndex];
     updateGroup(groupIndex, {
-      concepts: group.concepts.map((concept, i) => i === conceptIndex ? { ...concept, ...update } : concept),
+      concepts: group.concepts.map((concept, i) => i === conceptIndex
+        ? { ...concept, ...update, origin: undefined, citation: undefined, support_kind: undefined }
+        : concept),
     });
   }
 
   function addSavedAid() {
     const aid = savedAids.find((item) => item.id === selectedAidId)?.aid;
-    if (!aid || groups.length >= 3) return;
-    const savedGroups = aid.inputs?.map(toGroup) ?? [];
+    if (!aid) return;
+    const savedGroups = aid.inputs?.map((input) => toGroup(input, aid.coverage)) ?? [];
     if (!savedGroups.length) {
       const byOriginal = new Map<string, Concept[]>();
       for (const row of aid.coverage) {
@@ -190,10 +222,23 @@ export function StudyAidEditor({
         if (!byOriginal.has(missing)) byOriginal.set(missing, []);
       }
       for (const [name, concepts] of byOriginal) {
-        savedGroups.push({ ...emptyGroup(name), concepts, incomplete: aid.missing.includes(name) });
+        const sourceLinked = concepts.map((concept) => {
+          const row = aid.coverage.find((item) =>
+            item.original === name
+            && item.term === concept.term
+            && item.definition === concept.definition,
+          );
+          return { ...concept, origin: row?.origin, citation: row?.citation };
+        });
+        savedGroups.push({ ...emptyGroup(name), concepts: sourceLinked, incomplete: aid.missing.includes(name) });
       }
     }
-    setGroups((current) => [...current, ...savedGroups].slice(0, 3));
+    if (groups.length + savedGroups.length > 3) {
+      setError("A study aid can combine at most three originals. Remove an original before adding this material.");
+      return;
+    }
+    setError("");
+    setGroups((current) => [...current, ...savedGroups]);
     setTitle((current) => current || safeTitle(`${aid.title} review`));
     setPreview(null);
     setSelectedAidId("");
@@ -206,10 +251,10 @@ export function StudyAidEditor({
     setSaved(false);
     const inputs = groups.map((group) => ({
       name: group.name.trim(),
-      concepts: group.concepts.filter((concept) => concept.term.trim() && concept.definition.trim())
+      concepts: group.concepts.filter((concept) => concept.term.trim())
         .map((concept) => ({ term: concept.term.trim(), definition: concept.definition.trim() })),
       source_record_id: group.reference || null,
-      incomplete: group.incomplete || group.concepts.some((concept) => Boolean(concept.term.trim()) !== Boolean(concept.definition.trim())),
+      incomplete: group.incomplete || group.concepts.some((concept) => !concept.definition.trim()),
     }));
     if (inputs.some((group) => !group.name)) {
       setError("Name each original mnemonic before previewing.");
@@ -217,6 +262,10 @@ export function StudyAidEditor({
     }
     if (!inputs.some((group) => group.concepts.length)) {
       setError("Find source-supported concepts or enter the original concepts before previewing.");
+      return;
+    }
+    if (groups.some((group, index) => inputs[index].incomplete && !group.coverageReviewed)) {
+      setError("Review and acknowledge every incomplete original before previewing.");
       return;
     }
     prepare.mutate({ title: title.trim(), inputs });
@@ -231,7 +280,7 @@ export function StudyAidEditor({
   return (
     <details className="stack study-aid-editor" open={Boolean(initialNames.length || initialTitle || revision)}>
       <summary>{revision ? "Revise study aid" : "Create a study aid"}</summary>
-      <p className="muted">Select an original mnemonic or look up its definitions in selected sources. Unknown concepts stay marked as incomplete.</p>
+      <p className="muted">Select an original mnemonic and check its concepts against selected sources. A source may name a concept without defining it.</p>
       {savedAids.length ? (
         <div className="row">
           <label htmlFor="study-aid-original">Use a saved study aid</label>
@@ -239,10 +288,13 @@ export function StudyAidEditor({
             <option value="">Choose saved material</option>
             {savedAids.map((aid) => <option key={aid.id} value={aid.id}>{aid.title}</option>)}
           </select>
-          <Button type="button" variant="secondary" disabled={!selectedAidId || pending || groups.length >= 3} onClick={addSavedAid}>
+          <Button type="button" variant="secondary" disabled={!selectedAidId || pending || savedAidWouldExceedLimit} onClick={addSavedAid}>
             Add original
           </Button>
         </div>
+      ) : null}
+      {savedAidWouldExceedLimit ? (
+        <p role="status">That saved aid contains more originals than the remaining three-original limit. Remove an original before adding it.</p>
       ) : null}
       <form className="stack" onSubmit={previewAid}>
         <h3>1. Select originals and concepts</h3>
@@ -252,9 +304,24 @@ export function StudyAidEditor({
         {groups.map((group, index) => (
           <fieldset className="stack study-aid-original" key={index} disabled={pending}>
             <legend>Original {index + 1}</legend>
+            {groups.length > 1 ? (
+              <Button type="button" variant="secondary" aria-label={`Remove original ${index + 1}`}
+                onClick={() => {
+                  setGroups((current) => current.filter((_, groupIndex) => groupIndex !== index));
+                  setPreview(null);
+                }}>Remove this original</Button>
+            ) : null}
             <label htmlFor={`mnemonic-name-${index}`}>Mnemonic or concept set</label>
             <input id={`mnemonic-name-${index}`} value={group.name} maxLength={48} required
-              onChange={(event) => updateGroup(index, { name: event.target.value, citations: [] })} />
+              onChange={(event) => updateGroup(index, {
+                name: event.target.value,
+                concepts: group.concepts.map((concept) => ({
+                  ...concept,
+                  origin: undefined,
+                  citation: undefined,
+                  support_kind: undefined,
+                })),
+              })} />
             {group.concepts.map((concept, conceptIndex) => (
               <div className="study-aid-concept-row" key={conceptIndex}>
                 <div className="field">
@@ -267,6 +334,17 @@ export function StudyAidEditor({
                   <input id={`concept-definition-${index}-${conceptIndex}`} value={concept.definition} maxLength={240}
                     onChange={(event) => updateConcept(index, conceptIndex, { definition: event.target.value })} />
                 </div>
+                {concept.citation ? (
+                  <small className="study-aid-concept-provenance">
+                    {concept.support_kind === "enumerated" && !concept.definition.trim()
+                      ? "Named in source; no definition stated. "
+                      : "Verified in source. "}
+                    {concept.citation.source_display_name ?? concept.citation.source_id}
+                    {` · Version ${concept.citation.source_version} · Evidence ${concept.citation.evidence_unit_id}`}
+                  </small>
+                ) : concept.origin === "source_grounded" ? (
+                  <small className="study-aid-concept-provenance">Source-linked material</small>
+                ) : null}
                 <Button type="button" variant="secondary" aria-label={`Remove concept row ${conceptIndex + 1} from ${group.name || "original"}`}
                   onClick={() => updateGroup(index, { concepts: group.concepts.filter((_, i) => i !== conceptIndex) })}>Remove</Button>
               </div>
@@ -278,20 +356,20 @@ export function StudyAidEditor({
               </Button>
               <Button type="button" variant="secondary" disabled={!sourceIds.length || !group.name.trim() || pending}
                 onClick={() => { setError(""); propose.mutate(groups.map((item) => item.name.trim()).filter(Boolean)); }}>
-                {propose.isPending ? "Checking selected sources…" : "Find definitions in selected sources"}
+                {propose.isPending ? "Checking selected sources…" : "Check concepts in selected sources"}
               </Button>
             </div>
-            {group.citations.length ? (
-              <details open><summary>Verified source references ({group.citations.length})</summary>
-                <ul>{group.citations.map((citation) => <li key={citation.evidence_unit_id}>
-                  {citation.source_display_name ?? citation.source_id} · Version {citation.source_version} · Evidence {citation.evidence_unit_id}
-                </li>)}</ul>
-              </details>
+            {group.incomplete || group.concepts.some((concept) => !concept.definition.trim()) ? (
+              <div className="stack">
+                <label><input type="checkbox" checked={group.incomplete}
+                  onChange={(event) => updateGroup(index, { incomplete: event.target.checked })} />
+                  This original still has concepts or definitions that are not established</label>
+                <p className="muted">Unknown definitions remain blank and are not inferred from memory.</p>
+                <label><input type="checkbox" checked={group.coverageReviewed}
+                  onChange={(event) => updateGroup(index, { coverageReviewed: event.target.checked })} />
+                  I reviewed this incomplete original and want to keep its unknown items marked incomplete</label>
+              </div>
             ) : null}
-            {group.incomplete ? <p className="muted">Some definitions remain unknown. They are not inferred from memory.</p> : null}
-            <label><input type="checkbox" checked={group.incomplete}
-              onChange={(event) => updateGroup(index, { incomplete: event.target.checked })} />
-              I have not established every concept in this original</label>
             <label htmlFor={`mnemonic-reference-${index}`}>Related discussion or concept</label>
             <select id={`mnemonic-reference-${index}`} value={group.reference}
               onChange={(event) => updateGroup(index, { reference: event.target.value })}>
@@ -304,7 +382,10 @@ export function StudyAidEditor({
         ))}
         <div className="row">
           <Button type="button" variant="secondary" disabled={pending || groups.length >= 3}
-            onClick={() => setGroups([...groups, emptyGroup()])}>Add another original</Button>
+            onClick={() => {
+              setGroups([...groups, emptyGroup()]);
+              setPreview(null);
+            }}>Add another original</Button>
           {revision ? <Button type="button" variant="secondary" disabled={pending} onClick={onCancel}>Cancel revision</Button> : null}
         </div>
         <h3>2. Preview and check coverage</h3>
@@ -314,7 +395,7 @@ export function StudyAidEditor({
       {error || prepare.isError || save.isError || propose.isError ? (
         <p role="alert" className="error-box">{error || userFacingErrorMessage(prepare.error ?? save.error ?? propose.error)}</p>
       ) : null}
-      {propose.isSuccess ? <p role="status">Definitions shown above were verified against selected evidence. Check the source references and mark the original incomplete if any factors are missing.</p> : null}
+      {propose.isSuccess ? <p role="status">Concept names and any explicit definitions shown above were checked against selected evidence. Review the citation beside each supported item.</p> : null}
       {preview ? (
         <section className="stack study-aid-preview" aria-label="Study aid preview">
           <h3>3. Review original concept coverage</h3>

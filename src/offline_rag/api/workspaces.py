@@ -1047,7 +1047,9 @@ async def propose_source_mnemonics(
                 topic_question="mnemonic " + " ".join(body.names),
                 require_enabled=True,
                 answer="\n".join(
-                    f"{row['term']} — {row['definition']}" for row in definitions
+                    f"{row['term']} — {row['definition']}" if row["definition"]
+                    else row["term"]
+                    for row in definitions
                 ),
                 provenance={
                     "workspace_revision": result.workspace_revision,

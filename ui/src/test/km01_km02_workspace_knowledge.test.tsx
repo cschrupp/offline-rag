@@ -147,6 +147,103 @@ it("browses older Knowledge pages and returns to the intact conversation", async
   }
 });
 
+it("keeps Knowledge library correction and forgetting bound to the selected record revision", async () => {
+  const user = userEvent.setup();
+  const root = "/v1/workspaces/ws_1/knowledge";
+  const records = Array.from({ length: 31 }, (_, index) => ({
+    id: index === 0 ? "record-a" : index === 1 ? "record-b" : `record-${index}`,
+    category: "episode",
+    origin: "user_provided",
+    topic: index === 0 ? "record A" : index === 1 ? "record B" : `record ${index}`,
+    text: index === 0 ? "Record A text" : index === 1 ? "Record B text" : `Record ${index} text`,
+    revision: 1,
+    parent_id: null,
+    relation: null,
+    history: [],
+    provenance: { topic_label: index === 0 ? "Record A" : index === 1 ? "Record B" : `Record ${index}` },
+  }));
+  const writes: { id: string; revision: number; text: string | null }[] = [];
+  let currentRevision = 1;
+  const mock = installFetchMock((call) => {
+    if (call.url === "/health/ready") return jsonResponse({ status: "ready" });
+    if (call.url === "/v1/workspaces/ws_1") return jsonResponse(workspace({ workspace_id: "ws_1" }));
+    if (call.url === "/v1/workspaces/ws_1/sources") {
+      return jsonResponse({ workspace_id: "ws_1", revision: 1, sources: [] });
+    }
+    if (call.url.startsWith(root + "/library?")) {
+      const url = new URL(call.url, "http://localhost");
+      const query = url.searchParams.get("q")?.toLowerCase() ?? "";
+      const offset = Number(url.searchParams.get("offset") ?? 0);
+      const limit = Number(url.searchParams.get("limit") ?? 30);
+      const filtered = records.filter((record) => `${record.topic} ${record.text}`.toLowerCase().includes(query));
+      const rows = filtered.slice(offset, offset + limit);
+      return jsonResponse({
+        enabled: true,
+        records: rows,
+        offset,
+        limit,
+        total: filtered.length,
+        has_more: offset + rows.length < filtered.length,
+      });
+    }
+    if (call.url === `${root}/records/record-a` && call.method === "PATCH") {
+      const body = JSON.parse(String(call.body));
+      writes.push({ id: "record-a", revision: body.revision, text: body.text });
+      if (body.revision !== currentRevision) return errorResponse("workspace_conflict", "Revision changed", 409);
+      return new Response(null, { status: 204 });
+    }
+    return errorResponse("not_found", "x", 404);
+  });
+
+  try {
+    renderApp("/workspaces/ws_1");
+    await user.click((await screen.findAllByRole("button", { name: "Knowledge" }))[0]);
+    const rail = within(screen.getByRole("region", { name: "Workspace knowledge" }));
+    await user.click(rail.getByRole("button", { name: "Open full library" }));
+    const library = within(await screen.findByRole("dialog", { name: "Knowledge library" }));
+
+    await user.click(await library.findByRole("button", { name: /Correct item/ }));
+    expect(library.getByLabelText("Correct saved text")).toHaveValue("Record A text");
+    await user.click(library.getByRole("button", { name: /Record B/ }));
+    expect(library.queryByLabelText("Correct saved text")).not.toBeInTheDocument();
+    expect(writes).toHaveLength(0);
+
+    await user.click(library.getByRole("button", { name: /Record A/ }));
+    await user.click(library.getByRole("button", { name: "Forget item" }));
+    expect(library.getByRole("group", { name: "Confirm forgetting item" })).toBeVisible();
+    await user.click(library.getByRole("button", { name: /Record B/ }));
+    expect(library.queryByRole("group", { name: "Confirm forgetting item" })).not.toBeInTheDocument();
+    expect(writes).toHaveLength(0);
+
+    await user.click(library.getByRole("button", { name: /Record A/ }));
+    await user.click(library.getByRole("button", { name: "Forget item" }));
+    await user.type(library.getByLabelText("Search the library"), "Record B");
+    await user.click(library.getByRole("button", { name: "Search" }));
+    expect(library.queryByRole("group", { name: "Confirm forgetting item" })).not.toBeInTheDocument();
+    expect(writes).toHaveLength(0);
+
+    await user.clear(library.getByLabelText("Search the library"));
+    await user.click(library.getByRole("button", { name: "Search" }));
+    await user.click(library.getByRole("button", { name: /Record A/ }));
+    await user.click(library.getByRole("button", { name: "Forget item" }));
+    await user.click(library.getByRole("button", { name: "Load more" }));
+    expect(library.queryByRole("group", { name: "Confirm forgetting item" })).not.toBeInTheDocument();
+    expect(writes).toHaveLength(0);
+
+    await user.click(library.getByRole("button", { name: "Previous" }));
+    await user.click(library.getByRole("button", { name: /Record A/ }));
+    await user.click(library.getByRole("button", { name: "Correct item" }));
+    currentRevision = 2;
+    await user.clear(library.getByLabelText("Correct saved text"));
+    await user.type(library.getByLabelText("Correct saved text"), "Updated A");
+    await user.click(library.getByRole("button", { name: "Save correction" }));
+    await library.findByRole("alert");
+    expect(writes).toEqual([{ id: "record-a", revision: 1, text: "Updated A" }]);
+  } finally {
+    mock.restore();
+  }
+});
+
 it("carries a grounded WALLACE WAS HOT answer into Training Mode with all thirteen source concepts", async () => {
   const user = userEvent.setup();
   const knowledge = "/v1/workspaces/ws_1/knowledge";
@@ -154,16 +251,17 @@ it("carries a grounded WALLACE WAS HOT answer into Training Mode with all thirte
     "Water", "Area", "Life", "Location/Extent", "Apparatus/Personnel", "Construction", "Exposures",
     "Weather", "Auxiliary appliances", "Special hazards", "Height", "Occupancy", "Time",
   ];
-  const definitions = factors.map((term) => ({ term, definition: `Verified fixture entry for ${term}.` }));
+  const definitions = factors.map((term) => ({ term, definition: "" }));
   const citation = { source_id: "src_1", source_version: 1, source_display_name: "Module 1 PDF", evidence_unit_id: "eu_page_9" };
   const inputs = [{ name: "WALLACE WAS HOT", concepts: definitions, source_record_id: "wallace-source-ref", incomplete: true }];
   const coverage = definitions.map((row, index) => ({
     ...row, original: "WALLACE WAS HOT", cue: `${index + 1}. ${row.term.slice(0, 1)}`,
+    support_kind: "enumerated",
     source_record_id: "wallace-source-ref", origin: "source_grounded", citation,
   }));
   const aid = {
     title: "WALLACE WAS HOT", inputs, cue: "W · A · L · L · A · C · E · W · A · S · H · O · T",
-    suggested_phrase: "Controlled fixture phrase", complete: true, missing: [], coverage,
+    suggested_phrase: null, complete: false, missing: ["WALLACE WAS HOT"], coverage,
   };
   let cards: Record<string, unknown>[] = [];
   const mock = installFetchMock((call) => {
@@ -190,12 +288,14 @@ it("carries a grounded WALLACE WAS HOT answer into Training Mode with all thirte
     }
     if (call.url === knowledge + "/study-aids/from-sources") {
       expect(JSON.parse(String(call.body))).toEqual({ names: ["WALLACE WAS HOT"], source_ids: ["src_1"] });
-      return jsonResponse({ inputs, verified_definitions: definitions.map((row) => ({ original: "WALLACE WAS HOT", ...row, citation })) });
+      return jsonResponse({ inputs, verified_definitions: definitions.map((row) => ({
+        original: "WALLACE WAS HOT", ...row, support_kind: "enumerated", citation,
+      })) });
     }
     if (call.url === knowledge + "/study-aids/preview") {
       const body = JSON.parse(String(call.body));
       expect(body.inputs[0].concepts).toHaveLength(13);
-      expect(body.inputs[0].incomplete).toBe(false);
+      expect(body.inputs[0].incomplete).toBe(true);
       return jsonResponse(aid);
     }
     if (call.url === knowledge + "/study-aids" && call.method === "POST") {
@@ -228,15 +328,21 @@ it("carries a grounded WALLACE WAS HOT answer into Training Mode with all thirte
     const training = within(await screen.findByRole("region", { name: "Training memory review" }));
     const editor = within(training.getByText("Create a study aid", { selector: "summary" }).closest("details")!);
     expect(editor.getByLabelText("Mnemonic or concept set")).toHaveValue("WALLACE WAS HOT");
-    await user.click(editor.getByRole("button", { name: "Find definitions in selected sources" }));
+    await user.click(editor.getByRole("button", { name: "Check concepts in selected sources" }));
     await waitFor(() => expect(editor.getAllByLabelText("Original concept")).toHaveLength(13));
     expect(editor.getAllByLabelText("Definition")).toHaveLength(13);
-    expect(await editor.findByText(/Module 1 PDF · Version 1 · Evidence eu_page_9/)).toBeVisible();
-    const incomplete = editor.getByLabelText(/I have not established every concept/);
+    expect(await editor.findAllByText(/Module 1 PDF · Version 1 · Evidence eu_page_9/)).toHaveLength(13);
+    await user.clear(editor.getAllByLabelText("Original concept")[0]);
+    await user.type(editor.getAllByLabelText("Original concept")[0], "Changed Water");
+    expect(editor.getAllByText(/Module 1 PDF · Version 1 · Evidence eu_page_9/)).toHaveLength(12);
+    await user.click(editor.getByRole("button", { name: "Check concepts in selected sources" }));
+    await waitFor(() => expect(editor.getAllByText(/Module 1 PDF · Version 1 · Evidence eu_page_9/)).toHaveLength(13));
+    const incomplete = editor.getByLabelText(/This original still has concepts or definitions/);
     expect(incomplete).toBeChecked();
-    await user.click(incomplete);
+    await user.click(editor.getByLabelText(/I reviewed this incomplete original/));
     await user.click(editor.getByRole("button", { name: "Preview study aid" }));
-    expect(await editor.findByText("All listed concepts are mapped.")).toBeVisible();
+    expect(await editor.findByText(/Partial study aid/)).toBeVisible();
+    expect(await editor.findByText("Definitions not established for WALLACE WAS HOT.")).toBeVisible();
     expect(editor.getAllByText(/WALLACE WAS HOT/).length).toBeGreaterThan(0);
     await user.click(editor.getByRole("button", { name: "Save study aid" }));
     await waitFor(() => expect(mock.calls.some((call) => call.url === knowledge + "/study-aids" && call.method === "POST")).toBe(true));
@@ -268,6 +374,7 @@ it("uses the selected sources for a mnemonic proposal and saves a structured rev
     }],
   };
   const saves: { method: string; body: unknown; key: string | null }[] = [];
+  const previews: unknown[] = [];
   const memoryRecord = {
     id: "aid_1", category: "derived", origin: "generated", topic: "trial aid",
     text: "Cue: A", revision: 3, parent_id: null, relation: null, history: [],
@@ -297,7 +404,10 @@ it("uses the selected sources for a mnemonic proposal and saves a structured rev
         citation: { source_id: "src_1", source_version: 2, source_display_name: "Alpha.txt", evidence_unit_id: "eu_2" },
       }] });
     }
-    if (call.url === root + "/study-aids/preview") return jsonResponse(aid);
+    if (call.url === root + "/study-aids/preview") {
+      previews.push(JSON.parse(String(call.body)));
+      return jsonResponse(aid);
+    }
     if (call.url === root + "/study-aids" && call.method === "POST") {
       saves.push({ method: call.method, body: JSON.parse(String(call.body)), key: call.headers.get("Idempotency-Key") });
       return new Response(null, { status: 204 });
@@ -326,16 +436,18 @@ it("uses the selected sources for a mnemonic proposal and saves a structured rev
     await user.clear(title);
     await user.type(title, "Trial aid");
     await user.type(training.getByLabelText("Mnemonic or concept set"), "Fixture A");
-    await user.click(training.getByRole("button", { name: "Find definitions in selected sources" }));
-    expect(await training.findByText(/Definitions shown above were verified/)).toBeVisible();
+    await user.click(training.getByRole("button", { name: "Check concepts in selected sources" }));
+    expect(await training.findByText(/Concept names and any explicit definitions/)).toBeVisible();
     expect(training.getByLabelText("Original concept")).toHaveValue("Assess");
     expect(training.getByLabelText("Definition")).toHaveValue("Synthetic definition.");
+    await user.click(training.getByLabelText(/I reviewed this incomplete original/));
     await user.click(training.getByRole("button", { name: "Preview study aid" }));
     expect(await training.findAllByText(/Alpha.txt · Version 2 · Evidence eu_2/)).toHaveLength(2);
     await user.click(training.getByRole("button", { name: "Save study aid" }));
     await waitFor(() => expect(saves).toHaveLength(1));
     expect(saves[0].method).toBe("POST");
     expect(saves[0].key).toBeTruthy();
+    expect(saves[0].body).toEqual(previews[0]);
 
     await user.click(screen.getByRole("button", { name: "Exit Training Mode" }));
     const knowledge = within(screen.getByRole("region", { name: "Workspace knowledge" }));
@@ -347,13 +459,27 @@ it("uses the selected sources for a mnemonic proposal and saves a structured rev
     expect(revisedTitle).toHaveValue("Trial aid");
     await user.clear(revisedTitle);
     await user.type(revisedTitle, "Updated trial aid");
+    await user.click(revisedTraining.getByLabelText(/I reviewed this incomplete original/));
     await user.click(revisedTraining.getByRole("button", { name: "Preview study aid" }));
     const revisionEditor = within(revisedTitle.closest("details")!);
-    expect(await revisionEditor.findByText(/Alpha.txt · Version 2 · Evidence eu_2/)).toBeVisible();
+    expect(await revisionEditor.findAllByText(/Alpha.txt · Version 2 · Evidence eu_2/)).toHaveLength(2);
+    await user.click(revisedTraining.getByRole("button", { name: "Add another original" }));
+    expect(revisedTraining.queryByRole("region", { name: "Study aid preview" })).not.toBeInTheDocument();
+    await user.click(revisedTraining.getByRole("button", { name: "Remove original 2" }));
+    expect(revisedTraining.queryByRole("region", { name: "Study aid preview" })).not.toBeInTheDocument();
+    await user.click(revisedTraining.getByRole("button", { name: "Preview study aid" }));
+    await revisionEditor.findByRole("region", { name: "Study aid preview" });
     await user.click(revisedTraining.getByRole("button", { name: "Save study aid" }));
     await waitFor(() => expect(saves).toHaveLength(2));
     expect(saves[1]).toMatchObject({ method: "PUT", body: { title: "Updated trial aid", revision: 3, inputs: [input] } });
     expect(saves[1].key).toBeTruthy();
+    expect(saves[1].body).toEqual({ ...(previews[1] as object), revision: 3 });
+
+    await user.click(revisedTraining.getByRole("button", { name: "Add another original" }));
+    await user.click(revisedTraining.getByRole("button", { name: "Add another original" }));
+    await user.selectOptions(revisedTraining.getByLabelText("Use a saved study aid"), "aid_1");
+    await waitFor(() => expect(revisedTraining.getByRole("button", { name: "Add original" })).toBeDisabled());
+    expect(revisedTraining.getByText(/saved aid contains more originals than the remaining/)).toHaveTextContent("three-original limit");
   } finally {
     mock.restore();
   }

@@ -2,7 +2,7 @@
 
 **Implementation branch:** `corrective/ux01-knowledge-study-experience`  
 **Design basis:** accepted main `e86a5e3b5f5cd254a6a0e8b5312db80816e43b01`  
-**Status:** implementation candidate; local browser smoke complete; integrated acceptance pending
+**Status:** bounded review corrections implemented; local browser UAT partially complete; independent review pending
 
 ## Product split
 
@@ -145,6 +145,50 @@ WALLACE WAS HOT is the primary guided workflow. The supported source lookup
 and structured coverage cap were extended to 13 factors so all supplied
 factors can be represented without truncation. No factor definitions are
 hardcoded into the application.
+
+## Candidate review corrections and local browser UAT
+
+The bounded R01–R03 corrections bind library mutations to workspace, immutable
+record ID, and expected revision; invalidate study-aid previews on material
+edits; save the reviewed payload; clear source provenance when a verified
+concept is edited; and require explicit acknowledgement of incomplete
+coverage. Adding saved material that would exceed the three-original limit is
+rejected with an explanation instead of silently dropping groups.
+
+The source lookup was exercised against the retained page-9 excerpt in an
+isolated copy of Richs docs revision 20. The provider grouped the three table
+columns, so the bounded table reader uses the cited excerpt to enumerate the
+source's 13 exact labels. It preserves slash-separated labels, attaches the
+same page-9 source/version/evidence reference to each, and leaves every
+definition blank. The source-backed question about the 13 size-up factors
+returned an answer with the Module 1 citation. Its answer action opened
+Training Mode with the topic and Module 1 source selection carried forward.
+Preview and save succeeded; the saved aid remained available after reopening
+Training Mode in the isolated copy.
+
+This UAT also exposed composition limits that should remain explicit:
+
+- The deterministic cue for thirteen factors repeats their initials and is
+  not a meaningful simplification. No generated phrase was accepted as a
+  better aid.
+- Two source-checked flashcard attempts were rejected because no exact
+  statement was verified in the selected evidence. No unsupported card was
+  saved, but a practice card was not completed.
+- ALVESCOUP and WASSPOC expansions were not verifiable in the selected source
+  publication. They were not combined or presented as source-grounded
+  definitions; that real-definition acceptance case remains open.
+- Library pagination and return to the still-mounted Training Mode were
+  exercised across the oldest available page. At a 390-pixel viewport the
+  document had no horizontal overflow, and keyboard Tab navigation reached
+  interactive controls. Browser captures containing real workspace content
+  were retained only in the local temporary UAT directory, not in the public
+  repository.
+
+The browser exercise used a cloned data root and candidate source checkout.
+The supported workstation service, original publication, memory records,
+model configuration, and review VM were not changed. These observations are
+exploratory product UAT, not independent real-document acceptance of every
+mnemonic or practice workflow.
 
 ## Preservation checks
 

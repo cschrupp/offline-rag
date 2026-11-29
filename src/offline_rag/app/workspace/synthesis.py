@@ -31,10 +31,15 @@ class SourceMnemonicRequest(BaseModel):
         return (
             "Find explicit definitions for these mnemonic names in the selected evidence: "
             + json.dumps(self.names, ensure_ascii=False)
-            + ". Return at most thirteen definition blocks per original. Each block must be "
-            "Mnemonic | Term — Definition, where Term and Definition are verbatim from the "
-            "same cited passage that identifies the mnemonic. Omit unknown definitions. "
-            "Abstain if there are no explicit definitions."
+            + ". Return at most thirteen source-supported concept blocks per original. "
+            "Use Mnemonic | Term — Definition only when the source explicitly states the "
+            "definition; use Mnemonic | Term when the source only enumerates the concept. "
+            "For lists and tables, return one exact listed concept per block; never merge "
+            "multiple listed concepts into one Term, omit a listed item, or split a "
+            "slash-separated label. Preserve slash-separated labels exactly as written. "
+            "Copy terms and definitions verbatim from the same cited passage that identifies "
+            "the mnemonic. Never infer a definition. Omit unsupported concepts and abstain "
+            "if none can be verified."
         )
 
 
@@ -42,41 +47,134 @@ def _normalized(value: str) -> str:
     return " ".join(value.split())
 
 
+def _enumerated_table_cells(name: str, excerpt: str) -> list[str]:
+    """Return title-cased list cells from a cited Markdown table near a heading."""
+    headings = list(
+        re.finditer(rf"(?<!\w){re.escape(name)}(?!\w)", excerpt, re.IGNORECASE)
+    )
+    if not headings:
+        return []
+    after_heading = excerpt[headings[-1].end() :]
+    first_pipe = after_heading.find("|")
+    if first_pipe < 0 or first_pipe > 1200:
+        return []
+    cells: list[str] = []
+    for match in re.finditer(r"\|([^|]*)", after_heading[first_pipe:]):
+        cell = match.group(1).strip()
+        if not cell or re.fullmatch(r"[-:\s]+", cell):
+            break
+        cells.append(cell)
+    return cells if len(cells) >= 2 else []
+
+
+def _split_title_cased_cell(cell: str) -> list[str]:
+    """Split whitespace-separated title-cased entries, preserving slash labels."""
+    entries: list[str] = []
+    current: list[str] = []
+    for token in cell.split():
+        starts_entry = bool(re.match(r"[A-Z]", token))
+        if starts_entry and current:
+            entries.append(" ".join(current))
+            current = []
+        current.append(token)
+    if current:
+        entries.append(" ".join(current))
+    return entries
+
+
 def verified_definitions(
     names: list[str], blocks: list[dict[str, Any]], citations: list[dict[str, Any]]
 ) -> list[dict[str, Any]]:
-    """Accept exact term/definition pairs only from their bound cited excerpts."""
+    """Accept explicit definitions or enumerated terms from bound excerpts."""
     by_ref = {row["citation_ref"]: row for row in citations}
     requested = {name.casefold(): name for name in names}
     verified = {}
     counts: dict[str, int] = {}
     for block in blocks[:30]:
-        match = re.fullmatch(r"([^|]+)\|\s*([^—]+)\s*—\s*(.+)", block["text"].strip())
+        match = re.fullmatch(
+            r"([^|]+)\|\s*([^—]+?)(?:\s*—\s*(.+))?",
+            block["text"].strip(),
+        )
         if not match:
             continue
-        original, term, definition = (_normalized(part) for part in match.groups())
+        original = _normalized(match.group(1))
+        term = _normalized(match.group(2))
+        definition = _normalized(match.group(3) or "")
         name = requested.get(original.casefold())
-        if not name or not (1 <= len(term) <= 80 and 1 <= len(definition) <= 240):
+        if not name or not (1 <= len(term) <= 80 and len(definition) <= 240):
             continue
         key = (name, term, definition)
         if key in verified or counts.get(name, 0) >= 13:
             continue
         for ref in block.get("citation_refs", []):
             row = by_ref.get(ref)
-            excerpt = _normalized(row.get("excerpt", "")) if row else ""
-            ending = (
-                r"(?=\s|$)"
-                if definition.endswith((".", "!", "?", ";"))
-                else r"(?=\s*(?:[.;!?]|$))"
-            )
-            paired = re.search(
-                rf"(?<!\w){re.escape(term)}\s*(?::|—|–|-|means)\s*{re.escape(definition)}{ending}",
-                excerpt,
-            )
-            if not paired or (
-                row and row.get("excerpt_clipped") and paired.end() == len(excerpt)
-            ):
-                continue
+            raw_excerpt = row.get("excerpt", "") if row else ""
+            excerpt = _normalized(raw_excerpt)
+            if definition:
+                ending = (
+                    r"(?=\s|$)"
+                    if definition.endswith((".", "!", "?", ";"))
+                    else r"(?=\s*(?:[.;!?]|$))"
+                )
+                paired = re.search(
+                    rf"(?<!\w){re.escape(term)}\s*(?::|—|–|-|means)\s*{re.escape(definition)}{ending}",
+                    excerpt,
+                )
+                if not paired or (
+                    row and row.get("excerpt_clipped") and paired.end() == len(excerpt)
+                ):
+                    continue
+            elif _normalized(term) in {
+                _normalized(cell) for cell in _enumerated_table_cells(name, raw_excerpt)
+            }:
+                cells = _enumerated_table_cells(name, raw_excerpt)
+                # The source, rather than the provider's merged block, is the
+                # authority for labels in an explicitly cited table cell.
+                for cell in cells:
+                    if _normalized(cell) != _normalized(term):
+                        continue
+                    for item in _split_title_cased_cell(cell):
+                        # A trailing asterisk marks a footnote, not part of the
+                        # enumerated concept label shown to the learner.
+                        item = item.rstrip("*").strip()
+                        item_key = (name, item, "")
+                        if (
+                            item_key in verified
+                            or counts.get(name, 0) >= 13
+                            or not 1 <= len(item) <= 80
+                        ):
+                            continue
+                        verified[item_key] = {
+                            "original": name,
+                            "term": item,
+                            "definition": "",
+                            "support_kind": "enumerated",
+                            "citation": {
+                                field: row.get(field)
+                                for field in (
+                                    "source_id",
+                                    "source_version",
+                                    "source_display_name",
+                                    "document_id",
+                                    "source_chunk_id",
+                                    "evidence_unit_id",
+                                )
+                            },
+                        }
+                        counts[name] = counts.get(name, 0) + 1
+                break
+            else:
+                # Enumerated sources establish the concept label, not its
+                # meaning. Require an exact label following the requested
+                # mnemonic in this same citation excerpt.
+                label = re.search(
+                    rf"(?<![\w/]){re.escape(term)}(?![\w/])",
+                    excerpt,
+                    re.IGNORECASE,
+                )
+                if not label:
+                    continue
+                paired = label
             headings = [
                 (hit.start(), candidate)
                 for candidate in names
@@ -89,13 +187,15 @@ def verified_definitions(
             if not headings:
                 continue
             position, nearest = max(headings)
-            if nearest != name or paired.start() - position > 240:
+            max_distance = 1200 if not definition else 240
+            if nearest != name or paired.start() - position > max_distance:
                 continue
             assert row is not None
             verified[key] = {
                 "original": name,
                 "term": term,
                 "definition": definition,
+                "support_kind": "defined" if definition else "enumerated",
                 "citation": {
                     field: row.get(field)
                     for field in (
