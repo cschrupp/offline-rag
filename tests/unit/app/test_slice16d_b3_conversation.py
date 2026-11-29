@@ -1710,6 +1710,7 @@ def test_workspace_memory_organizes_committed_turns_and_isolates_failures(
             )
             assert response.status_code == 200, response.text
             assert response.json()["status"] == "answered"
+            assert response.json()["memory_capture_status"] == "captured"
         assert len(captures["assemble_queries"]) == 3
         assert generator.generate_calls - before == 3
 
@@ -1717,11 +1718,12 @@ def test_workspace_memory_organizes_committed_turns_and_isolates_failures(
         recalled = WorkspaceMemory(runtime.settings, wid).recall("supervised learning")
         assert len(recalled["summaries"][0]["items"]) == 2
         episode = next(row for row in recalled["records"] if row["category"] == "episode")
-        WorkspaceMemory(runtime.settings, wid).capture(
+        duplicate_capture = WorkspaceMemory(runtime.settings, wid).capture(
             event_id=episode["id"], question=episode["text"],
             topic_question="supervised learning", answer="Unexpected replacement",
             provenance={},
         )
+        assert duplicate_capture == "already_captured"
         assert WorkspaceMemory(runtime.settings, wid).recall("supervised learning") == recalled
         assert {record["category"] for record in recalled["records"]} == {"episode", "semantic", "derived"}
         assert all(record["topic"] == "learning supervised" for record in recalled["records"])
@@ -1760,6 +1762,7 @@ def test_workspace_memory_organizes_committed_turns_and_isolates_failures(
         assert response.status_code == 200
         assert response.json()["status"] == "answered"
         assert response.json()["citations"][0]["source_id"] == alpha_sid
+        assert response.json()["memory_capture_status"] == "unavailable"
 
     restarted = ApplicationRuntime(settings=runtime.settings, factories=runtime.factories)
     with TestClient(create_app(runtime=restarted)) as fresh_client:
@@ -2107,6 +2110,8 @@ def test_km03_selected_source_proposal_and_structured_aid_revision(tmp_path: Pat
         })
         assert response.status_code == 200, response.text
         inputs = response.json()["inputs"]
+        assert [row["term"] for row in response.json()["verified_definitions"]] == ["Assess", "Check"]
+        assert all(row["citation"]["source_id"] == alpha for row in response.json()["verified_definitions"])
         assert [len(group["concepts"]) for group in inputs] == [2, 0, 0]
         assert generator.generate_calls == before + 2
         assert len(captures["assemble_queries"]) == assemblies + 1
@@ -2144,6 +2149,127 @@ def test_km03_selected_source_proposal_and_structured_aid_revision(tmp_path: Pat
         assert memory.find_study_aids("Alpha aid") == []
         assert memory.find_study_aids("Revised aid")[0]["text"] == revised_record["text"]
         assert generator.generate_calls == before + 2
+
+
+def test_workspace_knowledge_library_pages_complete_workspace_inventory(
+    tmp_path: Path,
+) -> None:
+    from offline_rag.app.workspace.memory import WorkspaceMemory
+
+    with _conversation_client(tmp_path) as (client, runtime, _captures, _generator):
+        workspace_id, _, _, _ = _seed_workspace(client)
+        other_workspace = client.post(
+            "/v1/workspaces", json={"title": "Separate library"},
+            headers={"Idempotency-Key": "knowledge-library-isolation"},
+        ).json()["workspace_id"]
+        memory = WorkspaceMemory(runtime.settings, workspace_id)
+        memory.set_enabled(True)
+        for index in range(12):
+            memory.capture(
+                event_id=f"library-episode-{index}",
+                question=f"Discussion factor {index}",
+                topic_question="Naturalistic decisions",
+                answer=f"Evidence detail factor {index}",
+                provenance={"snapshot_id": "snapshot-library-test"},
+            )
+
+        route = f"/v1/workspaces/{workspace_id}/knowledge/library"
+        first = client.get(route, params={"offset": 0, "limit": 10}).json()
+        second = client.get(route, params={"offset": 10, "limit": 10}).json()
+        third = client.get(route, params={"offset": 20, "limit": 10}).json()
+        assert first["enabled"] is True
+        assert first["total"] == 36
+        assert len(first["records"]) == len(second["records"]) == len(third["records"]) == 10
+        ids = [row["id"] for page in (first, second, third) for row in page["records"]]
+        assert len(ids) == len(set(ids)) == 30
+        assert first["has_more"] is True
+        assert third["has_more"] is True
+
+        matches = client.get(route, params={"q": "factor 11", "limit": 100}).json()
+        assert matches["total"] == 3
+        assert all("factor 11" in row["text"].lower() for row in matches["records"])
+        wildcard = client.get(route, params={"q": "%"}).json()
+        assert wildcard["total"] == 0
+
+        isolated = client.get(
+            f"/v1/workspaces/{other_workspace}/knowledge/library"
+        ).json()
+        assert isolated == {
+            "enabled": False,
+            "records": [],
+            "offset": 0,
+            "limit": 30,
+            "total": 0,
+            "has_more": False,
+        }
+
+
+def test_was_hot_source_lookup_preserves_all_thirteen_factor_rows() -> None:
+    from offline_rag.app.workspace.study import StudyAidRequest, compose_study_aid
+    from offline_rag.app.workspace.synthesis import verified_definitions
+
+    factors = [
+        ("Water", "Identify the water supply."),
+        ("Area", "Identify the affected area."),
+        ("Life", "Assess life safety concerns."),
+        ("Location/Extent", "Determine the location and extent."),
+        ("Apparatus/Personnel", "Assess available apparatus and personnel."),
+        ("Construction", "Identify construction features."),
+        ("Exposures", "Assess exposures."),
+        ("Weather", "Review weather conditions."),
+        ("Auxiliary appliances", "Identify auxiliary appliances."),
+        ("Special hazards", "Identify special hazards."),
+        ("Height", "Determine building height."),
+        ("Occupancy", "Determine occupancy."),
+        ("Time", "Consider time factors."),
+    ]
+    blocks = []
+    citations = []
+    for index, (term, definition) in enumerate(factors, start=1):
+        handle = f"E{index}"
+        blocks.append(
+            {
+                "text": f"WALLACE WAS HOT | {term} — {definition}",
+                "citation_refs": [handle],
+            }
+        )
+        citations.append(
+            {
+                "citation_ref": handle,
+                "excerpt": f"WALLACE WAS HOT: {term}: {definition}",
+                "excerpt_clipped": False,
+                "source_id": "module-1",
+                "source_version": 1,
+                "source_display_name": "Module 1 Incident Scene Decision Making SM.pdf",
+                "document_id": "module-1-document",
+                "source_chunk_id": f"chunk-{index}",
+                "evidence_unit_id": f"evidence-{index}",
+            }
+        )
+
+    verified = verified_definitions(["WALLACE WAS HOT"], blocks, citations)
+    assert [row["term"] for row in verified] == [term for term, _ in factors]
+    assert all(row["citation"]["source_version"] == 1 for row in verified)
+    request = StudyAidRequest.model_validate(
+        {
+            "title": "WALLACE WAS HOT",
+            "inputs": [
+                {
+                    "name": "WALLACE WAS HOT",
+                    "concepts": [
+                        {"term": term, "definition": definition}
+                        for term, definition in factors
+                    ],
+                    "source_record_id": "module-1-lookup",
+                    "incomplete": False,
+                }
+            ],
+        }
+    )
+    aid = compose_study_aid(request)
+    assert aid["complete"] is True
+    assert len(aid["coverage"]) == 13
+    assert [row["term"] for row in aid["coverage"]] == [term for term, _ in factors]
 
 
 def test_synthesis_provider_format_and_saved_history_fallback(

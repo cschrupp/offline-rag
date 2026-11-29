@@ -687,6 +687,12 @@ describe("Slice 16D-B3 conversation workspace UI", () => {
         name: "Translate to Spanish",
       }),
     ).toBeInTheDocument();
+    expect(
+      within(sourceMenu).getByRole("menuitem", { name: "Create study material" }),
+    ).toBeInTheDocument();
+    expect(
+      within(sourceMenu).getByRole("menuitem", { name: "Study this topic in Training Mode" }),
+    ).toBeInTheDocument();
 
     await user.click(document.body);
     expect(sourceActionTrigger).toHaveAttribute("aria-expanded", "false");

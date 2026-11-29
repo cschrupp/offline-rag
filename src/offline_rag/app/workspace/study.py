@@ -39,7 +39,7 @@ class StudyConcept(BaseModel):
 class MnemonicInput(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
     name: str = Field(min_length=1, max_length=48)
-    concepts: list[StudyConcept] = Field(max_length=10)
+    concepts: list[StudyConcept] = Field(max_length=13)
     incomplete: bool = False
     source_record_id: str | None = Field(default=None, max_length=128)
 

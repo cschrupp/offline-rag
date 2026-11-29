@@ -873,6 +873,26 @@ def get_workspace_knowledge(
     )
 
 
+@router.get("/v1/workspaces/{workspace_id}/knowledge/library")
+def browse_workspace_knowledge(
+    request: Request,
+    workspace_id: str,
+    q: str = "",
+    category: str | None = None,
+    offset: int = 0,
+    limit: int = 30,
+) -> JSONResponse:
+    if len(q) > 256 or offset < 0 or limit < 1 or limit > 100:
+        raise AppError(ErrorCode.REQUEST_INVALID)
+    result = WorkspaceMemory(_runtime(request).settings, workspace_id).browse(
+        query=q,
+        category=category,
+        offset=offset,
+        limit=limit,
+    )
+    return JSONResponse(result, headers={"Cache-Control": "no-store"})
+
+
 @router.put("/v1/workspaces/{workspace_id}/knowledge/settings", status_code=204)
 def set_workspace_knowledge(
     request: Request,
@@ -1057,7 +1077,10 @@ async def propose_source_mnemonics(
                     "incomplete": True,
                 }
             )
-        return JSONResponse({"inputs": inputs}, headers={"Cache-Control": "no-store"})
+        return JSONResponse(
+            {"inputs": inputs, "verified_definitions": definitions},
+            headers={"Cache-Control": "no-store"},
+        )
 
     try:
         return await run_owned_worker(

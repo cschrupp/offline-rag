@@ -1,6 +1,6 @@
 import { AnswerMarkdown } from "../../components/AnswerMarkdown";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useRef, useState, type FormEvent } from "react";
+import { useMemo, useRef, useState, type FormEvent } from "react";
 import { apiRequest } from "../../api/client";
 import { IntentHandle } from "../../api/idempotency";
 import { queryKeys } from "../../api/queryKeys";
@@ -8,7 +8,7 @@ import { userFacingErrorMessage } from "../../api/errors";
 import { Button } from "../../components/Button";
 import { TextArea } from "../../components/Field";
 
-import { StudyAidCoverage, StudyAidEditor, type StudyAid } from "./StudyAidEditor";
+import { StudyAidCoverage, type StudyAid } from "./StudyAidEditor";
 
 type Revision = { revision: number; text: string; origin: string; corrected_at: string };
 type Citation = {
@@ -20,7 +20,7 @@ type Citation = {
   evidence_unit_id: string;
 };
 type SourceReference = { snapshot_id?: string; workspace_revision?: number; citations?: Citation[] };
-type Record = {
+export type KnowledgeRecord = {
   id: string;
   category: "episode" | "semantic" | "learning" | "derived";
   origin: string;
@@ -42,7 +42,7 @@ type Record = {
 };
 type Recall = {
   enabled: boolean;
-  records: Record[];
+  records: KnowledgeRecord[];
   summaries: {
     topic: string;
     label?: string;
@@ -55,7 +55,7 @@ type Change =
   | { kind: "settings"; enabled: boolean }
   | { kind: "note"; id: string; text: string; operationId: string }
   | { kind: "change"; id: string; revision: number; text: string | null };
-type Editor = { kind: "note" | "correct" | "forget"; record: Record };
+type Editor = { kind: "note" | "correct" | "forget"; record: KnowledgeRecord };
 
 const categoryLabel = {
   episode: "Discussion",
@@ -72,22 +72,28 @@ const originLabel: { [origin: string]: string } = {
 export function KnowledgePanel({
   workspaceId,
   snapshotId,
-  sourceIds,
   onMemoryChanged,
+  onCreateStudyMaterial,
+  onOpenLibrary,
+  onStudyTopic,
+  onReviseStudyAid,
 }: {
   workspaceId: string;
   snapshotId: string | null;
   onMemoryChanged: () => void;
-  sourceIds: string[];
+  onCreateStudyMaterial: (topic?: string) => void;
+  onOpenLibrary: () => void;
+  onStudyTopic: (topic: string) => void;
+  onReviseStudyAid: (record: KnowledgeRecord) => void;
 }) {
   const root = `/v1/workspaces/${encodeURIComponent(workspaceId)}/knowledge`;
   const client = useQueryClient();
   const queryKey = queryKeys.workspaceKnowledge(workspaceId);
   const [searchDraft, setSearchDraft] = useState("");
   const [topic, setTopic] = useState("");
-  const [aidRevision, setAidRevision] = useState<{ id: string; version: number; aid: StudyAid }>();
   const [editor, setEditor] = useState<Editor | null>(null);
   const [draft, setDraft] = useState("");
+  const [section, setSection] = useState<"topics" | "study-aids" | "recent">("topics");
   const noteIntent = useRef<IntentHandle | null>(null);
   const recall = useQuery({
     queryKey: [...queryKey, topic],
@@ -119,12 +125,28 @@ export function KnowledgePanel({
       await client.invalidateQueries({ queryKey });
     },
   });
-  function openEditor(kind: Editor["kind"], record: Record) {
+  function openEditor(kind: Editor["kind"], record: KnowledgeRecord) {
     change.reset();
     noteIntent.current = kind === "note" ? new IntentHandle() : null;
     setEditor({ kind, record });
     setDraft(kind === "correct" ? record.text : "");
   }
+
+  const groupedRecords = useMemo(() => {
+    const groups = new Map<string, KnowledgeRecord[]>();
+    for (const record of recall.data?.records ?? []) {
+      const key = record.topic;
+      groups.set(key, [...(groups.get(key) ?? []), record]);
+    }
+    return [...groups.entries()].sort(([left], [right]) => left.localeCompare(right));
+  }, [recall.data?.records]);
+
+  const visibleRecords = useMemo(() => {
+    const records = recall.data?.records ?? [];
+    if (section === "study-aids") return records.filter((record) => record.provenance.study_aid);
+    if (section === "recent") return records.slice(0, 8);
+    return records;
+  }, [recall.data?.records, section]);
   function submitEdit(event: FormEvent) {
     event.preventDefault();
     if (!editor || change.isPending) return;
@@ -144,8 +166,17 @@ export function KnowledgePanel({
   }
 
   return (
-    <section className="stack workspace-knowledge" aria-label="Workspace knowledge">
-      <h2>Knowledge</h2>
+    <section className="workspace-knowledge" aria-label="Workspace knowledge">
+      <header className="workspace-knowledge-header">
+        <h2>Knowledge</h2>
+        <div className="row knowledge-panel-actions">
+          <Button disabled={!recall.data?.enabled} onClick={() => onCreateStudyMaterial(topic || undefined)}>
+            Create study material
+          </Button>
+          <Button variant="secondary" onClick={onOpenLibrary}>Open full library</Button>
+        </div>
+      </header>
+      <div className="workspace-knowledge-scroll" tabIndex={0} aria-label="Knowledge topics and learning history">
       {recall.isPending ? <p role="status">Loading workspace knowledge…</p> : null}
       {recall.isError ? (
         <>
@@ -160,7 +191,7 @@ export function KnowledgePanel({
         <>
           <p className="muted">
             {recall.data.enabled
-              ? "Seneca saves cited discussions in this workspace. Use the Evidence tab to check current sources."
+              ? "Seneca saves cited discussions in this workspace. This panel shows a bounded topic view; open the full library to search older material. Current answers still rely on selected sources."
               : "Enable memory to save future cited discussions locally in this workspace."}
           </p>
           <Button variant="secondary" disabled={change.isPending}
@@ -168,27 +199,7 @@ export function KnowledgePanel({
             {recall.data.enabled ? "Pause memory" : "Enable memory"}
           </Button>
           {recall.data.enabled ? (
-            <p className="muted">
-              In chat, ask “Synthesize what I learned about” followed by a topic
-              to use the configured generator on matching saved discussions.
-            </p>
-          ) : null}
-          {recall.data.enabled ? (
-            <StudyAidEditor
-              key={aidRevision?.id ?? "new-aid"}
-              root={root}
-              revision={aidRevision}
-              sourceIds={sourceIds}
-              onCancel={() => setAidRevision(undefined)}
-              references={recall.data.records
-                .filter((record) => record.category === "episode" || record.category === "semantic")
-                .map((record) => ({ id: record.id, label: `${categoryLabel[record.category]} · ${record.provenance.topic_label ?? record.topic}` }))}
-              onSaved={async () => {
-                onMemoryChanged();
-                setAidRevision(undefined);
-                await client.invalidateQueries({ queryKey });
-              }}
-            />
+            <p className="muted">Saved learning keeps continuity. Current answers still rely on selected sources.</p>
           ) : null}
           <form className="stack" onSubmit={(event) => {
             event.preventDefault();
@@ -199,11 +210,31 @@ export function KnowledgePanel({
               onChange={(event) => setSearchDraft(event.target.value)} />
             <Button variant="secondary" type="submit">Find</Button>
           </form>
+          <div className="row knowledge-section-tabs" role="group" aria-label="Knowledge views">
+            {([
+              ["topics", "Topics"],
+              ["study-aids", "Study aids"],
+              ["recent", "Recent learning"],
+            ] as const).map(([value, label]) => (
+              <Button key={value} type="button" variant="secondary"
+                aria-pressed={section === value} onClick={() => setSection(value)}>{label}</Button>
+            ))}
+          </div>
           {recall.data.records.length === 0 ? <p>No matching knowledge yet.</p> : null}
+          {section === "topics" ? groupedRecords.map(([topicKey, records]) => (
+            <details className="knowledge-topic-group" key={topicKey}>
+              <summary>{records[0]?.provenance.topic_label ?? topicKey} <small>{records.length} items</small></summary>
+              <Button type="button" variant="secondary" onClick={() => onStudyTopic(records[0]?.provenance.topic_label ?? topicKey)}>
+                Study this topic in Training Mode
+              </Button>
+              {records.map((record) => renderRecord(record))}
+            </details>
+          )) : null}
+          {section !== "topics" ? visibleRecords.map((record) => renderRecord(record)) : null}
           {recall.data.summaries.map((summary) => (
             <details key={summary.topic}>
-              <summary>Topic summary · {summary.label ?? summary.topic}</summary>
-              <p className="muted">Excerpts from related discussions</p>
+              <summary>Related learning · {summary.label ?? summary.topic}</summary>
+              <p className="muted">A query-time association across saved records</p>
               <ul>{summary.items.map((item) => (
                 <li key={item.record_id}>
                   <a href={`#memory-${item.record_id}`}>{item.text}</a>{" "}
@@ -212,95 +243,69 @@ export function KnowledgePanel({
               ))}</ul>
             </details>
           ))}
-          {recall.data.records.map((record) => (
-            <details id={`memory-${record.id}`} key={record.id}>
-              <summary>{record.provenance.training_card ? "Flashcard"
-                : record.provenance.training_outcome ? "Practice outcome"
-                : record.provenance.study_aid ? "Study aid" : categoryLabel[record.category]} · {record.provenance.topic_label ?? record.topic}</summary>
-              <p className="muted">{originLabel[record.origin] ?? record.origin} · Revision {record.revision}</p>
-              <div className="workspace-knowledge-text"><AnswerMarkdown text={record.text} /></div>
-              {record.provenance.study_aid ? (
-                <details>
-                  <summary>Original concept coverage and references</summary>
-                  <StudyAidCoverage aid={record.provenance.study_aid} />
-                  {record.provenance.references?.map((reference) => (
-                    <div key={reference.record_id}>
-                      <p>Related item revision {reference.revision}</p>
-                      {reference.provenance.snapshot_id ? (
-                        <p>{reference.provenance.snapshot_id === snapshotId ? "Current publication" : "Historical publication"}</p>
-                      ) : null}
-                      <ul>{reference.provenance.citations?.map((citation, index) => (
-                        <li key={index}>{citation.source_display_name || citation.source_id} · Version {citation.source_version}</li>
-                      ))}</ul>
-                    </div>
-                  ))}
-                </details>
-              ) : null}
-              {record.parent_id ? (
-                <p>{record.relation === "note_on" ? "Note on" : record.relation === "excerpt_of" ? "Excerpt from" : "Discussed in"}{" "}
-                  {recall.data.records.some((candidate) => candidate.id === record.parent_id) ? (
-                    <a href={`#memory-${record.parent_id}`}>related item</a>
-                  ) : <code>{record.parent_id}</code>}
-                  {record.provenance.parent_revision ? ` · Revision ${record.provenance.parent_revision}` : ""}
-                </p>
-              ) : null}
-              {record.provenance.snapshot_id ? (
-                <details>
-                  <summary>{record.revision > 1 ? "Original source provenance" : "Source provenance"}</summary>
-                  <p>Workspace revision {record.provenance.workspace_revision}</p>
-                  <p>{record.provenance.snapshot_id === snapshotId ? "Current publication" : "Historical publication"}</p>
-                  <p><code>{record.provenance.snapshot_id}</code></p>
-                  <ul>{record.provenance.citations?.map((citation, index) => (
-                    <li key={index}>{citation.source_display_name || citation.source_id} · Version {citation.source_version} · {citation.evidence_unit_id}</li>
-                  ))}</ul>
-                </details>
-              ) : null}
-              {record.history.length > 0 ? (
-                <details>
-                  <summary>Revision history</summary>
-                  {record.history.map((old) => (
-                    <p className="workspace-knowledge-text" key={old.revision}>
-                      Revision {old.revision} · {originLabel[old.origin] ?? old.origin}<br />{old.text}
-                    </p>
-                  ))}
-                </details>
-              ) : null}
-              <div className="row">
-                {recall.data.enabled && record.category !== "learning" ? <Button variant="secondary" disabled={change.isPending} onClick={() => openEditor("note", record)}>Add note</Button> : null}
-                {record.provenance.study_aid ? (
-                  <Button variant="secondary" disabled={change.isPending || !recall.data.enabled}
-                    onClick={() => {
-                      if (record.provenance.study_aid) {
-                        setAidRevision({ id: record.id, version: record.revision, aid: record.provenance.study_aid });
-                      }
-                    }}>
-                    Revise study aid
-                  </Button>
-                ) : !record.provenance.training_card && !record.provenance.training_outcome ? (
-                  <Button variant="secondary" disabled={change.isPending} onClick={() => openEditor("correct", record)}>Correct</Button>
-                ) : null}
-                <Button variant="secondary" disabled={change.isPending} onClick={() => openEditor("forget", record)}>Forget</Button>
-              </div>
-              {editor?.record.id === record.id ? (
-                <form className="stack" onSubmit={submitEdit}>
-                  {editor.kind === "forget" ? (
-                    <p>Remove this item, its revision history and any notes or concepts attached to it?</p>
-                  ) : (
-                    <TextArea id="workspace-knowledge-editor" label={editor.kind === "note" ? "Learning note" : "Correction"}
-                      value={draft} maxLength={6000} onChange={(event) => setDraft(event.target.value)} />
-                  )}
-                  <div className="row">
-                    <Button type="submit" disabled={change.isPending || (editor.kind !== "forget" && !draft.trim())}>
-                      {editor.kind === "forget" ? "Confirm forget" : "Save"}
-                    </Button>
-                    <Button type="button" variant="secondary" disabled={change.isPending} onClick={() => setEditor(null)}>Cancel</Button>
-                  </div>
-                </form>
-              ) : null}
-            </details>
-          ))}
         </>
       ) : null}
+      </div>
     </section>
   );
+
+  function renderRecord(record: KnowledgeRecord) {
+    return (
+      <details id={`memory-${record.id}`} className="knowledge-record" key={record.id}>
+        <summary>{record.provenance.training_card ? "Flashcard"
+          : record.provenance.training_outcome ? "Practice outcome"
+          : record.provenance.study_aid ? "Study aid" : categoryLabel[record.category]} · {record.provenance.topic_label ?? record.topic}</summary>
+        <p className="muted">{originLabel[record.origin] ?? record.origin} · Revision {record.revision}</p>
+        <div className="workspace-knowledge-text"><AnswerMarkdown text={record.text} /></div>
+        {record.provenance.study_aid ? <StudyAidCoverage aid={record.provenance.study_aid} /> : null}
+        {record.provenance.snapshot_id ? (
+          <details><summary>Source provenance</summary>
+            <p>Workspace revision {record.provenance.workspace_revision} · {record.provenance.snapshot_id === snapshotId ? "Current publication" : "Historical publication"}</p>
+            <p><code>{record.provenance.snapshot_id}</code></p>
+            <ul>{record.provenance.citations?.map((citation, index) => (
+              <li key={index}>{citation.source_display_name || citation.source_id} · Version {citation.source_version} · {citation.evidence_unit_id}</li>
+            ))}</ul>
+          </details>
+        ) : null}
+        {record.provenance.references?.map((reference) => (
+          <details key={reference.record_id}>
+            <summary>Original concepts and references · revision {reference.revision}</summary>
+            {reference.provenance.snapshot_id ? <p>{reference.provenance.snapshot_id === snapshotId ? "Current publication" : "Historical publication"} · {reference.provenance.snapshot_id}</p> : null}
+            <ul>{reference.provenance.citations?.map((citation, index) => (
+              <li key={index}>{citation.source_display_name || citation.source_id} · Version {citation.source_version}</li>
+            ))}</ul>
+          </details>
+        ))}
+        {record.parent_id ? <p>{record.relation === "note_on" ? "Note on" : record.relation === "excerpt_of" ? "Excerpt from" : "Related to"} <code>{record.parent_id}</code>
+          {record.provenance.parent_revision ? ` · Revision ${record.provenance.parent_revision}` : ""}</p> : null}
+        {record.history.length ? <details><summary>Revision history</summary>{record.history.map((old) => (
+          <p key={old.revision} className="workspace-knowledge-text">Revision {old.revision} · {originLabel[old.origin] ?? old.origin}<br />{old.text}</p>
+        ))}</details> : null}
+        <div className="row">
+          {record.provenance.study_aid ? (
+            <Button variant="secondary" disabled={!recall.data?.enabled} onClick={() => onReviseStudyAid(record)}>Edit in Training Mode</Button>
+          ) : record.category !== "learning" ? (
+            <Button variant="secondary" disabled={change.isPending} onClick={() => openEditor("note", record)}>Add note</Button>
+          ) : null}
+          {!record.provenance.study_aid && !record.provenance.training_card && !record.provenance.training_outcome ? (
+            <Button variant="secondary" disabled={change.isPending} onClick={() => openEditor("correct", record)}>Correct</Button>
+          ) : null}
+          <Button variant="secondary" disabled={change.isPending} onClick={() => openEditor("forget", record)}>Forget</Button>
+        </div>
+        {editor?.record.id === record.id ? (
+          <form className="stack" onSubmit={submitEdit}>
+            {editor.kind === "forget" ? <p>Remove this item, its revision history and attached dependent items?</p>
+              : <TextArea id="workspace-knowledge-editor" label={editor.kind === "note" ? "Learning note" : "Correction"}
+                value={draft} maxLength={6000} onChange={(event) => setDraft(event.target.value)} />}
+            <div className="row">
+              <Button type="submit" disabled={change.isPending || (editor.kind !== "forget" && !draft.trim())}>
+                {editor.kind === "forget" ? "Confirm forget" : "Save"}
+              </Button>
+              <Button type="button" variant="secondary" disabled={change.isPending} onClick={() => setEditor(null)}>Cancel</Button>
+            </div>
+          </form>
+        ) : null}
+      </details>
+    );
+  }
 }

@@ -495,6 +495,7 @@ export type ConversationTurnResponse = {
   answer_blocks: AnswerBlock[];
   recovery_diagnostics?: ConversationRecoveryDiagnostics;
   recovery_notice?: string;
+  memory_capture_status?: "captured" | "already_captured" | "paused" | "not_captured" | "unavailable";
   memory_recall?: boolean;
   memory_contributors?: {
     record_id: string;

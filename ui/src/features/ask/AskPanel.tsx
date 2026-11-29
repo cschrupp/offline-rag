@@ -36,7 +36,14 @@ import {
 } from "./conversationState";
 import { ExportConversationMenu } from "./ExportConversationMenu";
 
-const ANSWER_ACTION_MENU_ITEM_COUNT = 4;
+const ANSWER_ACTION_MENU_ITEM_COUNT = 6;
+const MEMORY_CAPTURE_COPY = {
+  captured: "Saved to this workspace’s Knowledge.",
+  already_captured: "This discussion is already in workspace Knowledge.",
+  paused: "Knowledge memory is paused, so this answer was not saved.",
+  not_captured: "This answer had no verified source citation to save.",
+  unavailable: "The answer is available, but saving it to Knowledge failed.",
+} as const;
 
 type Props = {
   question: string;
@@ -86,6 +93,8 @@ type Props = {
   onSelectPrompt?: (prompt: SavedTrainingPrompt) => void;
   onDeletePrompt?: (promptId: string) => void;
   drawersOpen?: boolean;
+  onCreateStudyMaterial?: (entry: ConversationHistoryEntry) => void;
+  onStudyAnswerTopic?: (entry: ConversationHistoryEntry) => void;
 };
 
 function statusLabel(status: string): string {
@@ -144,6 +153,8 @@ export function AskPanel({
   onSelectPrompt,
   onDeletePrompt,
   drawersOpen = false,
+  onCreateStudyMaterial,
+  onStudyAnswerTopic,
 }: Props) {
   const composerRef = useRef<HTMLFormElement>(null);
   const canEditQuestion = !askPending && !question.trim();
@@ -565,6 +576,28 @@ export function AskPanel({
                           >
                             Translate to Spanish
                           </button>
+                          <div
+                            className="conversation-answer-actions-divider"
+                            aria-hidden="true"
+                          />
+                          <button
+                            type="button"
+                            role="menuitem"
+                            tabIndex={activeAnswerActionIndex === 4 ? 0 : -1}
+                            disabled={askPending || actionPending || !onCreateStudyMaterial}
+                            onClick={() => onCreateStudyMaterial?.(entry)}
+                          >
+                            Create study material
+                          </button>
+                          <button
+                            type="button"
+                            role="menuitem"
+                            tabIndex={activeAnswerActionIndex === 5 ? 0 : -1}
+                            disabled={askPending || actionPending || !onStudyAnswerTopic}
+                            onClick={() => onStudyAnswerTopic?.(entry)}
+                          >
+                            Study this topic in Training Mode
+                          </button>
                         </div>
                       </div>
                     ) : null}
@@ -694,6 +727,11 @@ export function AskPanel({
                     canEdit={canEditQuestion}
                     onEdit={editQuestion}
                   />
+                ) : null}
+                {entry.response.memory_capture_status ? (
+                  <p className="muted" role="status">
+                    {MEMORY_CAPTURE_COPY[entry.response.memory_capture_status]}
+                  </p>
                 ) : null}
                 {entry.response.memory_contributors?.length ? (
                   <details>

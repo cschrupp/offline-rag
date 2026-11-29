@@ -34,6 +34,7 @@ def _cosine(left: list[float], right: list[float]) -> float:
 
 
 Category = Literal["episode", "semantic", "learning", "derived"]
+CaptureStatus = Literal["captured", "already_captured", "paused", "not_captured"]
 MAX_TEXT = 6000
 MAX_REVISIONS = 20
 RECALL_LIMIT = 24
@@ -248,13 +249,13 @@ class WorkspaceMemory:
         answer: str,
         provenance: dict[str, Any],
         require_enabled: bool = False,
-    ) -> None:
+    ) -> CaptureStatus:
         """Organize an already committed cited discussion once."""
         if not self.path.is_file():
-            return
+            return "paused"
         terms = topic_terms(topic_question)
         if not terms:
-            return
+            return "not_captured"
         with self._connect() as connection:
             if not self._enabled(connection):
                 if require_enabled:
@@ -262,10 +263,10 @@ class WorkspaceMemory:
                         ErrorCode.WORKSPACE_CONFLICT,
                         message="Workspace memory was paused before the source lookup completed.",
                     )
-                return
+                return "paused"
             self.workspace.get(self.workspace_id)
             if not self._claim_operation(connection, "capture", event_id):
-                return
+                return "already_captured"
             topic = " ".join(sorted(terms))
             timestamp = datetime.now(UTC).isoformat()
             provenance = {**provenance, "topic_label": topic_label(topic_question)}
@@ -301,6 +302,7 @@ class WorkspaceMemory:
                     parent,
                     relation,
                 )
+        return "captured"
 
     @staticmethod
     def _insert(
@@ -967,4 +969,98 @@ class WorkspaceMemory:
                 for topic, items in topics.items()
                 if len(items) > 1
             ],
+        }
+
+    def browse(
+        self,
+        *,
+        query: str = "",
+        category: str | None = None,
+        offset: int = 0,
+        limit: int = 30,
+    ) -> dict[str, Any]:
+        """Return one deterministic page from the complete workspace library."""
+        self.workspace.get(self.workspace_id)
+        if category is not None and category not in {
+            "episode",
+            "semantic",
+            "learning",
+            "derived",
+        }:
+            raise AppError(
+                ErrorCode.REQUEST_INVALID, message="Unsupported knowledge category."
+            )
+        if offset < 0 or limit < 1 or limit > 100:
+            raise AppError(
+                ErrorCode.REQUEST_INVALID, message="Invalid knowledge page bounds."
+            )
+        if not self.path.is_file():
+            return {
+                "enabled": False,
+                "records": [],
+                "offset": offset,
+                "limit": limit,
+                "total": 0,
+                "has_more": False,
+            }
+
+        with self._connect() as connection:
+            enabled = self._enabled(connection)
+            if not enabled:
+                return {
+                    "enabled": False,
+                    "records": [],
+                    "offset": offset,
+                    "limit": limit,
+                    "total": 0,
+                    "has_more": False,
+                }
+
+            clauses: list[str] = []
+            parameters: list[Any] = []
+            if category is not None:
+                clauses.append("category = ?")
+                parameters.append(category)
+            search = query.strip().casefold()
+            if search:
+                escaped = (
+                    search.replace("!", "!!").replace("%", "!%").replace("_", "!_")
+                )
+                clauses.append(
+                    "(lower(topic) LIKE ? ESCAPE '!' "
+                    "OR lower(text) LIKE ? ESCAPE '!' "
+                    "OR lower(terms) LIKE ? ESCAPE '!')"
+                )
+                pattern = f"%{escaped}%"
+                parameters.extend((pattern, pattern, pattern))
+            where = f" WHERE {' AND '.join(clauses)}" if clauses else ""
+            total = int(
+                connection.execute(
+                    f"SELECT COUNT(*) FROM records{where}", parameters
+                ).fetchone()[0]
+            )
+            rows = list(
+                connection.execute(
+                    "SELECT * FROM records"
+                    + where
+                    + " ORDER BY created_at DESC, id ASC LIMIT ? OFFSET ?",
+                    [*parameters, limit + 1, offset],
+                )
+            )
+
+        has_more = len(rows) > limit
+        records = []
+        for row in rows[:limit]:
+            record = dict(row)
+            record["terms"] = json.loads(record["terms"])
+            record["history"] = json.loads(record["history"])
+            record["provenance"] = json.loads(record["provenance"])
+            records.append(record)
+        return {
+            "enabled": True,
+            "records": records,
+            "offset": offset,
+            "limit": limit,
+            "total": total,
+            "has_more": has_more,
         }

@@ -31,7 +31,7 @@ class SourceMnemonicRequest(BaseModel):
         return (
             "Find explicit definitions for these mnemonic names in the selected evidence: "
             + json.dumps(self.names, ensure_ascii=False)
-            + ". Return at most ten definition blocks per original. Each block must be "
+            + ". Return at most thirteen definition blocks per original. Each block must be "
             "Mnemonic | Term — Definition, where Term and Definition are verbatim from the "
             "same cited passage that identifies the mnemonic. Omit unknown definitions. "
             "Abstain if there are no explicit definitions."
@@ -59,7 +59,7 @@ def verified_definitions(
         if not name or not (1 <= len(term) <= 80 and 1 <= len(definition) <= 240):
             continue
         key = (name, term, definition)
-        if key in verified or counts.get(name, 0) >= 10:
+        if key in verified or counts.get(name, 0) >= 13:
             continue
         for ref in block.get("citation_refs", []):
             row = by_ref.get(ref)

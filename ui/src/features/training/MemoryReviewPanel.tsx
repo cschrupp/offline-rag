@@ -6,6 +6,8 @@ import { userFacingErrorMessage } from "../../api/errors";
 import { IntentHandle } from "../../api/idempotency";
 import { queryKeys } from "../../api/queryKeys";
 import { Button } from "../../components/Button";
+import { StudyAidEditor, type StudyAid } from "../knowledge/StudyAidEditor";
+import type { KnowledgeRecord } from "../knowledge/KnowledgePanel";
 
 type Source = {
   source_id: string;
@@ -129,23 +131,41 @@ function PracticeCard({
 }
 
 export function MemoryReviewPanel({
-  workspaceId, snapshotId, sourceIds,
+  workspaceId, snapshotId, sourceIds, initialTopic, initialNames, revisionRecord, onStudyAidSaved,
+  onOpenLibrary,
 }: {
   workspaceId: string;
   snapshotId: string | null;
   sourceIds: string[];
+  initialTopic?: string;
+  initialNames?: string[];
+  revisionRecord?: KnowledgeRecord;
+  onStudyAidSaved?: () => void;
+  onOpenLibrary?: () => void;
 }) {
   const root = `/v1/workspaces/${encodeURIComponent(workspaceId)}/knowledge/training`;
+  const knowledgeRoot = `/v1/workspaces/${encodeURIComponent(workspaceId)}/knowledge`;
   const client = useQueryClient();
   const prefix = queryKeys.workspaceKnowledge(workspaceId);
   const trainingKey = [...prefix, "training"];
-  const [search, setSearch] = useState("");
-  const [topic, setTopic] = useState("");
-  const [cardTopic, setCardTopic] = useState("");
+  const [search, setSearch] = useState(initialTopic ?? "");
+  const [topic, setTopic] = useState(initialTopic ?? "");
+  const [cardTopic, setCardTopic] = useState(initialTopic ?? "");
   const intent = useRef<IntentHandle | null>(null);
   const query = useQuery({
     queryKey: [...trainingKey, snapshotId, topic],
     queryFn: ({ signal }) => apiRequest<Review>(`${root}?topic=${encodeURIComponent(topic)}`, { signal }),
+    retry: false,
+  });
+  const library = useQuery({
+    queryKey: ["workspace-knowledge-library", workspaceId, topic, "references"],
+    queryFn: ({ signal }) => {
+      const params = new URLSearchParams({ q: topic, offset: "0", limit: "100" });
+      return apiRequest<{ records: KnowledgeRecord[] }>(
+        `/v1/workspaces/${encodeURIComponent(workspaceId)}/knowledge/library?${params}`,
+        { signal },
+      );
+    },
     retry: false,
   });
   const create = useMutation({
@@ -163,6 +183,20 @@ export function MemoryReviewPanel({
       await client.invalidateQueries({ queryKey: prefix });
     },
   });
+  const revision = revisionRecord?.provenance.study_aid
+    ? { id: revisionRecord.id, version: revisionRecord.revision, aid: revisionRecord.provenance.study_aid as StudyAid }
+    : undefined;
+  const references = (library.data?.records ?? []).map((record) => ({
+    id: record.id,
+    label: `${record.provenance.topic_label ?? record.topic} · ${record.category}`,
+  })).filter((_, index) => {
+    const record = library.data?.records[index];
+    return record?.category === "episode" || record?.category === "semantic";
+  });
+  const savedAids = (library.data?.records ?? []).flatMap((record) => {
+    const aid = record.provenance.study_aid as StudyAid | undefined;
+    return aid ? [{ id: record.id, title: aid.title, aid }] : [];
+  });
 
   function searchTopics(event: FormEvent) {
     event.preventDefault();
@@ -170,13 +204,38 @@ export function MemoryReviewPanel({
   }
 
   return (
-    <section className="stack workspace-knowledge training-memory-review" aria-label="Training memory review">
+    <section
+      className="stack workspace-knowledge training-memory-review"
+      aria-label="Training memory review"
+      tabIndex={0}
+    >
       <h2>Memory review</h2>
+      {onOpenLibrary ? (
+        <div className="row">
+          <Button variant="secondary" onClick={onOpenLibrary}>Open full Knowledge library</Button>
+        </div>
+      ) : null}
       {query.isPending ? <p role="status">Loading memory review…</p> : null}
       {query.isError ? <p className="error-box" role="alert">{userFacingErrorMessage(query.error)}</p> : null}
       {query.data ? (
         <>
           {!query.data.enabled ? <p>Memory is paused or disabled. Enable it in Knowledge to create materials and record practice.</p> : null}
+          {query.data.enabled ? (
+            <StudyAidEditor
+              root={knowledgeRoot}
+              references={references}
+              sourceIds={sourceIds}
+              initialNames={initialNames}
+              initialTitle={initialTopic}
+              revision={revision}
+              savedAids={savedAids}
+              onCancel={() => onStudyAidSaved?.()}
+              onSaved={async () => {
+                await client.invalidateQueries({ queryKey: prefix });
+                onStudyAidSaved?.();
+              }}
+            />
+          ) : null}
           <form className="row" onSubmit={searchTopics}>
             <label htmlFor="training-memory-topic">Review topic</label>
             <input id="training-memory-topic" maxLength={256} value={search} onChange={(event) => setSearch(event.target.value)} />
