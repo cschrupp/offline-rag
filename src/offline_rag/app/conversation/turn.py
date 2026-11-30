@@ -93,6 +93,7 @@ class ConversationTurnResponse:
         | None
     ) = None
     bound_evidence_texts: dict[str, str] | None = None
+    retrieved_leads: list[dict[str, Any]] | None = None
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -124,6 +125,11 @@ class ConversationTurnResponse:
             **(
                 {"memory_capture_status": self.memory_capture_status}
                 if self.memory_capture_status is not None
+                else {}
+            ),
+            **(
+                {"retrieved_leads": self.retrieved_leads}
+                if self.retrieved_leads is not None
                 else {}
             ),
         }
@@ -521,7 +527,72 @@ def execute_prepared_conversation_turn(
         answer_blocks=outcome.answer_blocks,
         citations=citations,
         bound_evidence_texts=outcome.evidence_unit_texts,
+        retrieved_leads=_bind_retrieved_leads(
+            outcome.retrieved_leads,
+            record=record,
+            selected_document_ids=document_scope,
+            workspace_revision=int(admitted_revision),
+        ),
     )
+
+
+def _bind_retrieved_leads(
+    leads: list[dict[str, Any]] | None,
+    *,
+    record: WorkspaceRecord,
+    selected_document_ids: frozenset[str],
+    workspace_revision: int,
+) -> list[dict[str, Any]] | None:
+    """Bind transient retrieved excerpts to an unambiguous workspace source."""
+    if not leads:
+        return None
+
+    sources_by_document: dict[str, list[Any]] = {}
+    for source in record.sources:
+        if (
+            source.active
+            and source.document_id is not None
+            and source.document_id in selected_document_ids
+        ):
+            sources_by_document.setdefault(source.document_id, []).append(source)
+
+    bound: list[dict[str, Any]] = []
+    for lead in leads:
+        document_id = lead.get("document_id")
+        excerpt = lead.get("excerpt")
+        if (
+            not isinstance(document_id, str)
+            or document_id not in selected_document_ids
+            or not isinstance(excerpt, str)
+            or not excerpt.strip()
+        ):
+            continue
+        matching_sources = sources_by_document.get(document_id, [])
+        if len(matching_sources) != 1:
+            # A content-identical document can belong to multiple logical
+            # sources. Do not guess which source version the user should open.
+            continue
+        source = matching_sources[0]
+        bound.append(
+            {
+                "evidence_unit_id": lead.get("evidence_unit_id"),
+                "source_chunk_id": lead.get("source_chunk_id"),
+                "document_id": document_id,
+                "source_id": source.source_id,
+                "source_version": source.version,
+                "source_display_name": source.display_name,
+                "workspace_revision": workspace_revision,
+                "page_start": lead.get("page_start"),
+                "page_end": lead.get("page_end"),
+                "line_start": lead.get("line_start"),
+                "line_end": lead.get("line_end"),
+                "section_path": lead.get("section_path", []),
+                "clipped": bool(lead.get("clipped")),
+                "excerpt": excerpt,
+                "excerpt_clipped": bool(lead.get("excerpt_clipped")),
+            }
+        )
+    return bound or None
 
 
 def run_conversation_turn(

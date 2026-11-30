@@ -477,6 +477,24 @@ export type ConversationRecoveryDiagnostics = {
   generator_invoked?: boolean;
 };
 
+export type RetrievedEvidenceLead = {
+  evidence_unit_id: string;
+  source_chunk_id: string;
+  document_id: string;
+  source_id: string;
+  source_version: number;
+  source_display_name: string;
+  workspace_revision: number;
+  page_start: number | null;
+  page_end: number | null;
+  line_start: number | null;
+  line_end: number | null;
+  section_path: string[];
+  clipped: boolean;
+  excerpt: string;
+  excerpt_clipped: boolean;
+};
+
 /** POST /v1/workspaces/{id}/conversation/turn response (A2-D05). */
 export type ConversationTurnResponse = {
   workspace_id: string;
@@ -495,6 +513,7 @@ export type ConversationTurnResponse = {
   answer_blocks: AnswerBlock[];
   recovery_diagnostics?: ConversationRecoveryDiagnostics;
   recovery_notice?: string;
+  retrieved_leads?: RetrievedEvidenceLead[];
   memory_capture_status?: "captured" | "already_captured" | "paused" | "not_captured" | "unavailable";
   memory_recall?: boolean;
   memory_contributors?: {

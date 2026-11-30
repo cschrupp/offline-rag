@@ -1187,6 +1187,60 @@ def test_explicit_source_subset_remains_exact(tmp_path: Path) -> None:
         assert all(beta_doc not in docs for docs in captures["dense_docs"])
 
 
+def test_retrieved_leads_bind_only_to_unambiguous_selected_workspace_sources(
+    tmp_path: Path,
+) -> None:
+    from offline_rag.app.conversation.turn import _bind_retrieved_leads
+
+    with _conversation_client(tmp_path) as (client, runtime, _captures, _generator):
+        wid, alpha_sid, _beta_sid, alpha_doc = _seed_workspace(client)
+        record = WorkspaceStore(runtime.settings).get(wid)
+        lead = {
+            "evidence_unit_id": "ev_alpha",
+            "source_chunk_id": "chunk_alpha",
+            "document_id": alpha_doc,
+            "page_start": 2,
+            "page_end": 2,
+            "section_path": ["Relevant section"],
+            "clipped": False,
+            "excerpt": "A short retrieved passage.",
+            "excerpt_clipped": False,
+        }
+
+        bound = _bind_retrieved_leads(
+            [lead, {**lead, "document_id": "doc_outside_scope"}],
+            record=record,
+            selected_document_ids=frozenset({alpha_doc}),
+            workspace_revision=int(record.revision),
+        )
+
+        assert bound is not None
+        assert len(bound) == 1
+        assert bound[0]["source_id"] == alpha_sid
+        assert bound[0]["source_version"] == 1
+        assert bound[0]["source_display_name"] == record.sources[0].display_name
+        assert bound[0]["workspace_revision"] == int(record.revision)
+        assert bound[0]["excerpt"] == "A short retrieved passage."
+
+        ambiguous_record = record.model_copy(
+            update={
+                "sources": [
+                    *record.sources,
+                    record.sources[0].model_copy(update={"source_id": "src_duplicate"}),
+                ]
+            }
+        )
+        assert (
+            _bind_retrieved_leads(
+                [lead],
+                record=ambiguous_record,
+                selected_document_ids=frozenset({alpha_doc}),
+                workspace_revision=int(record.revision),
+            )
+            is None
+        )
+
+
 def test_query_remains_independent_single_turn(tmp_path: Path) -> None:
     with _conversation_client(tmp_path) as (client, runtime, captures, _generator):
         wid, alpha_sid, _, _ = _seed_workspace(client)

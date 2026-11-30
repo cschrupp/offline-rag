@@ -3,7 +3,7 @@ import { useEffect, useMemo, useState } from "react";
 import { getSourceVersionContent } from "../../api/client";
 import { userFacingErrorMessage } from "../../api/errors";
 import { queryKeys } from "../../api/queryKeys";
-import type { Source, WorkspaceCitation } from "../../api/types";
+import type { RetrievedEvidenceLead, Source, WorkspaceCitation } from "../../api/types";
 import { snapshotBadge } from "./askHistory";
 import {
   buildTextLineWindow,
@@ -24,6 +24,12 @@ export type PreviewTarget =
       kind: "source";
       workspaceId: string;
       sourceId: string;
+    }
+  | {
+      kind: "retrieved-lead";
+      workspaceId: string;
+      lead: RetrievedEvidenceLead;
+      querySnapshotId: string;
     };
 
 type Props = {
@@ -58,7 +64,14 @@ export function SourcePreview({
             version: target.citation.source_version,
             workspaceRevision: target.workspaceRevision,
           }
-        : liveSource
+        : target.kind === "retrieved-lead"
+          ? {
+              workspaceId: target.workspaceId,
+              sourceId: target.lead.source_id,
+              version: target.lead.source_version,
+              workspaceRevision: target.lead.workspace_revision,
+            }
+          : liveSource
           ? {
               workspaceId: target.workspaceId,
               sourceId: liveSource.source_id,
@@ -118,6 +131,13 @@ export function SourcePreview({
         target.citation.line_end,
       );
     }
+    if (target.kind === "retrieved-lead") {
+      return buildTextLineWindow(
+        decodedText,
+        target.lead.line_start,
+        target.lead.line_end,
+      );
+    }
     return buildTextLineWindow(decodedText, null, null);
   }, [decodedText, target]);
 
@@ -140,13 +160,21 @@ export function SourcePreview({
   const title =
     target.kind === "citation"
       ? target.citation.source_display_name
-      : liveSource!.display_name;
+      : target.kind === "retrieved-lead"
+        ? target.lead.source_display_name
+        : liveSource!.display_name;
   const version =
     target.kind === "citation"
       ? target.citation.source_version
-      : liveSource!.version;
+      : target.kind === "retrieved-lead"
+        ? target.lead.source_version
+        : liveSource!.version;
   const pageStart =
-    target.kind === "citation" ? target.citation.page_start : null;
+    target.kind === "citation"
+      ? target.citation.page_start
+      : target.kind === "retrieved-lead"
+        ? target.lead.page_start
+        : null;
   const contentType = contentQuery.data?.contentType ?? "";
   const showUnsupported =
     Boolean(contentQuery.data) &&
@@ -154,7 +182,7 @@ export function SourcePreview({
       (!isPdfContentType(contentType) && !isTextPreviewContentType(contentType)));
 
   const historical =
-    target.kind === "citation"
+    target.kind === "citation" || target.kind === "retrieved-lead"
       ? snapshotBadge(target.querySnapshotId, currentSnapshotId) === "historical"
       : false;
 
