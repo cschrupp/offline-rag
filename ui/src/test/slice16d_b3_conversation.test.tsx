@@ -568,17 +568,17 @@ describe("Slice 16D-B3 conversation workspace UI", () => {
       if (call.url === "/v1/workspaces/ws_1" && call.method === "GET") {
         return jsonResponse(workspace({
           workspace_id: "ws_1",
-          revision: 5,
+          revision: 6,
           source_count: 2,
-          current_snapshot_id: "snap_1",
+          current_snapshot_id: "snap_2",
         }));
       }
       if (call.url === "/v1/workspaces/ws_1/sources") {
         return jsonResponse({
           workspace_id: "ws_1",
-          revision: 5,
+          revision: 6,
           sources: [
-            source({ source_id: "src_1", display_name: "Alpha.pdf", document_id: "doc_alpha" }),
+            source({ source_id: "src_1", display_name: "Alpha.pdf", document_id: "doc_alpha", version: 2 }),
             source({ source_id: "src_2", display_name: "Beta.pdf", document_id: "doc_beta" }),
           ],
         });
@@ -593,7 +593,7 @@ describe("Slice 16D-B3 conversation workspace UI", () => {
             answer: null,
             answer_blocks: [],
             citations: [],
-            abstention_reason: "insufficient_support",
+            abstention_reason: "conflicting_evidence",
             retrieved_leads: [{
               evidence_unit_id: "ev_alpha",
               source_chunk_id: "chunk_alpha",
@@ -633,13 +633,35 @@ describe("Slice 16D-B3 conversation workspace UI", () => {
     await user.click(screen.getByRole("button", { name: "Send" }));
 
     expect(await screen.findByText("Retrieved leads")).toBeInTheDocument();
-    expect(screen.getByText("These passages may help, but they have not been verified as an answer.")).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        "These passages may help, but they have not been verified as an answer.",
+      ),
+    ).toBeInTheDocument();
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      /Selecting one source may exclude information that contradicts it/,
+    );
     expect(screen.getByText("A retrieved passage that may help.")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Training Mode" }));
+    expect(screen.getByText("A retrieved passage that may help.")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Exit Training Mode" }));
+    expect(await screen.findByText("A retrieved passage that may help.")).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Inspect original passage" }));
     expect(await screen.findAllByText("Version 1 · page 2")).toHaveLength(2);
-    await waitFor(() => expect(mock.calls.some((call) => call.url.endsWith("/sources/src_1/versions/1/content?workspace_revision=5"))).toBe(true));
+    expect(screen.getAllByText("Historical snapshot")).not.toHaveLength(0);
+    await waitFor(() =>
+      expect(
+        mock.calls.some((call) =>
+          call.url.endsWith("/sources/src_1/versions/1/content?workspace_revision=5"),
+        ),
+      ).toBe(true),
+    );
 
-    await user.click(screen.getByRole("button", { name: "Use this source for the next question" }));
+    await user.click(
+      screen.getByRole("button", {
+        name: "Use current source version for the next question",
+      }),
+    );
     expect(screen.getByLabelText("Ask a follow-up")).toHaveValue("Where is the detail?");
     expect(turnBodies).toHaveLength(1);
     await user.click(screen.getByRole("button", { name: "Send" }));

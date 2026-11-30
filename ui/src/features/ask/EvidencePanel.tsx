@@ -85,6 +85,12 @@ export function EvidencePanel({
             <p className="muted" role="note" style={{ margin: 0 }}>
               These passages may help, but they have not been verified as an answer.
             </p>
+            {activeEntry.response.abstention_reason === "conflicting_evidence" ? (
+              <p className="badge badge-warning" role="alert">
+                Selecting one source may exclude information that contradicts it.
+                Review the other leads before narrowing the source selection.
+              </p>
+            ) : null}
             {activeEntry.response.retrieved_leads.map((lead) => {
               const currentSource = currentSources.find(
                 (source) => source.source_id === lead.source_id,
