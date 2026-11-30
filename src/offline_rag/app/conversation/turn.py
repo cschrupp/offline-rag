@@ -88,6 +88,11 @@ class ConversationTurnResponse:
 
     recovery_diagnostics: dict[str, int | bool] | None = None
     recovery_notice: str | None = None
+    memory_capture_status: (
+        Literal["captured", "already_captured", "paused", "not_captured", "unavailable"]
+        | None
+    ) = None
+    bound_evidence_texts: dict[str, str] | None = None
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -114,6 +119,11 @@ class ConversationTurnResponse:
             **(
                 {"recovery_notice": self.recovery_notice}
                 if self.recovery_notice is not None
+                else {}
+            ),
+            **(
+                {"memory_capture_status": self.memory_capture_status}
+                if self.memory_capture_status is not None
                 else {}
             ),
         }
@@ -423,46 +433,56 @@ def execute_prepared_conversation_turn(
         ),
     )
 
-    if capture_memory and outcome.status == "answered" and outcome.answer and citations:
-        try:
-            WorkspaceMemory(runtime.settings, workspace_id).capture(
-                event_id=conversation_trace_id,
-                question=normalized_question,
-                topic_question=retrieval_question,
-                answer=outcome.answer,
-                provenance={
-                    "workspace_revision": int(admitted_revision),
-                    "snapshot_id": outcome.binding.snapshot_id,
-                    "source_scope": source_scope.model_dump(mode="json"),
-                    "query_trace_id": outcome.trace_id,
-                    "concept_highlights": list(
-                        dict.fromkeys(
-                            block["text"][:240]
-                            for block in outcome.answer_blocks[:4]
-                            if block.get("citation_refs")
-                            and isinstance(block.get("text"), str)
-                        )
-                    )[:4],
-                    "citations": [
-                        {
-                            key: citation.get(key)
-                            for key in (
-                                "source_id",
-                                "source_version",
-                                "source_display_name",
-                                "document_id",
-                                "source_chunk_id",
-                                "evidence_unit_id",
+    memory_capture_status: (
+        Literal["captured", "already_captured", "paused", "not_captured", "unavailable"]
+        | None
+    ) = None
+    if capture_memory:
+        if outcome.status != "answered" or not outcome.answer or not citations:
+            memory_capture_status = "not_captured"
+        else:
+            try:
+                memory_capture_status = WorkspaceMemory(
+                    runtime.settings, workspace_id
+                ).capture(
+                    event_id=conversation_trace_id,
+                    question=normalized_question,
+                    topic_question=retrieval_question,
+                    answer=outcome.answer,
+                    provenance={
+                        "workspace_revision": int(admitted_revision),
+                        "snapshot_id": outcome.binding.snapshot_id,
+                        "source_scope": source_scope.model_dump(mode="json"),
+                        "query_trace_id": outcome.trace_id,
+                        "concept_highlights": list(
+                            dict.fromkeys(
+                                block["text"][:240]
+                                for block in outcome.answer_blocks[:4]
+                                if block.get("citation_refs")
+                                and isinstance(block.get("text"), str)
                             )
-                        }
-                        for citation in citations
-                    ],
-                },
-            )
-        except Exception:  # noqa: BLE001 - optional post-commit side effect
-            logger.warning(
-                "workspace memory capture failed trace=%s", conversation_trace_id
-            )
+                        )[:4],
+                        "citations": [
+                            {
+                                key: citation.get(key)
+                                for key in (
+                                    "source_id",
+                                    "source_version",
+                                    "source_display_name",
+                                    "document_id",
+                                    "source_chunk_id",
+                                    "evidence_unit_id",
+                                )
+                            }
+                            for citation in citations
+                        ],
+                    },
+                )
+            except Exception:  # noqa: BLE001 - optional post-commit side effect
+                memory_capture_status = "unavailable"
+                logger.warning(
+                    "workspace memory capture failed trace=%s", conversation_trace_id
+                )
 
     logger.info(
         "workspace turn phases query_trace=%s grounded_ms=%.0f postprocess_ms=%.0f",
@@ -493,12 +513,14 @@ def execute_prepared_conversation_turn(
             if outcome.transient_generation_recovered
             else None
         ),
+        memory_capture_status=memory_capture_status,
         question=normalized_question,
         retrieval_question=retrieval_question,
         context_used=resolver.context_used,
         answer=outcome.answer,
         answer_blocks=outcome.answer_blocks,
         citations=citations,
+        bound_evidence_texts=outcome.evidence_unit_texts,
     )
 
 

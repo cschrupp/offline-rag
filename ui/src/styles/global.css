@@ -3268,11 +3268,200 @@ button.snapshot-badge {
 }
 
 .workspace-knowledge {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  height: 100%;
+  overflow: hidden;
+  gap: var(--space-3);
   overflow-wrap: anywhere;
+}
+
+.workspace-knowledge-header {
+  display: flex;
+  flex: 0 0 auto;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: 0 var(--space-3);
+}
+
+.workspace-knowledge-header h2 {
+  margin: var(--space-2) 0 0;
+}
+
+.workspace-knowledge-scroll {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
+  padding: 0 var(--space-3) var(--space-4);
+}
+
+.workspace-knowledge-scroll:focus-visible {
+  outline: 2px solid var(--color-focus, #2563eb);
+  outline-offset: -2px;
+}
+
+.knowledge-panel-actions {
+  flex-wrap: wrap;
+}
+
+.knowledge-library-overlay {
+  position: fixed;
+  z-index: 1000;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  overflow: auto;
+  padding: var(--space-4);
+  background: rgb(15 23 42 / 58%);
+}
+
+.knowledge-library-view {
+  display: flex;
+  flex-direction: column;
+  width: min(96vw, 92rem);
+  max-height: 94vh;
+  min-height: min(44rem, 84vh);
+  overflow: hidden;
+  background: var(--color-panel);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius);
+  box-shadow: 0 1rem 3rem rgb(15 23 42 / 25%);
+}
+
+.knowledge-library-header {
+  display: flex;
+  flex: 0 0 auto;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: var(--space-3);
+  padding: var(--space-4);
+  border-bottom: 1px solid var(--color-border);
+}
+
+.knowledge-library-header h2,
+.knowledge-library-header p {
+  margin-top: 0;
+  margin-bottom: var(--space-2);
+}
+
+.knowledge-library-grid {
+  display: grid;
+  grid-template-columns: minmax(15rem, 0.8fr) minmax(18rem, 1fr) minmax(22rem, 1.5fr);
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
+.knowledge-library-nav,
+.knowledge-library-list,
+.knowledge-library-detail {
+  min-width: 0;
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: var(--space-4);
+}
+
+.knowledge-library-nav,
+.knowledge-library-list {
+  border-right: 1px solid var(--color-border);
+}
+
+.knowledge-library-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.knowledge-library-item {
+  display: grid;
+  width: 100%;
+  gap: var(--space-1);
+  padding: var(--space-3);
+  color: inherit;
+  text-align: left;
+  overflow-wrap: anywhere;
+  background: var(--color-panel);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius);
+  cursor: pointer;
+}
+
+.knowledge-library-item[aria-pressed="true"] {
+  border-color: var(--color-primary, #2563eb);
+  box-shadow: inset 3px 0 var(--color-primary, #2563eb);
+}
+
+.knowledge-library-detail {
+  overflow-wrap: anywhere;
+}
+
+.study-aid-concept-row {
+  display: grid;
+  grid-template-columns: minmax(10rem, 0.8fr) minmax(15rem, 1.5fr) auto;
+  align-items: end;
+  gap: var(--space-2);
+}
+
+.study-aid-editor,
+.study-aid-preview {
+  padding: var(--space-3);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius);
+}
+
+.study-aid-original {
+  min-width: 0;
+  padding: var(--space-3);
+}
+
+.study-aid-editor > summary {
+  cursor: pointer;
+  font-weight: 650;
 }
 
 .workspace-knowledge-text {
   white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 960px) {
+  .knowledge-library-overlay {
+    place-items: stretch;
+    padding: 0;
+  }
+
+  .knowledge-library-view {
+    width: 100%;
+    max-height: 100dvh;
+    min-height: 100dvh;
+    border-radius: 0;
+  }
+
+  .knowledge-library-header {
+    align-items: center;
+  }
+
+  .knowledge-library-grid {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto minmax(12rem, 0.8fr) minmax(18rem, 1fr);
+  }
+
+  .knowledge-library-nav,
+  .knowledge-library-list {
+    border-right: 0;
+    border-bottom: 1px solid var(--color-border);
+  }
+
+  .study-aid-concept-row {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 
 .training-memory-review {

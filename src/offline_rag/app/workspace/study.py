@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from typing import Any
+from typing import Any, Literal
 from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -33,13 +33,16 @@ def is_learning_history_request(question: str) -> bool:
 class StudyConcept(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
     term: str = Field(min_length=1, max_length=80)
-    definition: str = Field(min_length=1, max_length=240)
+    # A source may enumerate a concept without defining it. Keep that concept
+    # visible and explicitly incomplete instead of inventing a definition.
+    definition: str = Field(default="", max_length=240)
+    origin: Literal["learner_confirmed"] | None = None
 
 
 class MnemonicInput(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
     name: str = Field(min_length=1, max_length=48)
-    concepts: list[StudyConcept] = Field(max_length=10)
+    concepts: list[StudyConcept] = Field(max_length=13)
     incomplete: bool = False
     source_record_id: str | None = Field(default=None, max_length=128)
 
@@ -56,7 +59,11 @@ def compose_study_aid(request: StudyAidRequest) -> dict[str, Any]:
     missing = []
     cues: dict[tuple[str, str], tuple[int, str]] = {}
     for group in request.inputs:
-        if not group.concepts or group.incomplete:
+        if (
+            not group.concepts
+            or group.incomplete
+            or any(not concept.definition for concept in group.concepts)
+        ):
             missing.append(group.name)
         for concept in group.concepts:
             key = (concept.term, concept.definition)
@@ -70,7 +77,7 @@ def compose_study_aid(request: StudyAidRequest) -> dict[str, Any]:
                     "term": concept.term,
                     "definition": concept.definition,
                     "cue": f"{position}. {cue}",
-                    "origin": "user_provided",
+                    "origin": concept.origin or "user_provided",
                     "source_record_id": group.source_record_id,
                 }
             )
@@ -82,6 +89,22 @@ def compose_study_aid(request: StudyAidRequest) -> dict[str, Any]:
         "coverage": rows,
         "missing": missing,
         "complete": bool(rows) and not missing,
+        "coverage_assessment": [
+            {
+                "original": group.name,
+                "original_concept_coverage": "not_established",
+                "source_verified_concept_count": 0,
+                "explanatory_definitions_available": 0,
+                "enumerated_without_explanation": 0,
+                "unknown_or_unverified_concepts": [],
+                "learner_confirmed_additions": [
+                    concept.term
+                    for concept in group.concepts
+                    if concept.origin == "learner_confirmed"
+                ],
+            }
+            for group in request.inputs
+        ],
     }
 
 

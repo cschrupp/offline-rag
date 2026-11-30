@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+from collections.abc import Mapping
 from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -31,10 +32,15 @@ class SourceMnemonicRequest(BaseModel):
         return (
             "Find explicit definitions for these mnemonic names in the selected evidence: "
             + json.dumps(self.names, ensure_ascii=False)
-            + ". Return at most ten definition blocks per original. Each block must be "
-            "Mnemonic | Term — Definition, where Term and Definition are verbatim from the "
-            "same cited passage that identifies the mnemonic. Omit unknown definitions. "
-            "Abstain if there are no explicit definitions."
+            + ". Return at most thirteen source-supported concept blocks per original. "
+            "Use Mnemonic | Term — Definition only when the source explicitly states the "
+            "definition; use Mnemonic | Term when the source only enumerates the concept. "
+            "For lists and tables, return one exact listed concept per block; never merge "
+            "multiple listed concepts into one Term, omit a listed item, or split a "
+            "slash-separated label. Preserve slash-separated labels exactly as written. "
+            "Copy terms and definitions verbatim from the same cited passage that identifies "
+            "the mnemonic. Never infer a definition. Omit unsupported concepts and abstain "
+            "if none can be verified."
         )
 
 
@@ -42,60 +48,312 @@ def _normalized(value: str) -> str:
     return " ".join(value.split())
 
 
+def _initials(value: str) -> str:
+    return "".join(character for character in value.upper() if character.isalpha())
+
+
+def _table_rows_after_heading(name: str, excerpt: str) -> tuple[list[list[str]], bool]:
+    """Return table cells only when a Markdown table directly follows the heading."""
+    source_lines = excerpt.replace("\r\n", "\n").replace("\r", "\n").splitlines()
+    lines: list[str] = []
+    inline_heading = re.compile(
+        rf"^\s{{0,3}}{re.escape(name)}\s*:\s*(\|.*)$", re.IGNORECASE
+    )
+    separator_with_suffix = re.compile(
+        r"^\s*(\|?\s*:?-{3,}\s*(?:\|\s*:?-{3,}\s*)+\|?)(?:\s+(.+))?$"
+    )
+    for source_line in source_lines:
+        heading_match = inline_heading.match(source_line)
+        if heading_match:
+            lines.append(f"{name}:")
+            source_line = heading_match.group(1)
+        # Some accepted parser outputs flatten Markdown tables to one line.
+        # A doubled pipe marks adjacent row boundaries without splitting cells.
+        for segment in re.split(r"(?<=\|)\s+(?=\|)", source_line):
+            separator_match = separator_with_suffix.match(segment)
+            if separator_match:
+                lines.append(separator_match.group(1))
+                if separator_match.group(2):
+                    lines.append(separator_match.group(2))
+            else:
+                lines.append(segment)
+    heading = name.casefold()
+    for index, line in enumerate(lines):
+        candidate = re.sub(r"^\s{0,3}#{1,6}\s*", "", line).strip()
+        candidate = candidate.rstrip(":").strip()
+        if candidate.casefold() != heading:
+            continue
+
+        first = index + 1
+        while first < len(lines) and not lines[first].strip():
+            first += 1
+        if first >= len(lines) or not lines[first].lstrip().startswith("|"):
+            continue
+        separator = first + 1
+        if separator >= len(lines) or not re.fullmatch(
+            r"\s*\|?\s*:?-{3,}[^|]*(?:\|\s*:?-{3,}[^|]*)+\|?\s*", lines[separator]
+        ):
+            continue
+
+        def cells(table_line: str) -> list[str]:
+            parts = table_line.strip().strip("|").split("|")
+            return [_normalized(part).rstrip("*").strip() for part in parts]
+
+        body_rows: list[list[str]] = []
+        cursor = separator + 1
+        while cursor < len(lines) and lines[cursor].lstrip().startswith("|"):
+            row = cells(lines[cursor])
+            if any(row):
+                body_rows.append(row)
+            cursor += 1
+        # Some source extractors represent a columnar enumeration as a single
+        # table row followed by a Markdown separator, with no body rows.
+        if body_rows:
+            return body_rows, True
+        return [cells(lines[first])], False
+    return [], False
+
+
+def _explicit_list_after_heading(name: str, excerpt: str) -> list[str]:
+    """Extract list items only from a list immediately following its heading."""
+    lines = excerpt.replace("\r\n", "\n").replace("\r", "\n").splitlines()
+    heading = name.casefold()
+    for index, line in enumerate(lines):
+        candidate = re.sub(r"^\s{0,3}#{1,6}\s*", "", line).strip()
+        candidate = candidate.rstrip(":").strip()
+        if candidate.casefold() != heading:
+            continue
+        items: list[str] = []
+        cursor = index + 1
+        while cursor < len(lines) and not lines[cursor].strip():
+            cursor += 1
+        while cursor < len(lines):
+            match = re.match(r"^\s{0,3}(?:[-*+]\s+|\d+[.)]\s+)(.+?)\s*$", lines[cursor])
+            if not match:
+                break
+            items.append(_normalized(match.group(1)).rstrip("*"))
+            cursor += 1
+        if items:
+            return items
+    return []
+
+
+def _split_column_entries(
+    cells: list[list[str]], *, preserve_cell_labels: bool
+) -> list[str]:
+    """Extract labels from explicit cells or compact columnar text."""
+    entries: list[str] = []
+    for row in cells:
+        for cell in row:
+            if preserve_cell_labels:
+                if cell:
+                    entries.append(cell.rstrip("*").strip())
+                continue
+            # A cell with explicit list separators already carries its own
+            # boundaries. Keep each phrase intact, including title-cased labels.
+            if re.search(r"(?:<br\s*/?>|;|\n)", cell, re.IGNORECASE):
+                entries.extend(
+                    item.strip().rstrip("*").strip()
+                    for item in re.split(
+                        r"(?:<br\s*/?>|;|\n)", cell, flags=re.IGNORECASE
+                    )
+                    if item.strip()
+                )
+                continue
+            words = cell.split()
+            current: list[str] = []
+            for word in words:
+                if re.match(r"[A-Z]", word) and current:
+                    entries.append(" ".join(current).rstrip("*").strip())
+                    current = []
+                current.append(word)
+            if current:
+                entries.append(" ".join(current).rstrip("*").strip())
+    return [entry for entry in entries if entry]
+
+
+def _enumeration_for(
+    name: str, excerpt: str, *, clipped: bool
+) -> tuple[list[str], bool, set[str]]:
+    """Resolve a complete, structurally bound enumeration or leave it unverified."""
+    explicit_items = _explicit_list_after_heading(name, excerpt)
+    if explicit_items:
+        if clipped:
+            return [], False, set()
+        return explicit_items, True, {item.casefold() for item in explicit_items}
+
+    rows, preserve_cell_labels = _table_rows_after_heading(name, excerpt)
+    if not rows:
+        return [], False, set()
+
+    entries = _split_column_entries(rows, preserve_cell_labels=preserve_cell_labels)
+    expected = _initials(name)
+    observed = "".join(_initials(entry)[:1] for entry in entries)
+    if not entries or observed != expected:
+        return [], False, set()
+
+    # Compact columnar extraction has no punctuation between items. Require
+    # both exact mnemonic-initial alignment and the source's nearby item count;
+    # capitalization alone is never sufficient evidence of list membership.
+    excerpt_lines = excerpt.replace("\r\n", "\n").replace("\r", "\n").splitlines()
+    heading_index = None
+    heading_tail = ""
+    for index, line in enumerate(excerpt_lines):
+        candidate = re.sub(r"^\s{0,3}#{1,6}\s*", "", line).strip()
+        if candidate.rstrip(":").strip().casefold() == name.casefold():
+            heading_index = index
+            break
+        inline_match = re.match(
+            rf"^\s{{0,3}}{re.escape(name)}\s*:\s*(.*)$",
+            line,
+            re.IGNORECASE,
+        )
+        if inline_match:
+            heading_index = index
+            heading_tail = inline_match.group(1)
+            break
+    if heading_index is None:
+        return [], False, set()
+    bounded_text = "\n".join(
+        [heading_tail, *excerpt_lines[heading_index + 1 : heading_index + 16]]
+    )
+    count_match = re.search(
+        r"\bthese\s+(\d+)\s+(?:points|factors|items|elements|considerations)\b",
+        bounded_text,
+        re.IGNORECASE,
+    )
+    if count_match is None or int(count_match.group(1)) != len(entries):
+        return [], False, set()
+    grouped_values = {
+        _normalized(cell).casefold() for row in rows for cell in row if cell
+    }
+    return entries, True, grouped_values
+
+
 def verified_definitions(
-    names: list[str], blocks: list[dict[str, Any]], citations: list[dict[str, Any]]
+    names: list[str],
+    blocks: list[dict[str, Any]],
+    citations: list[dict[str, Any]],
+    *,
+    evidence_unit_texts: Mapping[str, str] | None = None,
 ) -> list[dict[str, Any]]:
-    """Accept exact term/definition pairs only from their bound cited excerpts."""
+    """Accept definitions from citations or their exact bound evidence units."""
     by_ref = {row["citation_ref"]: row for row in citations}
     requested = {name.casefold(): name for name in names}
-    verified = {}
+    verified: dict[tuple[str, str, str], dict[str, Any]] = {}
     counts: dict[str, int] = {}
     for block in blocks[:30]:
-        match = re.fullmatch(r"([^|]+)\|\s*([^—]+)\s*—\s*(.+)", block["text"].strip())
+        match = re.fullmatch(
+            r"([^|]+)\|\s*([^—]+?)(?:\s*—\s*(.+))?",
+            block["text"].strip(),
+        )
         if not match:
             continue
-        original, term, definition = (_normalized(part) for part in match.groups())
+        original = _normalized(match.group(1))
+        term = _normalized(match.group(2))
+        definition = _normalized(match.group(3) or "")
         name = requested.get(original.casefold())
-        if not name or not (1 <= len(term) <= 80 and 1 <= len(definition) <= 240):
+        if not name or not (1 <= len(term) <= 80 and len(definition) <= 240):
             continue
         key = (name, term, definition)
-        if key in verified or counts.get(name, 0) >= 10:
+        if key in verified or counts.get(name, 0) >= 13:
             continue
         for ref in block.get("citation_refs", []):
             row = by_ref.get(ref)
-            excerpt = _normalized(row.get("excerpt", "")) if row else ""
-            ending = (
-                r"(?=\s|$)"
-                if definition.endswith((".", "!", "?", ";"))
-                else r"(?=\s*(?:[.;!?]|$))"
-            )
-            paired = re.search(
-                rf"(?<!\w){re.escape(term)}\s*(?::|—|–|-|means)\s*{re.escape(definition)}{ending}",
-                excerpt,
-            )
-            if not paired or (
-                row and row.get("excerpt_clipped") and paired.end() == len(excerpt)
-            ):
+            if row is None:
                 continue
-            headings = [
-                (hit.start(), candidate)
-                for candidate in names
-                for hit in re.finditer(
-                    rf"(?<!\w){re.escape(candidate)}(?!\w)",
-                    excerpt[: paired.start()],
-                    re.IGNORECASE,
+            evidence_unit_id = row.get("evidence_unit_id")
+            full_evidence = (
+                evidence_unit_texts.get(evidence_unit_id)
+                if evidence_unit_texts and isinstance(evidence_unit_id, str)
+                else None
+            )
+            has_full_evidence = isinstance(full_evidence, str)
+            raw_excerpt = (
+                full_evidence
+                if has_full_evidence
+                else row.get("excerpt", "")
+                if row
+                else ""
+            )
+            excerpt_clipped = bool(row.get("excerpt_clipped")) and not has_full_evidence
+            excerpt = _normalized(raw_excerpt)
+            enumeration_complete = False
+            if definition:
+                ending = (
+                    r"(?=\s|$)"
+                    if definition.endswith((".", "!", "?", ";"))
+                    else r"(?=\s*(?:[.;!?]|$))"
                 )
-            ]
-            if not headings:
-                continue
-            position, nearest = max(headings)
-            if nearest != name or paired.start() - position > 240:
-                continue
-            assert row is not None
+                paired = re.search(
+                    rf"(?<!\w){re.escape(term)}\s*(?::|—|–|-|means)\s*{re.escape(definition)}{ending}",
+                    excerpt,
+                )
+                if not paired or (excerpt_clipped and paired.end() == len(excerpt)):
+                    continue
+            else:
+                source_terms, enumeration_complete, grouped_values = _enumeration_for(
+                    name, raw_excerpt, clipped=excerpt_clipped
+                )
+                if (
+                    term.casefold() not in {value.casefold() for value in source_terms}
+                    and term.casefold() not in grouped_values
+                ):
+                    continue
+                citation = {
+                    field: row.get(field)
+                    for field in (
+                        "source_id",
+                        "source_version",
+                        "source_display_name",
+                        "document_id",
+                        "source_chunk_id",
+                        "evidence_unit_id",
+                    )
+                }
+                pending_terms = {
+                    source_term
+                    for source_term in source_terms
+                    if (name, source_term, "") not in verified
+                }
+                enumeration_complete = enumeration_complete and (
+                    counts.get(name, 0) + len(pending_terms) <= 13
+                )
+                for source_term in source_terms:
+                    item_key = (name, source_term, "")
+                    if item_key in verified or counts.get(name, 0) >= 13:
+                        continue
+                    verified[item_key] = {
+                        "original": name,
+                        "term": source_term,
+                        "definition": "",
+                        "support_kind": "enumerated",
+                        "enumeration_complete": enumeration_complete,
+                        "citation": citation,
+                    }
+                    counts[name] = counts.get(name, 0) + 1
+                break
+            if definition:
+                headings = [
+                    (hit.start(), candidate)
+                    for candidate in names
+                    for hit in re.finditer(
+                        rf"(?<!\w){re.escape(candidate)}(?!\w)",
+                        excerpt[: paired.start()],
+                        re.IGNORECASE,
+                    )
+                ]
+                if not headings:
+                    continue
+                position, nearest = max(headings)
+                if nearest != name or paired.start() - position > 240:
+                    continue
             verified[key] = {
                 "original": name,
                 "term": term,
                 "definition": definition,
+                "support_kind": "defined" if definition else "enumerated",
+                "enumeration_complete": enumeration_complete,
                 "citation": {
                     field: row.get(field)
                     for field in (
@@ -111,6 +369,78 @@ def verified_definitions(
             counts[name] = counts.get(name, 0) + 1
             break
     return list(verified.values())
+
+
+def source_coverage_assessment(
+    names: list[str],
+    blocks: list[dict[str, Any]],
+    definitions: list[dict[str, Any]],
+    citations: list[dict[str, Any]] | None = None,
+    evidence_unit_texts: Mapping[str, str] | None = None,
+) -> list[dict[str, Any]]:
+    """Summarize source concept and explanation coverage without conflating them."""
+    verified_keys = {
+        (row["original"].casefold(), row["term"].casefold()) for row in definitions
+    }
+    enumerated_groups: dict[str, set[str]] = {name: set() for name in names}
+    for citation in citations or []:
+        evidence_unit_id = citation.get("evidence_unit_id")
+        full_text = (
+            evidence_unit_texts.get(evidence_unit_id)
+            if evidence_unit_texts and isinstance(evidence_unit_id, str)
+            else None
+        )
+        source_text = (
+            full_text if isinstance(full_text, str) else citation.get("excerpt", "")
+        )
+        clipped = bool(citation.get("excerpt_clipped")) and not isinstance(
+            full_text, str
+        )
+        if not isinstance(source_text, str):
+            continue
+        for name, members in enumerated_groups.items():
+            _, complete, groups = _enumeration_for(name, source_text, clipped=clipped)
+            if complete:
+                members.update(groups)
+    assessments = []
+    for name in dict.fromkeys(names):
+        rows = [row for row in definitions if row["original"] == name]
+        unverified = []
+        for block in blocks[:30]:
+            match = re.fullmatch(
+                r"([^|]+)\|\s*([^—]+?)(?:\s*—\s*(.+))?", block["text"].strip()
+            )
+            if not match or _normalized(match.group(1)).casefold() != name.casefold():
+                continue
+            term = _normalized(match.group(2))
+            key = (name.casefold(), term.casefold())
+            if (
+                1 <= len(term) <= 80
+                and key not in verified_keys
+                and term.casefold() not in enumerated_groups.get(name, set())
+                and term not in unverified
+            ):
+                unverified.append(term)
+        complete = any(row.get("enumeration_complete") for row in rows)
+        assessments.append(
+            {
+                "original": name,
+                "original_concept_coverage": (
+                    "source_verified_complete" if complete else "not_established"
+                ),
+                "source_verified_concept_count": len(rows),
+                "explanatory_definitions_available": sum(
+                    bool(row["definition"]) for row in rows
+                ),
+                "enumerated_without_explanation": sum(
+                    row["support_kind"] == "enumerated" and not row["definition"]
+                    for row in rows
+                ),
+                "unknown_or_unverified_concepts": unverified,
+                "learner_confirmed_additions": [],
+            }
+        )
+    return assessments
 
 
 def generate_study_text(

@@ -1710,6 +1710,7 @@ def test_workspace_memory_organizes_committed_turns_and_isolates_failures(
             )
             assert response.status_code == 200, response.text
             assert response.json()["status"] == "answered"
+            assert response.json()["memory_capture_status"] == "captured"
         assert len(captures["assemble_queries"]) == 3
         assert generator.generate_calls - before == 3
 
@@ -1717,11 +1718,12 @@ def test_workspace_memory_organizes_committed_turns_and_isolates_failures(
         recalled = WorkspaceMemory(runtime.settings, wid).recall("supervised learning")
         assert len(recalled["summaries"][0]["items"]) == 2
         episode = next(row for row in recalled["records"] if row["category"] == "episode")
-        WorkspaceMemory(runtime.settings, wid).capture(
+        duplicate_capture = WorkspaceMemory(runtime.settings, wid).capture(
             event_id=episode["id"], question=episode["text"],
             topic_question="supervised learning", answer="Unexpected replacement",
             provenance={},
         )
+        assert duplicate_capture == "already_captured"
         assert WorkspaceMemory(runtime.settings, wid).recall("supervised learning") == recalled
         assert {record["category"] for record in recalled["records"]} == {"episode", "semantic", "derived"}
         assert all(record["topic"] == "learning supervised" for record in recalled["records"])
@@ -1760,6 +1762,7 @@ def test_workspace_memory_organizes_committed_turns_and_isolates_failures(
         assert response.status_code == 200
         assert response.json()["status"] == "answered"
         assert response.json()["citations"][0]["source_id"] == alpha_sid
+        assert response.json()["memory_capture_status"] == "unavailable"
 
     restarted = ApplicationRuntime(settings=runtime.settings, factories=runtime.factories)
     with TestClient(create_app(runtime=restarted)) as fresh_client:
@@ -2107,6 +2110,8 @@ def test_km03_selected_source_proposal_and_structured_aid_revision(tmp_path: Pat
         })
         assert response.status_code == 200, response.text
         inputs = response.json()["inputs"]
+        assert [row["term"] for row in response.json()["verified_definitions"]] == ["Assess", "Check"]
+        assert all(row["citation"]["source_id"] == alpha for row in response.json()["verified_definitions"])
         assert [len(group["concepts"]) for group in inputs] == [2, 0, 0]
         assert generator.generate_calls == before + 2
         assert len(captures["assemble_queries"]) == assemblies + 1
@@ -2144,6 +2149,420 @@ def test_km03_selected_source_proposal_and_structured_aid_revision(tmp_path: Pat
         assert memory.find_study_aids("Alpha aid") == []
         assert memory.find_study_aids("Revised aid")[0]["text"] == revised_record["text"]
         assert generator.generate_calls == before + 2
+
+
+def test_workspace_knowledge_library_pages_complete_workspace_inventory(
+    tmp_path: Path,
+) -> None:
+    from offline_rag.app.workspace.memory import WorkspaceMemory
+
+    with _conversation_client(tmp_path) as (client, runtime, _captures, _generator):
+        workspace_id, _, _, _ = _seed_workspace(client)
+        other_workspace = client.post(
+            "/v1/workspaces", json={"title": "Separate library"},
+            headers={"Idempotency-Key": "knowledge-library-isolation"},
+        ).json()["workspace_id"]
+        memory = WorkspaceMemory(runtime.settings, workspace_id)
+        memory.set_enabled(True)
+        for index in range(12):
+            memory.capture(
+                event_id=f"library-episode-{index}",
+                question=f"Discussion factor {index}",
+                topic_question="Naturalistic decisions",
+                answer=f"Evidence detail factor {index}",
+                provenance={"snapshot_id": "snapshot-library-test"},
+            )
+
+        route = f"/v1/workspaces/{workspace_id}/knowledge/library"
+        first = client.get(route, params={"offset": 0, "limit": 10}).json()
+        second = client.get(route, params={"offset": 10, "limit": 10}).json()
+        third = client.get(route, params={"offset": 20, "limit": 10}).json()
+        assert first["enabled"] is True
+        assert first["total"] == 36
+        assert len(first["records"]) == len(second["records"]) == len(third["records"]) == 10
+        ids = [row["id"] for page in (first, second, third) for row in page["records"]]
+        assert len(ids) == len(set(ids)) == 30
+        assert first["has_more"] is True
+        assert third["has_more"] is True
+
+        matches = client.get(route, params={"q": "factor 11", "limit": 100}).json()
+        assert matches["total"] == 3
+        assert all("factor 11" in row["text"].lower() for row in matches["records"])
+        wildcard = client.get(route, params={"q": "%"}).json()
+        assert wildcard["total"] == 0
+
+        isolated = client.get(
+            f"/v1/workspaces/{other_workspace}/knowledge/library"
+        ).json()
+        assert isolated == {
+            "enabled": False,
+            "records": [],
+            "offset": 0,
+            "limit": 30,
+            "total": 0,
+            "has_more": False,
+        }
+
+
+def test_was_hot_source_lookup_preserves_all_thirteen_factor_rows() -> None:
+    from offline_rag.app.workspace.study import StudyAidRequest, compose_study_aid
+    from offline_rag.app.workspace.synthesis import verified_definitions
+
+    factors = [
+        "Water", "Area", "Life", "Location/Extent", "Apparatus/Personnel",
+        "Construction", "Exposures", "Weather", "Auxiliary appliances",
+        "Special hazards", "Height", "Occupancy", "Time",
+    ]
+    page_nine_excerpt = (
+        "WALLACE WAS HOT :\n"
+        "| Water Area Life Location/Extent Apparatus/Personnel Construction Exposures   "
+        "| Weather Auxiliary appliances* Special hazards   | Height Occupancy Time   |\n"
+        "|------------------------------------------------------------------------------"
+        "|-------------------------------------------------|-------------------------|\n"
+        "*Standpipes, sprinklers, heat detectors, etc.\n\n"
+        "These 13 points are specific enough to encompass emergency incident scene factors."
+    )
+    blocks = [
+        {"text": f"WALLACE WAS HOT | {term}", "citation_refs": ["page-9"]}
+        for term in factors
+    ]
+    citations = [{
+        "citation_ref": "page-9",
+        "excerpt": page_nine_excerpt,
+        "excerpt_clipped": False,
+        "source_id": "module-1",
+        "source_version": 1,
+        "source_display_name": "Module 1 Incident Scene Decision Making SM.pdf",
+        "document_id": "module-1-document",
+        "source_chunk_id": "module-1-page-9",
+        "evidence_unit_id": "module-1-evidence-page-9",
+    }]
+
+    verified = verified_definitions(["WALLACE WAS HOT"], blocks, citations)
+    assert [row["term"] for row in verified] == factors
+    assert all(row["definition"] == "" for row in verified)
+    assert all(row["support_kind"] == "enumerated" for row in verified)
+    assert all(row["enumeration_complete"] is True for row in verified)
+    assert all(row["citation"]["source_version"] == 1 for row in verified)
+    split_labels = verified_definitions(
+        ["WALLACE WAS HOT"],
+        [
+            {
+                "text": f"WALLACE WAS HOT | {term}",
+                "citation_refs": ["page-9"],
+            }
+            for term in ("Location", "Extent", "Apparatus", "Personnel")
+        ],
+        citations,
+    )
+    assert split_labels == []
+    assert verified_definitions(
+        ["WALLACE WAS HOT"],
+        [
+            {"text": "WALLACE WAS HOT | Water — invented definition", "citation_refs": ["page-9"]},
+            {"text": "WALLACE WAS HOT | Invented factor", "citation_refs": ["page-9"]},
+        ],
+        citations,
+    ) == []
+    request = StudyAidRequest.model_validate(
+        {
+            "title": "WALLACE WAS HOT",
+            "inputs": [
+                {
+                    "name": "WALLACE WAS HOT",
+                    "concepts": [{"term": term} for term in factors],
+                    "source_record_id": "module-1-lookup",
+                    "incomplete": False,
+                }
+            ],
+        }
+    )
+    aid = compose_study_aid(request)
+    assert aid["complete"] is False
+    assert aid["missing"] == ["WALLACE WAS HOT"]
+    assert len(aid["coverage"]) == 13
+    assert [row["term"] for row in aid["coverage"]] == factors
+    assert all(row["definition"] == "" for row in aid["coverage"])
+
+
+def test_mnemonic_enumeration_verification_requires_bounded_structure() -> None:
+    from offline_rag.app.workspace.synthesis import verified_definitions
+
+    def verify(name: str, excerpt: str, term: str, *, clipped: bool = False):
+        return verified_definitions(
+            [name],
+            [{"text": f"{name} | {term}", "citation_refs": ["source"]}],
+            [
+                {
+                    "citation_ref": "source",
+                    "excerpt": excerpt,
+                    "excerpt_clipped": clipped,
+                    "source_id": "source-1",
+                    "source_version": 1,
+                    "document_id": "document-1",
+                    "source_chunk_id": "chunk-1",
+                    "evidence_unit_id": "evidence-1",
+                }
+            ],
+        )
+
+    assert verify(
+        "WALLACE WAS HOT",
+        "WALLACE WAS HOT:\nNearby prose mentions Water.\n| Water Area |\n|---|---|",
+        "Water",
+    ) == []
+
+    items = [f"Factor {index}" for index in range(1, 15)]
+    excerpt = "SYNTHETIC FACTORS:\n" + "\n".join(f"- {item}" for item in items)
+    capped = verify("SYNTHETIC FACTORS", excerpt, items[0])
+    assert [row["term"] for row in capped] == items[:13]
+    assert all(row["enumeration_complete"] is False for row in capped)
+
+    # Explicit list boundaries retain title-cased, multiword labels and slash
+    # compounds as one concept instead of splitting every uppercase token.
+    list_excerpt = (
+        "FIRE SAFETY:\n"
+        "- Fire Safety Officers\n"
+        "- Location/Extent\n"
+        "Unrelated neighboring table:\n"
+        "| Apparatus | Personnel |\n"
+        "|---|---|"
+    )
+    assert [
+        row["term"]
+        for row in verify(
+            "FIRE SAFETY", list_excerpt, "Fire Safety Officers"
+        )
+    ] == ["Fire Safety Officers", "Location/Extent"]
+
+    assert verify(
+        "FIRE SAFETY", list_excerpt, "Fire Safety Officers", clipped=True
+    ) == []
+
+    # A table with one label per body cell preserves title-cased multiword
+    # concepts. It never splits words merely because each starts uppercase.
+    multiword_table = (
+        "F:\n"
+        "| Concept | Description |\n"
+        "|---|---|\n"
+        "| Fire Safety Officers | |\n"
+        "These 1 factors are enumerated."
+    )
+    assert [
+        row["term"] for row in verify("F", multiword_table, "Fire Safety Officers")
+    ] == ["Fire Safety Officers"]
+
+    # A clipped display excerpt stays fail-closed unless its exact bound
+    # evidence unit is available to the source-verification step.
+    page_nine = (
+        "WALLACE WAS HOT:\n"
+        "| Water Area Life Location/Extent Apparatus/Personnel Construction Exposures "
+        "| Weather Auxiliary appliances* Special hazards | Height Occupancy Time |\n"
+        "|---|---|---|\nThese 13 points are specific enough to encompass the factors."
+    )
+    clipped_citation = {
+        "citation_ref": "source",
+        "excerpt": page_nine[:175],
+        "excerpt_clipped": True,
+        "source_id": "source-1",
+        "source_version": 1,
+        "document_id": "document-1",
+        "source_chunk_id": "chunk-1",
+        "evidence_unit_id": "evidence-1",
+    }
+    clipped_block = [
+        {"text": "WALLACE WAS HOT | Water", "citation_refs": ["source"]}
+    ]
+    assert verified_definitions(
+        ["WALLACE WAS HOT"], clipped_block, [clipped_citation]
+    ) == []
+    assert [row["term"] for row in verified_definitions(
+        ["WALLACE WAS HOT"],
+        clipped_block,
+        [clipped_citation],
+        evidence_unit_texts={"evidence-1": page_nine},
+    )] == [
+        "Water", "Area", "Life", "Location/Extent", "Apparatus/Personnel",
+        "Construction", "Exposures", "Weather", "Auxiliary appliances",
+        "Special hazards", "Height", "Occupancy", "Time",
+    ]
+
+    # A table separated from the requested heading by ordinary text is not
+    # treated as belonging to that mnemonic.
+    assert verify(
+        "WALLACE WAS HOT",
+        "WALLACE WAS HOT:\nSee the unrelated table below.\n"
+        "| Water Area Life Location/Extent Apparatus/Personnel Construction Exposures "
+        "| Weather Auxiliary appliances Special hazards | Height Occupancy Time |\n"
+        "|---|---|---|\nThese 13 points follow.",
+        "Water",
+    ) == []
+
+    # A second mnemonic in the same excerpt has its own immediate list; it
+    # cannot inherit the preceding list's terms.
+    multiple = (
+        "FIRST CUE:\n- Fire Safety\n- Incident Command\n\n"
+        "SECOND CUE:\n- Ladder Company\n- Engine Company"
+    )
+    second_only = verify("SECOND CUE", multiple, "Fire Safety")
+    assert second_only == []
+
+
+def test_was_hot_selected_source_lookup_accepts_enumerated_page_nine_factors(
+    tmp_path: Path,
+) -> None:
+    """The source workflow preserves listed factors without inventing meanings."""
+    from offline_rag.app.workspace.memory import WorkspaceMemory
+
+    factors = [
+        "Water", "Area", "Life", "Location/Extent", "Apparatus/Personnel",
+        "Construction", "Exposures", "Weather", "Auxiliary appliances",
+        "Special hazards", "Height", "Occupancy", "Time",
+    ]
+    page_nine_excerpt = (
+        "WALLACE WAS HOT :\n"
+        "| Water Area Life Location/Extent Apparatus/Personnel Construction Exposures   "
+        "| Weather Auxiliary appliances* Special hazards   | Height Occupancy Time   |\n"
+        "|------------------------------------------------------------------------------"
+        "|-------------------------------------------------|-------------------------|\n"
+        "*Standpipes, sprinklers, heat detectors, etc.\n\n"
+        "These 13 points are specific enough to encompass emergency incident scene factors."
+    )
+
+    with _conversation_client(tmp_path) as (client, runtime, captures, generator):
+        workspace_id, source_id, _, _ = _seed_workspace(
+            client, alpha_text=page_nine_excerpt, key="was-hot-page-nine",
+        )
+        WorkspaceMemory(runtime.settings, workspace_id).set_enabled(True)
+
+        def generate(request):
+            captures["generator_requests"].append(request)
+            if (request.metadata or {}).get("operation") == "mnemonic_phrase":
+                return "Useful original cue"
+            prompt = "\n".join(message.content for message in request.messages)
+            assert "one exact listed concept per block" in prompt
+            assert "never merge multiple listed concepts into one Term" in prompt
+            assert "split a slash-separated label" in prompt
+            handle = re.findall(r"\[EVIDENCE (E[1-9][0-9]*)\]", prompt)[0]
+            table_columns = [
+                "Water Area Life Location/Extent Apparatus/Personnel Construction Exposures",
+                "Weather Auxiliary appliances* Special hazards",
+                "Height Occupancy Time",
+            ]
+            return json.dumps({
+                "abstain": False,
+                "abstention_reason": None,
+                "blocks": [
+                    {
+                        "text": f"WALLACE WAS HOT | {column}",
+                        "evidence_handles": [handle],
+                    }
+                    for column in table_columns
+                ],
+            })
+
+        generator._response_fn = generate
+        response = client.post(
+            f"/v1/workspaces/{workspace_id}/knowledge/study-aids/from-sources",
+            json={"names": ["WALLACE WAS HOT"], "source_ids": [source_id]},
+        )
+
+        assert response.status_code == 200, response.text
+        payload = response.json()
+        assert len(payload["inputs"]) == 1
+        group = payload["inputs"][0]
+        assert group["name"] == "WALLACE WAS HOT"
+        assert group["incomplete"] is True
+        assert [row["term"] for row in group["concepts"]] == factors
+        assert all(row["definition"] == "" for row in group["concepts"])
+
+        verified = payload["verified_definitions"]
+        assert [row["term"] for row in verified] == factors
+        assert all(row["support_kind"] == "enumerated" for row in verified)
+        assert all(row["enumeration_complete"] is True for row in verified)
+        assert all(row["citation"]["source_id"] == source_id for row in verified)
+        assert all(row["citation"]["source_version"] == 1 for row in verified)
+        assert all(row["citation"]["evidence_unit_id"] for row in verified)
+        assert payload["coverage_assessment"] == [
+            {
+                "original": "WALLACE WAS HOT",
+                "original_concept_coverage": "source_verified_complete",
+                "source_verified_concept_count": 13,
+                "explanatory_definitions_available": 0,
+                "enumerated_without_explanation": 13,
+                "unknown_or_unverified_concepts": [],
+                "learner_confirmed_additions": [],
+            }
+        ]
+
+        preview_path = f"/v1/workspaces/{workspace_id}/knowledge/study-aids/preview"
+        aid_input = payload["inputs"][0]
+
+        def preview(group: dict[str, Any]) -> dict[str, Any]:
+            response = client.post(
+                preview_path,
+                json={"title": "WALLACE WAS HOT study aid", "inputs": [group]},
+            )
+            assert response.status_code == 200, response.text
+            return response.json()
+
+        complete_aid = preview(aid_input)
+        complete_assessment = complete_aid["coverage_assessment"][0]
+        assert complete_assessment["original_concept_coverage"] == (
+            "source_verified_complete"
+        )
+        assert complete_assessment["derived_aid_concept_coverage"] == (
+            "source_verified_complete"
+        )
+        assert complete_assessment["source_verified_concept_count"] == 13
+        assert complete_assessment["retained_source_verified_concept_count"] == 13
+        assert complete_assessment["source_explanatory_definition_count"] == 0
+        assert complete_assessment["explanatory_definitions_available"] == 0
+
+        trimmed_input = {**aid_input, "concepts": aid_input["concepts"][:-2]}
+        trimmed_aid = preview(trimmed_input)
+        trimmed_assessment = trimmed_aid["coverage_assessment"][0]
+        assert trimmed_assessment["original_concept_coverage"] == (
+            "source_verified_complete"
+        )
+        assert trimmed_assessment["derived_aid_concept_coverage"] == (
+            "source_verified_incomplete"
+        )
+        assert trimmed_assessment["source_verified_concept_count"] == 13
+        assert trimmed_assessment["retained_source_verified_concept_count"] == 11
+
+        restored_assessment = preview(aid_input)["coverage_assessment"][0]
+        assert restored_assessment["derived_aid_concept_coverage"] == (
+            "source_verified_complete"
+        )
+        assert restored_assessment["retained_source_verified_concept_count"] == 13
+
+        # A source record whose stored inventory says an enumeration was capped
+        # must not retain a complete status when its previous assessment did.
+        with WorkspaceMemory(runtime.settings, workspace_id)._connect() as connection:
+            source_record_id = aid_input["source_record_id"]
+            source_record = connection.execute(
+                "SELECT provenance FROM records WHERE id = ?", (source_record_id,)
+            ).fetchone()
+            source_provenance = json.loads(source_record["provenance"])
+            for entry in source_provenance["verified_definitions"]:
+                if entry["original"] == "WALLACE WAS HOT":
+                    entry["enumeration_complete"] = False
+            connection.execute(
+                "UPDATE records SET provenance = ? WHERE id = ?",
+                (json.dumps(source_provenance), source_record_id),
+            )
+        capped_assessment = preview(aid_input)["coverage_assessment"][0]
+        assert capped_assessment["original_concept_coverage"] == "not_established"
+        assert capped_assessment["derived_aid_concept_coverage"] == "not_established"
+
+        prompts = "\n".join(
+            message.content
+            for request in captures["generator_requests"]
+            for message in request.messages
+        )
+        assert "invented definition" not in prompts.casefold()
+        assert len(captures["assemble_queries"]) == 1
 
 
 def test_synthesis_provider_format_and_saved_history_fallback(

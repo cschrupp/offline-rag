@@ -108,6 +108,7 @@ class BoundSnapshotQueryOutcome:
     abstention_reason: str | None
     recovery_diagnostics: dict[str, int | bool] | None = None
     transient_generation_recovered: bool = False
+    evidence_unit_texts: dict[str, str] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -621,6 +622,18 @@ def run_bound_snapshot_query(
                 and result.diagnostics["trace_diagnostics"].get(
                     "recovered_after_local_runner_reset"
                 )
+            ),
+            evidence_unit_texts=(
+                {
+                    key: value
+                    for key, value in result.metadata.get(
+                        "evidence_unit_texts", {}
+                    ).items()
+                    if isinstance(key, str) and isinstance(value, str)
+                }
+                if result is not None
+                and isinstance(result.metadata.get("evidence_unit_texts"), dict)
+                else None
             ),
         )
     finally:

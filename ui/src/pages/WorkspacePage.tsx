@@ -50,6 +50,8 @@ import {
   saveDesktopRailState,
 } from "../features/ask/desktopRailState";
 import { KnowledgePanel } from "../features/knowledge/KnowledgePanel";
+import { KnowledgeLibraryView } from "../features/knowledge/KnowledgeLibraryView";
+import type { KnowledgeRecord } from "../features/knowledge/KnowledgePanel";
 import { EvidencePanel } from "../features/ask/EvidencePanel";
 import { SourceRail } from "../features/ask/SourceRail";
 import type { PreviewTarget } from "../features/ask/SourcePreview";
@@ -306,6 +308,13 @@ export function WorkspacePage() {
   );
   const [trainingMode, setTrainingMode] = useState(false);
   const [memoryReviewOpen, setMemoryReviewOpen] = useState(false);
+  const [knowledgeLibraryOpen, setKnowledgeLibraryOpen] = useState(false);
+  const [studyLaunch, setStudyLaunch] = useState<{
+    topic: string;
+    sourceIds: string[];
+    initialNames?: string[];
+    revision?: KnowledgeRecord;
+  } | null>(null);
   const [presentationMode, setPresentationMode] = useState(false);
   const [revealMap, setRevealMap] = useState<RevealMap>({});
   const [savedPrompts, setSavedPrompts] = useState<SavedTrainingPrompt[]>(() =>
@@ -383,7 +392,14 @@ export function WorkspacePage() {
     }
   }
 
-  function enterTrainingMode() {
+  function enterTrainingMode(launch?: {
+    topic: string;
+    sourceIds: string[];
+    initialNames?: string[];
+    revision?: KnowledgeRecord;
+  }) {
+    setStudyLaunch(launch ?? null);
+    if (launch) setMemoryReviewOpen(true);
     setTrainingMode(true);
     setSavedPrompts(loadTrainingPrompts(workspaceId));
     // Explicit seed: answered turns start fully hidden before any patch (C-R1).
@@ -407,6 +423,16 @@ export function WorkspacePage() {
     }
     setTrainingMode(false);
     setMemoryReviewOpen(false);
+    setStudyLaunch(null);
+  }
+
+  function launchStudyMaterial(topic: string, sourceIds: string[], names?: string[], revision?: KnowledgeRecord) {
+    enterTrainingMode({ topic, sourceIds, initialNames: names, revision });
+  }
+
+  function namesFromEntry(entry: ConversationHistoryEntry): string[] {
+    const text = `${entry.question}\n${entry.response.answer ?? ""}`;
+    return [...new Set(text.match(/\b[A-Z][A-Z0-9-]{2,}(?:\s+[A-Z][A-Z0-9-]{2,})*\b/g) ?? [])].slice(0, 3);
   }
 
   function patchReveal(entryId: string, patch: Partial<TurnRevealState>) {
@@ -1411,8 +1437,18 @@ export function WorkspacePage() {
           key={workspaceId}
           workspaceId={workspaceId}
           snapshotId={workspace.current_snapshot_id}
-          sourceIds={askSourcesReady ? selectedSourceIds : []}
           onMemoryChanged={() => setRecallPairs([])}
+          onCreateStudyMaterial={(topic) => launchStudyMaterial(
+            topic ?? "Workspace learning", askSourcesReady ? selectedSourceIds : [],
+          )}
+          onOpenLibrary={() => setKnowledgeLibraryOpen(true)}
+          onStudyTopic={(topic) => launchStudyMaterial(
+            topic, askSourcesReady ? selectedSourceIds : [],
+          )}
+          onReviseStudyAid={(record) => launchStudyMaterial(
+            record.provenance.topic_label ?? record.topic,
+            askSourcesReady ? selectedSourceIds : [], undefined, record,
+          )}
         />
       ) : evidencePanel}
     </>
@@ -1468,7 +1504,7 @@ export function WorkspacePage() {
             <Button
               type="button"
               variant="secondary"
-              onClick={enterTrainingMode}
+              onClick={() => enterTrainingMode()}
               disabled={busyForMutations && askMutation.isPending}
             >
               Training Mode
@@ -1495,7 +1531,13 @@ export function WorkspacePage() {
 
       {trainingMode && !presentationMode && memoryReviewOpen ? (
         <MemoryReviewPanel key={workspaceId} workspaceId={workspaceId}
-          snapshotId={workspace.current_snapshot_id} sourceIds={askSourcesReady ? selectedSourceIds : []} />
+          snapshotId={workspace.current_snapshot_id}
+          sourceIds={studyLaunch?.sourceIds ?? (askSourcesReady ? selectedSourceIds : [])}
+          initialTopic={studyLaunch?.topic}
+          initialNames={studyLaunch?.initialNames}
+          revisionRecord={studyLaunch?.revision}
+          onOpenLibrary={() => setKnowledgeLibraryOpen(true)}
+          onStudyAidSaved={() => setStudyLaunch(null)} />
       ) : null}
 
       {showLocalUploadProgress ? (
@@ -1531,6 +1573,18 @@ export function WorkspacePage() {
           }}
         >
           Evidence
+        </Button>
+        <Button
+          variant="secondary"
+          type="button"
+          aria-pressed={showKnowledge}
+          onClick={() => {
+            setShowKnowledge(true);
+            setSourcesDrawerOpen(false);
+            setEvidenceDrawerOpen(true);
+          }}
+        >
+          Knowledge
         </Button>
       </div>
 
@@ -1677,6 +1731,12 @@ export function WorkspacePage() {
                 setSavedPrompts(deleteTrainingPrompt(workspaceId, promptId));
               }}
               drawersOpen={sourcesDrawerOpen || evidenceDrawerOpen}
+              onCreateStudyMaterial={(entry) => launchStudyMaterial(
+                entry.question, entry.selectedSourceIds, namesFromEntry(entry),
+              )}
+              onStudyAnswerTopic={(entry) => launchStudyMaterial(
+                entry.question, entry.selectedSourceIds,
+              )}
             />
           </div>
         </div>
@@ -2106,6 +2166,26 @@ export function WorkspacePage() {
         Revision {workspace.revision} · Last workspace change{" "}
         {formatTimestamp(workspace.updated_at)}
       </p>
+      {knowledgeLibraryOpen ? (
+        <KnowledgeLibraryView
+          workspaceId={workspaceId}
+          snapshotId={workspace.current_snapshot_id}
+          onClose={() => setKnowledgeLibraryOpen(false)}
+          onStudyTopic={(topic) => {
+            setKnowledgeLibraryOpen(false);
+            launchStudyMaterial(topic, askSourcesReady ? selectedSourceIds : []);
+          }}
+          onCreateStudyMaterial={(topic) => {
+            setKnowledgeLibraryOpen(false);
+            launchStudyMaterial(topic, askSourcesReady ? selectedSourceIds : []);
+          }}
+          onReviseStudyAid={(record) => {
+            setKnowledgeLibraryOpen(false);
+            launchStudyMaterial(record.provenance.topic_label ?? record.topic,
+              askSourcesReady ? selectedSourceIds : [], undefined, record);
+          }}
+        />
+      ) : null}
     </div>
   );
 }

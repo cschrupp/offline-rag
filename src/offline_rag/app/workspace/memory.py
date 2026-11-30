@@ -34,6 +34,7 @@ def _cosine(left: list[float], right: list[float]) -> float:
 
 
 Category = Literal["episode", "semantic", "learning", "derived"]
+CaptureStatus = Literal["captured", "already_captured", "paused", "not_captured"]
 MAX_TEXT = 6000
 MAX_REVISIONS = 20
 RECALL_LIMIT = 24
@@ -248,13 +249,13 @@ class WorkspaceMemory:
         answer: str,
         provenance: dict[str, Any],
         require_enabled: bool = False,
-    ) -> None:
+    ) -> CaptureStatus:
         """Organize an already committed cited discussion once."""
         if not self.path.is_file():
-            return
+            return "paused"
         terms = topic_terms(topic_question)
         if not terms:
-            return
+            return "not_captured"
         with self._connect() as connection:
             if not self._enabled(connection):
                 if require_enabled:
@@ -262,10 +263,10 @@ class WorkspaceMemory:
                         ErrorCode.WORKSPACE_CONFLICT,
                         message="Workspace memory was paused before the source lookup completed.",
                     )
-                return
+                return "paused"
             self.workspace.get(self.workspace_id)
             if not self._claim_operation(connection, "capture", event_id):
-                return
+                return "already_captured"
             topic = " ".join(sorted(terms))
             timestamp = datetime.now(UTC).isoformat()
             provenance = {**provenance, "topic_label": topic_label(topic_question)}
@@ -301,6 +302,7 @@ class WorkspaceMemory:
                     parent,
                     relation,
                 )
+        return "captured"
 
     @staticmethod
     def _insert(
@@ -406,9 +408,102 @@ class WorkspaceMemory:
                     ):
                         row["origin"] = "source_grounded"
                         row["citation"] = entry["citation"]
+                        row["support_kind"] = entry.get("support_kind")
                         break
             rows.append(row)
         resolved = {**aid, "coverage": rows}
+
+        assessments = []
+        for group in aid.get("inputs", []):
+            original = group["name"]
+            matching_rows = [row for row in rows if row["original"] == original]
+            source_assessment = {}
+            source_provenance = {}
+            source_record_id = group.get("source_record_id")
+            if source_record_id in sources:
+                source_provenance = sources[source_record_id]["provenance"]
+                source_assessment = source_provenance.get(
+                    "source_concept_coverage", {}
+                ).get(original, {})
+            verified_inventory = {
+                entry["term"].casefold(): entry
+                for entry in source_provenance.get("verified_definitions", [])
+                if entry.get("original", "").casefold() == original.casefold()
+                and isinstance(entry.get("term"), str)
+                and entry["term"].strip()
+            }
+            expected_count = int(
+                source_assessment.get("source_verified_concept_count", 0)
+            )
+            source_enumeration_complete = (
+                source_assessment.get("original_concept_coverage")
+                == "source_verified_complete"
+                and expected_count > 0
+                and len(verified_inventory) == expected_count
+                and all(
+                    entry.get("enumeration_complete") is True
+                    for entry in verified_inventory.values()
+                )
+            )
+            learner_confirmed = [
+                row["term"]
+                for row in matching_rows
+                if row.get("origin") == "learner_confirmed"
+            ]
+            learner_confirmed_keys = {item.casefold() for item in learner_confirmed}
+            unverified = [
+                term
+                for term in source_assessment.get(
+                    "unknown_or_unverified_concepts", []
+                )
+                if term.casefold() not in learner_confirmed_keys
+            ]
+            source_rows = [
+                row for row in matching_rows if row.get("origin") == "source_grounded"
+            ]
+            retained_terms = {
+                row["term"].casefold()
+                for row in source_rows
+                if row.get("term")
+            }
+            retained_original_terms = set(verified_inventory) & retained_terms
+            if not source_enumeration_complete:
+                derived_coverage = "not_established"
+            elif set(verified_inventory).issubset(retained_terms):
+                derived_coverage = "source_verified_complete"
+            else:
+                derived_coverage = "source_verified_incomplete"
+            assessments.append(
+                {
+                    "original": original,
+                    "original_concept_coverage": (
+                        "source_verified_complete"
+                        if source_enumeration_complete
+                        else "not_established"
+                    ),
+                    "derived_aid_concept_coverage": derived_coverage,
+                    "source_verified_concept_count": len(verified_inventory),
+                    "retained_source_verified_concept_count": len(
+                        retained_original_terms
+                    ),
+                    "source_explanatory_definition_count": sum(
+                        bool(entry.get("definition"))
+                        for entry in verified_inventory.values()
+                    ),
+                    "explanatory_definitions_available": sum(
+                        bool(row["definition"]) for row in source_rows
+                    ),
+                    "enumerated_without_explanation": sum(
+                        row.get("support_kind") == "enumerated"
+                        and not row["definition"]
+                        for row in source_rows
+                    ),
+                    "unknown_or_unverified_concepts": unverified,
+                    "learner_confirmed_additions": learner_confirmed,
+                }
+            )
+        if assessments:
+            resolved["coverage_assessment"] = assessments
         if (
             len(sources) == 1
             and rows
@@ -460,9 +555,12 @@ class WorkspaceMemory:
             if aid["missing"]:
                 lines.append("Missing definitions: " + ", ".join(aid["missing"]))
             for row in aid["coverage"]:
-                lines.append(
-                    f"{row['cue']} · {row['original']} · {row['term']} — {row['definition']}"
-                )
+                line = f"{row['cue']} · {row['original']} · {row['term']}"
+                if row["definition"]:
+                    line += f" — {row['definition']}"
+                else:
+                    line += " (definition not established)"
+                lines.append(line)
             text = "\n".join(lines)
             if len(text) > MAX_TEXT:
                 raise AppError(
@@ -967,4 +1065,98 @@ class WorkspaceMemory:
                 for topic, items in topics.items()
                 if len(items) > 1
             ],
+        }
+
+    def browse(
+        self,
+        *,
+        query: str = "",
+        category: str | None = None,
+        offset: int = 0,
+        limit: int = 30,
+    ) -> dict[str, Any]:
+        """Return one deterministic page from the complete workspace library."""
+        self.workspace.get(self.workspace_id)
+        if category is not None and category not in {
+            "episode",
+            "semantic",
+            "learning",
+            "derived",
+        }:
+            raise AppError(
+                ErrorCode.REQUEST_INVALID, message="Unsupported knowledge category."
+            )
+        if offset < 0 or limit < 1 or limit > 100:
+            raise AppError(
+                ErrorCode.REQUEST_INVALID, message="Invalid knowledge page bounds."
+            )
+        if not self.path.is_file():
+            return {
+                "enabled": False,
+                "records": [],
+                "offset": offset,
+                "limit": limit,
+                "total": 0,
+                "has_more": False,
+            }
+
+        with self._connect() as connection:
+            enabled = self._enabled(connection)
+            if not enabled:
+                return {
+                    "enabled": False,
+                    "records": [],
+                    "offset": offset,
+                    "limit": limit,
+                    "total": 0,
+                    "has_more": False,
+                }
+
+            clauses: list[str] = []
+            parameters: list[Any] = []
+            if category is not None:
+                clauses.append("category = ?")
+                parameters.append(category)
+            search = query.strip().casefold()
+            if search:
+                escaped = (
+                    search.replace("!", "!!").replace("%", "!%").replace("_", "!_")
+                )
+                clauses.append(
+                    "(lower(topic) LIKE ? ESCAPE '!' "
+                    "OR lower(text) LIKE ? ESCAPE '!' "
+                    "OR lower(terms) LIKE ? ESCAPE '!')"
+                )
+                pattern = f"%{escaped}%"
+                parameters.extend((pattern, pattern, pattern))
+            where = f" WHERE {' AND '.join(clauses)}" if clauses else ""
+            total = int(
+                connection.execute(
+                    f"SELECT COUNT(*) FROM records{where}", parameters
+                ).fetchone()[0]
+            )
+            rows = list(
+                connection.execute(
+                    "SELECT * FROM records"
+                    + where
+                    + " ORDER BY created_at DESC, id ASC LIMIT ? OFFSET ?",
+                    [*parameters, limit + 1, offset],
+                )
+            )
+
+        has_more = len(rows) > limit
+        records = []
+        for row in rows[:limit]:
+            record = dict(row)
+            record["terms"] = json.loads(record["terms"])
+            record["history"] = json.loads(record["history"])
+            record["provenance"] = json.loads(record["provenance"])
+            records.append(record)
+        return {
+            "enabled": True,
+            "records": records,
+            "offset": offset,
+            "limit": limit,
+            "total": total,
+            "has_more": has_more,
         }
