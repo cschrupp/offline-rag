@@ -2312,6 +2312,12 @@ def test_mnemonic_enumeration_verification_requires_bounded_structure() -> None:
         "Water",
     ) == []
 
+    items = [f"Factor {index}" for index in range(1, 15)]
+    excerpt = "SYNTHETIC FACTORS:\n" + "\n".join(f"- {item}" for item in items)
+    capped = verify("SYNTHETIC FACTORS", excerpt, items[0])
+    assert [row["term"] for row in capped] == items[:13]
+    assert all(row["enumeration_complete"] is False for row in capped)
+
     # Explicit list boundaries retain title-cased, multiword labels and slash
     # compounds as one concept instead of splitting every uppercase token.
     list_excerpt = (

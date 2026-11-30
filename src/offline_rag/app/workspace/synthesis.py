@@ -311,6 +311,14 @@ def verified_definitions(
                         "evidence_unit_id",
                     )
                 }
+                pending_terms = {
+                    source_term
+                    for source_term in source_terms
+                    if (name, source_term, "") not in verified
+                }
+                enumeration_complete = enumeration_complete and (
+                    counts.get(name, 0) + len(pending_terms) <= 13
+                )
                 for source_term in source_terms:
                     item_key = (name, source_term, "")
                     if item_key in verified or counts.get(name, 0) >= 13:
