@@ -559,6 +559,119 @@ describe("Slice 16D-B3 conversation workspace UI", () => {
     mock.restore();
   });
 
+  it("shows abstention leads as unverified and requires explicit source-scoped resubmission", async () => {
+    const user = userEvent.setup();
+    const turnBodies: Array<Record<string, unknown>> = [];
+    const mock = installFetchMock(async (call) => {
+      if (call.url === "/v1/capabilities") return jsonResponse(capabilities());
+      if (call.url === "/health/ready") return jsonResponse({ status: "ready" });
+      if (call.url === "/v1/workspaces/ws_1" && call.method === "GET") {
+        return jsonResponse(workspace({
+          workspace_id: "ws_1",
+          revision: 6,
+          source_count: 2,
+          current_snapshot_id: "snap_2",
+        }));
+      }
+      if (call.url === "/v1/workspaces/ws_1/sources") {
+        return jsonResponse({
+          workspace_id: "ws_1",
+          revision: 6,
+          sources: [
+            source({ source_id: "src_1", display_name: "Alpha.pdf", document_id: "doc_alpha", version: 2 }),
+            source({ source_id: "src_2", display_name: "Beta.pdf", document_id: "doc_beta" }),
+          ],
+        });
+      }
+      if (call.url === "/v1/workspaces/ws_1/conversation/turn" && call.method === "POST") {
+        const body = JSON.parse(String(call.body)) as Record<string, unknown>;
+        turnBodies.push(body);
+        if (turnBodies.length === 1) {
+          return jsonResponse(turnResponse({
+            question: String(body.question),
+            status: "model_abstain",
+            answer: null,
+            answer_blocks: [],
+            citations: [],
+            abstention_reason: "conflicting_evidence",
+            retrieved_leads: [{
+              evidence_unit_id: "ev_alpha",
+              source_chunk_id: "chunk_alpha",
+              document_id: "doc_alpha",
+              source_id: "src_1",
+              source_version: 1,
+              source_display_name: "Alpha.pdf",
+              workspace_revision: 5,
+              page_start: 2,
+              page_end: 2,
+              line_start: null,
+              line_end: null,
+              section_path: ["Topic"],
+              clipped: false,
+              excerpt: "A retrieved passage that may help.",
+              excerpt_clipped: false,
+            }],
+          }));
+        }
+        return jsonResponse(turnResponse({
+          question: String(body.question),
+          answer: "Follow-up submitted.",
+          answer_blocks: [{ text: "Follow-up submitted.", citation_refs: ["c1"] }],
+        }));
+      }
+      if (call.url === "/v1/workspaces/ws_1/sources/src_1/versions/1/content?workspace_revision=5") {
+        return new Response(new Blob(["%PDF source fixture"]), {
+          headers: { "Content-Type": "application/pdf" },
+        });
+      }
+      return errorResponse("not_found", "x", 404);
+    });
+
+    renderApp("/workspaces/ws_1");
+    await screen.findByRole("heading", { name: "Conversation" });
+    await user.type(screen.getByLabelText("Ask a follow-up"), "Where is the detail?");
+    await user.click(screen.getByRole("button", { name: "Send" }));
+
+    expect(await screen.findByText("Retrieved leads")).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        "These passages may help, but they have not been verified as an answer.",
+      ),
+    ).toBeInTheDocument();
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      /Selecting one source may exclude information that contradicts it/,
+    );
+    expect(screen.getByText("A retrieved passage that may help.")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Training Mode" }));
+    expect(screen.getByText("A retrieved passage that may help.")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Exit Training Mode" }));
+    expect(await screen.findByText("A retrieved passage that may help.")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Inspect original passage" }));
+    expect(await screen.findAllByText("Version 1 · page 2")).toHaveLength(2);
+    expect(screen.getAllByText("Historical snapshot")).not.toHaveLength(0);
+    await waitFor(() =>
+      expect(
+        mock.calls.some((call) =>
+          call.url.endsWith("/sources/src_1/versions/1/content?workspace_revision=5"),
+        ),
+      ).toBe(true),
+    );
+
+    await user.click(
+      screen.getByRole("button", {
+        name: "Use current source version for the next question",
+      }),
+    );
+    expect(screen.getByLabelText("Ask a follow-up")).toHaveValue("Where is the detail?");
+    expect(turnBodies).toHaveLength(1);
+    await user.click(screen.getByRole("button", { name: "Send" }));
+    await screen.findByText("Follow-up submitted.");
+    expect(turnBodies).toHaveLength(2);
+    expect(turnBodies[1]?.source_ids).toEqual(["src_1"]);
+    expect(turnBodies[1]?.question).toBe("Where is the detail?");
+    mock.restore();
+  });
+
   it("records explicit action turns, chains translations, and preserves typed follow-up history", async () => {
     const user = userEvent.setup();
     const actionBodies: Array<Record<string, unknown>> = [];

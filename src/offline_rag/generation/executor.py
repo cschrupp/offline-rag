@@ -35,6 +35,7 @@ from offline_rag.generation.evidence_handles import (
     assign_evidence_handles,
     resolve_handles_to_evidence_ids,
 )
+from offline_rag.generation.excerpts import build_citation_excerpt
 from offline_rag.generation.openai_compatible import (
     OpenAICompatibleGenerator,
     OpenAICompatibleGeneratorError,
@@ -87,6 +88,31 @@ class PromptProvenanceUnavailable(Exception):
         super().__init__(message)
         self.failed_evidence_unit_id = failed_evidence_unit_id
         self.failed_document_id = failed_document_id
+
+
+def _retrieved_evidence_leads(
+    evidence_units: list[EvidenceUnit],
+) -> list[dict[str, Any]]:
+    """Return short, source-bound excerpts for explicitly unverified leads."""
+    leads: list[dict[str, Any]] = []
+    for unit in evidence_units:
+        excerpt, excerpt_clipped = build_citation_excerpt(unit.text)
+        leads.append(
+            {
+                "evidence_unit_id": unit.evidence_unit_id,
+                "source_chunk_id": unit.source_chunk_id,
+                "document_id": unit.document_id,
+                "page_start": unit.page_start,
+                "page_end": unit.page_end,
+                "line_start": unit.line_start,
+                "line_end": unit.line_end,
+                "section_path": list(unit.section_path),
+                "clipped": unit.clipped,
+                "excerpt": excerpt,
+                "excerpt_clipped": excerpt_clipped,
+            }
+        )
+    return leads
 
 
 @dataclass(frozen=True, slots=True)
@@ -396,6 +422,7 @@ class GroundedGenerationExecutor:
                 provenance=provenance,
                 total_ms=context_ms + exec_ms,
                 sufficiency=sufficiency,
+                evidence_units=units,
                 product_v2=False,
             )
 
@@ -892,6 +919,7 @@ class GroundedGenerationExecutor:
                 provenance=provenance,
                 total_ms=context_ms + exec_ms,
                 sufficiency=sufficiency,
+                evidence_units=units,
                 product_v2=True,
             )
 
@@ -1118,6 +1146,7 @@ class GroundedGenerationExecutor:
                     "chunk_set_id": provenance.chunk_set_id,
                     "selected_endpoint": gen.base_url,
                     "selected_model": gen.model,
+                    "retrieved_evidence_leads": _retrieved_evidence_leads(units),
                 },
             )
 
@@ -1331,6 +1360,7 @@ class GroundedGenerationExecutor:
         provenance: GenerationContextProvenance,
         total_ms: int,
         sufficiency: SufficiencyPolicyDecisionV1,
+        evidence_units: list[EvidenceUnit],
         product_v2: bool = False,
     ) -> GroundedAnswerResult:
         gen = self.settings.generation
@@ -1407,6 +1437,15 @@ class GroundedGenerationExecutor:
                 "chunk_set_id": provenance.chunk_set_id,
                 "selected_endpoint": gen.base_url,
                 "selected_model": gen.model,
+                **(
+                    {
+                        "retrieved_evidence_leads": _retrieved_evidence_leads(
+                            evidence_units
+                        )
+                    }
+                    if product_v2
+                    else {}
+                ),
             },
         )
 

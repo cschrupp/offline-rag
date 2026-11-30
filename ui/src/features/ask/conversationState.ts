@@ -2,6 +2,7 @@ import type {
   AnswerBlock,
   ConversationPriorTurn,
   ConversationTurnResponse,
+  RetrievedEvidenceLead,
   WorkspaceCitation,
 } from "../../api/types";
 import type { SourceSelectionMode } from "./sourceSelection";
@@ -118,6 +119,29 @@ function isNonEmptyString(value: unknown): value is string {
 
 function isStringArray(value: unknown): value is string[] {
   return Array.isArray(value) && value.every((item) => typeof item === "string");
+}
+
+function isRetrievedEvidenceLead(value: unknown): value is RetrievedEvidenceLead {
+  if (!value || typeof value !== "object") return false;
+  const row = value as Record<string, unknown>;
+  return (
+    isNonEmptyString(row.evidence_unit_id) &&
+    isNonEmptyString(row.source_chunk_id) &&
+    isNonEmptyString(row.document_id) &&
+    isNonEmptyString(row.source_id) &&
+    Number.isInteger(row.source_version) &&
+    Number.isInteger(row.workspace_revision) &&
+    isNonEmptyString(row.source_display_name) &&
+    (row.page_start === null || Number.isInteger(row.page_start)) &&
+    (row.page_end === null || Number.isInteger(row.page_end)) &&
+    (row.line_start === null || Number.isInteger(row.line_start)) &&
+    (row.line_end === null || Number.isInteger(row.line_end)) &&
+    isStringArray(row.section_path) &&
+    typeof row.clipped === "boolean" &&
+    typeof row.excerpt === "string" &&
+    row.excerpt.length > 0 &&
+    typeof row.excerpt_clipped === "boolean"
+  );
 }
 
 function isNullableFiniteNumber(value: unknown): boolean {
@@ -241,7 +265,10 @@ function isTurnResponse(value: unknown): value is ConversationTurnResponse {
     !(row.retrieval_question === null || typeof row.retrieval_question === "string") ||
     !Array.isArray(row.citations) ||
     !row.citations.every(isCitation) ||
-    !Array.isArray(row.answer_blocks)
+    !Array.isArray(row.answer_blocks) ||
+    (row.retrieved_leads !== undefined &&
+      (!Array.isArray(row.retrieved_leads) ||
+        !row.retrieved_leads.every(isRetrievedEvidenceLead)))
   ) {
     return false;
   }
@@ -254,6 +281,9 @@ function isTurnResponse(value: unknown): value is ConversationTurnResponse {
   }
 
   if (row.status === "answered") {
+    if (Array.isArray(row.retrieved_leads) && row.retrieved_leads.length > 0) {
+      return false;
+    }
     if (typeof row.answer !== "string" || row.answer.trim().length === 0) {
       return false;
     }

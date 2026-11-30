@@ -109,6 +109,7 @@ class BoundSnapshotQueryOutcome:
     recovery_diagnostics: dict[str, int | bool] | None = None
     transient_generation_recovered: bool = False
     evidence_unit_texts: dict[str, str] | None = None
+    retrieved_leads: list[dict[str, Any]] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -633,6 +634,20 @@ def run_bound_snapshot_query(
                 }
                 if result is not None
                 and isinstance(result.metadata.get("evidence_unit_texts"), dict)
+                else None
+            ),
+            retrieved_leads=(
+                [
+                    lead
+                    for lead in result.metadata.get("retrieved_evidence_leads", [])
+                    if isinstance(lead, dict)
+                ]
+                if result is not None
+                and result.status == "insufficient_evidence"
+                and result.product_abstention_reason
+                in {"insufficient_support", "conflicting_evidence", "model_declined"}
+                and isinstance(result.metadata, dict)
+                and isinstance(result.metadata.get("retrieved_evidence_leads"), list)
                 else None
             ),
         )

@@ -1,4 +1,5 @@
-import type { Source, WorkspaceCitation } from "../../api/types";
+import type { RetrievedEvidenceLead, Source, WorkspaceCitation } from "../../api/types";
+import { Button } from "../../components/Button";
 import { SourcePreview, type PreviewTarget } from "./SourcePreview";
 import {
   snapshotBadge,
@@ -12,6 +13,8 @@ type Props = {
   currentSnapshotId: string | null;
   currentSources: Source[];
   currentWorkspaceRevision: number;
+  onInspectRetrievedLead: (target: Extract<PreviewTarget, { kind: "retrieved-lead" }>) => void;
+  onUseRetrievedLead: (lead: RetrievedEvidenceLead, question: string) => void;
   /** Training Mode: omit source excerpts / evidence-bearing provenance. */
   evidenceHidden?: boolean;
 };
@@ -23,6 +26,8 @@ export function EvidencePanel({
   currentSnapshotId,
   currentSources,
   currentWorkspaceRevision,
+  onInspectRetrievedLead,
+  onUseRetrievedLead,
   evidenceHidden = false,
 }: Props) {
   const isSourcePreview = previewTarget?.kind === "source";
@@ -74,6 +79,85 @@ export function EvidencePanel({
             currentWorkspaceRevision={currentWorkspaceRevision}
           />
         )}
+        {!evidenceHidden && activeEntry?.response.retrieved_leads?.length ? (
+          <section className="stack" aria-label="Retrieved leads" style={{ marginTop: "1rem" }}>
+            <h3 style={{ margin: 0 }}>Retrieved leads</h3>
+            <p className="muted" role="note" style={{ margin: 0 }}>
+              These passages may help, but they have not been verified as an answer.
+            </p>
+            {activeEntry.response.abstention_reason === "conflicting_evidence" ? (
+              <p className="badge badge-warning" role="alert">
+                Selecting one source may exclude information that contradicts it.
+                Review the other leads before narrowing the source selection.
+              </p>
+            ) : null}
+            {activeEntry.response.retrieved_leads.map((lead) => {
+              const currentSource = currentSources.find(
+                (source) => source.source_id === lead.source_id,
+              );
+              return (
+                <article
+                  className="card stack"
+                  key={lead.evidence_unit_id}
+                  data-testid="retrieved-evidence-lead"
+                >
+                  <div>
+                    <strong>{lead.source_display_name}</strong>
+                    <div className="muted">
+                      Version {lead.source_version}
+                      {lead.page_start != null
+                        ? ` · page ${lead.page_start}${lead.page_end != null && lead.page_end !== lead.page_start ? `–${lead.page_end}` : ""}`
+                        : ""}
+                    </div>
+                  </div>
+                  <p style={{ margin: 0 }}>{lead.excerpt}</p>
+                  {lead.excerpt_clipped ? (
+                    <p className="muted" style={{ margin: 0 }}>
+                      Excerpt shortened for display.
+                    </p>
+                  ) : null}
+                  <p className="muted" style={{ margin: 0 }}>
+                    Choosing this lead will select only this source and fill the
+                    composer. Seneca will not send it until you press Send.
+                  </p>
+                  <div className="row">
+                    <Button
+                      variant="secondary"
+                      onClick={() =>
+                        onInspectRetrievedLead({
+                          kind: "retrieved-lead",
+                          workspaceId: activeEntry.response.workspace_id,
+                          lead,
+                          querySnapshotId: activeEntry.response.snapshot_id,
+                        })
+                      }
+                    >
+                      Inspect original passage
+                    </Button>
+                    {currentSource ? (
+                      <Button
+                        variant="secondary"
+                        onClick={() =>
+                          onUseRetrievedLead(lead, activeEntry.response.question)
+                        }
+                      >
+                        {currentSource.version === lead.source_version
+                          ? "Use this source for the next question"
+                          : "Use current source version for the next question"}
+                      </Button>
+                    ) : null}
+                  </div>
+                  {!currentSource ? (
+                    <p className="muted" style={{ margin: 0 }}>
+                      This source is no longer active. You can still inspect this
+                      historical passage.
+                    </p>
+                  ) : null}
+                </article>
+              );
+            })}
+          </section>
+        ) : null}
         {showProvenance ? (
           <details className="provenance-disclosure">
             <summary>Provenance</summary>

@@ -32,6 +32,7 @@ import type {
   ConversationActionLanguage,
   ConversationActionOperation,
   ConversationPriorTurn,
+  ConversationTurnResponse,
   Operation,
   Source,
   WorkspaceCitation,
@@ -79,6 +80,7 @@ import {
 } from "../features/ask/conversationState";
 import {
   reconcileSourceSelection,
+  persistSourceSelection,
   selectAllSources,
   setSourceSelected,
   sourceIdsForQuery,
@@ -1333,6 +1335,40 @@ export function WorkspacePage() {
     }
   }
 
+  function openRetrievedLead(target: Extract<PreviewTarget, { kind: "retrieved-lead" }>) {
+    setSelectedCitation(null);
+    setPreviewTarget(target);
+    if (isNarrowLayout) {
+      setSourcesDrawerOpen(false);
+      setEvidenceDrawerOpen(true);
+    } else if (!evidenceRailExpanded) {
+      setEvidenceRailExpandedPersisted(true);
+    }
+  }
+
+  function useRetrievedLeadForNextQuestion(
+    lead: NonNullable<ConversationTurnResponse["retrieved_leads"]>[number],
+    originalQuestion: string,
+  ) {
+    const source = sources.find((item) => item.source_id === lead.source_id);
+    if (!source) return;
+    const selected = [source.source_id];
+    persistSourceSelection(workspaceId, {
+      knownSourceIds: sources.map((item) => item.source_id),
+      selectedSourceIds: selected,
+      mode: "subset",
+    });
+    setSelectedSourceIds(selected);
+    setSelectionMode("subset");
+    setQuestion(originalQuestion);
+    setSelectedCitation(null);
+    setPreviewTarget(null);
+    setShowKnowledge(false);
+    if (isNarrowLayout) {
+      closeSourcesDrawerThen(() => setEvidenceDrawerOpen(false));
+    }
+  }
+
   const sourceRail = (
     <SourceRail
       sources={sources}
@@ -1421,6 +1457,8 @@ export function WorkspacePage() {
       currentSources={sources}
       currentWorkspaceRevision={workspace.revision}
       evidenceHidden={trainingMode && !activeReveal.evidence}
+      onInspectRetrievedLead={openRetrievedLead}
+      onUseRetrievedLead={useRetrievedLeadForNextQuestion}
     />
   );
 

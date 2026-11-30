@@ -488,3 +488,9 @@ def test_product_v2_model_abstain_reason() -> None:
         ex.GroundedGenerationExecutor._adapt_prompt_evidence = original  # type: ignore[method-assign]
     assert result.abstention_reason == "model_abstain"
     assert result.product_abstention_reason == "conflicting_evidence"
+    lead = result.metadata["retrieved_evidence_leads"][0]
+    assert lead["evidence_unit_id"] == "ev_A"
+    assert lead["document_id"] == "doc1"
+    assert lead["page_start"] == 3
+    assert lead["excerpt"] == "alpha"
+    assert lead["excerpt_clipped"] is False

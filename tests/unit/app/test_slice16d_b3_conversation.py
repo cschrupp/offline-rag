@@ -645,11 +645,25 @@ def test_first_turn_resolver_bypass(tmp_path: Path) -> None:
         assert generator.generate_calls >= before  # grounded may run
 
 
-def test_conflicting_evidence_projects_observed_recovery_without_another_query(
+def test_conflicting_abstention_returns_unverified_leads_without_citations_or_memory_capture(
     tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    with _conversation_client(tmp_path) as (client, _, captures, generator):
+    from offline_rag.app.traces import ProductTraceStore
+    from offline_rag.app.workspace.memory import WorkspaceMemory
+
+    with _conversation_client(tmp_path) as (client, runtime, captures, generator):
         wid, alpha_sid, _, _ = _seed_workspace(client)
+        memory = WorkspaceMemory(runtime.settings, wid)
+        memory.set_enabled(True)
+        memory_capture_calls: list[str] = []
+        original_capture = WorkspaceMemory.capture
+
+        def record_capture(self, *, event_id: str, **kwargs):
+            memory_capture_calls.append(event_id)
+            return original_capture(self, event_id=event_id, **kwargs)
+
+        monkeypatch.setattr(WorkspaceMemory, "capture", record_capture)
         snapshot_id = client.get(f"/v1/workspaces/{wid}").json()["current_snapshot_id"]
         generator._response_fn = lambda _: json.dumps(
             {"abstain": True, "blocks": [], "abstention_reason": "conflicting_evidence"}
@@ -668,6 +682,13 @@ def test_conflicting_evidence_projects_observed_recovery_without_another_query(
         assert data["snapshot_id"] == snapshot_id
         assert data["answer"] is None
         assert data["citations"] == []
+        assert data["memory_capture_status"] == "not_captured"
+        assert len(data["retrieved_leads"]) == 1
+        lead = data["retrieved_leads"][0]
+        assert lead["evidence_unit_id"]
+        assert lead["excerpt"]
+        assert lead["source_id"] == alpha_sid
+        assert memory_capture_calls == []
         assert data["recovery_diagnostics"] == {
             "source_count": 1,
             "generator_invoked": True,
@@ -675,6 +696,16 @@ def test_conflicting_evidence_projects_observed_recovery_without_another_query(
         }
         assert captures["assemble_queries"] == [question]
         assert generator.generate_calls == before + 1
+
+        product_trace = ProductTraceStore(runtime.settings).get(data["query_trace_id"])
+        conversation_trace = ConversationTraceStore(runtime.settings).get(
+            data["conversation_trace_id"]
+        )
+        assert product_trace is not None
+        assert conversation_trace is not None
+        assert product_trace.execution.citation_evidence_unit_ids == []
+        assert lead["excerpt"] not in product_trace.model_dump_json()
+        assert lead["excerpt"] not in conversation_trace.model_dump_json()
 
 
 def test_context_dependent_follow_up_resolution(tmp_path: Path) -> None:
@@ -1185,6 +1216,60 @@ def test_explicit_source_subset_remains_exact(tmp_path: Path) -> None:
         assert trace.request.source_scope.mode == "selected"
         assert trace.request.source_scope.source_ids == [alpha_sid]
         assert all(beta_doc not in docs for docs in captures["dense_docs"])
+
+
+def test_retrieved_leads_bind_only_to_unambiguous_selected_workspace_sources(
+    tmp_path: Path,
+) -> None:
+    from offline_rag.app.conversation.turn import _bind_retrieved_leads
+
+    with _conversation_client(tmp_path) as (client, runtime, _captures, _generator):
+        wid, alpha_sid, _beta_sid, alpha_doc = _seed_workspace(client)
+        record = WorkspaceStore(runtime.settings).get(wid)
+        lead = {
+            "evidence_unit_id": "ev_alpha",
+            "source_chunk_id": "chunk_alpha",
+            "document_id": alpha_doc,
+            "page_start": 2,
+            "page_end": 2,
+            "section_path": ["Relevant section"],
+            "clipped": False,
+            "excerpt": "A short retrieved passage.",
+            "excerpt_clipped": False,
+        }
+
+        bound = _bind_retrieved_leads(
+            [lead, {**lead, "document_id": "doc_outside_scope"}],
+            record=record,
+            selected_document_ids=frozenset({alpha_doc}),
+            workspace_revision=int(record.revision),
+        )
+
+        assert bound is not None
+        assert len(bound) == 1
+        assert bound[0]["source_id"] == alpha_sid
+        assert bound[0]["source_version"] == 1
+        assert bound[0]["source_display_name"] == record.sources[0].display_name
+        assert bound[0]["workspace_revision"] == int(record.revision)
+        assert bound[0]["excerpt"] == "A short retrieved passage."
+
+        ambiguous_record = record.model_copy(
+            update={
+                "sources": [
+                    *record.sources,
+                    record.sources[0].model_copy(update={"source_id": "src_duplicate"}),
+                ]
+            }
+        )
+        assert (
+            _bind_retrieved_leads(
+                [lead],
+                record=ambiguous_record,
+                selected_document_ids=frozenset({alpha_doc}),
+                workspace_revision=int(record.revision),
+            )
+            is None
+        )
 
 
 def test_query_remains_independent_single_turn(tmp_path: Path) -> None:
