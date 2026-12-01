@@ -229,6 +229,7 @@ class ProductTraceDiagnosticSummary(BaseModel):
     total_tokens: int | None = Field(default=None, ge=0)
     finish_reason: str | None = Field(default=None, max_length=80)
     validation_failure_detail: str | None = Field(default=None, max_length=80)
+    optional_query_plan_failure: str | None = Field(default=None, max_length=80)
     abstention_reason: str | None = Field(default=None, max_length=80)
     evidence_unit_ids: list[str] = Field(default_factory=list, max_length=256)
     evidence_document_ids: list[str] = Field(default_factory=list, max_length=256)

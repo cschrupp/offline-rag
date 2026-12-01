@@ -328,6 +328,25 @@ This policy does not itself authorize model execution, use of held-out data,
 external services, deployment or activities outside the active slice's
 authority.
 
+### Reusable local qualification environments
+
+For repeated local qualification of the same application and workspace, use a
+single persistent, user-owned environment under
+`~/.local/share/seneca/qualifications/<qualification-name>/`. Keep its
+environment manifest current with the application revision, runtime and model
+identity, source workspace/snapshot binding, isolated data path, and artifact
+checksums. Store restricted request/response diagnostics with owner-only
+permissions and keep them outside Git unless the authority explicitly requires
+sanitized evidence in the repository.
+
+Create one isolated dataset copy for that qualification environment only when
+needed, and reuse it across candidate attempts. Never create a fresh large
+copy for each retry or deployment. Do not point a qualification process at
+production data or mutate production workspace state. Before reusing the copy,
+verify its recorded binding and required artifact integrity; if the source
+publication has changed, stop and establish a new, separately named
+qualification environment rather than overwriting the old one.
+
 Before expanding evaluation infrastructure, adding a harness or creating
 another governance gate, determine:
 

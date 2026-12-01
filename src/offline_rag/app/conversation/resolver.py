@@ -62,13 +62,31 @@ technical resolver failure, not a user ambiguity.
 """
 
 _RESOLVER_PLANNING_SYSTEM = """\
-The response also contains query_plan. Identify only independently answerable
-information requirements present in the current turn or its resolved meaning.
-A single focused request uses single_query. Multiple requested items may use
-decompose. Use no_recovery when no additional retrieval path is warranted.
-Copy an exact short phrase into each question_span. Retrieval queries guide
-search only; they do not add facts, select sources, or change the final answer
-intent. Never answer the question.
+The response also contains query_plan. Return only its requirements array;
+the application derives whether it contains one or several requirements.
+Identify only independently answerable information requirements present in
+the current turn or its resolved meaning. The application has already
+authorized planning; do not decide whether more retrieval is warranted. Keep
+each semantic requirement separate
+from question_span, which must be an exact contiguous phrase copied from the
+current question or resolved retrieval question. Form independently useful
+retrieval queries for each requirement; do not repeat the overall comparison
+as every constituent query. For example, "How do Alpha and Beta differ?"
+requires a focused requirement for Alpha and another for Beta. For a
+comparison of two or more subjects, make a distinct requirement and focused
+query for each subject, including subjects supplied by resolved prior context.
+Do not return only one side or one comparison-only requirement. Retrieval
+queries do not add facts, select sources, or change final answer intent. Never
+answer. Keep retrieval queries concise. Preserve distinctive named terms
+exactly as they appear in the current question or resolved context. When a
+requirement centers on an unusual name or acronym, use that exact name or
+acronym by itself as retrieval_query. Do not expand, split, paraphrase, or
+append generic category words to that query. Keep the semantic retrieval need
+in requirement, separately from the concise search query. Example: for "How
+do Alpha and Beta differ in what they teach?", use one requirement with
+question_span "Alpha" and retrieval_query "Alpha", and a second with
+question_span "Beta" and retrieval_query "Beta". The requirement text can
+state the meaning to retrieve; the search query stays concise.
 """
 
 # Low-risk *anaphoric/deictic* operators only. Explicit new topical objects
@@ -225,14 +243,11 @@ def _response_format(
         schema["properties"]["query_plan"] = {
             "type": "object",
             "additionalProperties": False,
-            "required": ["decision", "requirements"],
+            "required": ["requirements"],
             "properties": {
-                "decision": {
-                    "type": "string",
-                    "enum": ["no_recovery", "single_query", "decompose"],
-                },
                 "requirements": {
                     "type": "array",
+                    "minItems": 1,
                     "maxItems": max_requirements,
                     "items": {
                         "type": "object",
@@ -356,7 +371,6 @@ def parse_resolver_content(
     required_keys = set(allowed_keys)
     if planning_enabled:
         allowed_keys.add("query_plan")
-        required_keys.add("query_plan")
     if set(payload.keys()) - allowed_keys:
         return invalid_output("unexpected_or_missing_top_level_keys")
     if not required_keys.issubset(payload):
@@ -367,16 +381,25 @@ def parse_resolver_content(
         return invalid_output("resolver_field_type_invalid")
     trimmed = rq.strip()
     plan_proposal = None
+    optional_plan_failure = None
     if planning_enabled:
-        try:
-            plan_proposal = parse_query_plan_proposal(
-                json.dumps(payload.get("query_plan")),
-                max_requirements=max_requirements,
-                original_question=current_question,
-                resolved_context=trimmed,
-            )
-        except (TypeError, ValueError) as exc:
-            return invalid_output(f"query_plan_invalid:{type(exc).__name__}")
+        if "query_plan" not in payload:
+            optional_plan_failure = "missing_query_plan"
+        else:
+            try:
+                plan_proposal = parse_query_plan_proposal(
+                    json.dumps(payload.get("query_plan")),
+                    max_requirements=max_requirements,
+                    original_question=current_question,
+                    resolved_context=trimmed,
+                )
+            except (TypeError, ValueError) as exc:
+                optional_plan_failure = f"query_plan_invalid:{type(exc).__name__}"
+    parsed_diagnostics = (
+        {"optional_query_plan_failure": optional_plan_failure}
+        if optional_plan_failure
+        else None
+    )
     if not trimmed:
         if not context_used:
             return invalid_output("empty_target_without_context")
@@ -386,6 +409,7 @@ def parse_resolver_content(
             context_used=True,
             resolver_invoked=True,
             plan_proposal=plan_proposal,
+            diagnostics=parsed_diagnostics,
         )
     return ResolverResult(
         outcome="resolved",
@@ -393,6 +417,7 @@ def parse_resolver_content(
         context_used=context_used,
         resolver_invoked=True,
         plan_proposal=plan_proposal,
+        diagnostics=parsed_diagnostics,
     )
 
 
@@ -634,6 +659,11 @@ def resolve_conversation_context(
         "finish_reason": response.finish_reason,
         "validation_failure_detail": (
             parsed.diagnostics.get("validation_failure_detail")
+            if parsed.diagnostics
+            else None
+        ),
+        "optional_query_plan_failure": (
+            parsed.diagnostics.get("optional_query_plan_failure")
             if parsed.diagnostics
             else None
         ),

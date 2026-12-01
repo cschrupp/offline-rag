@@ -10,8 +10,8 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 QUERY_PLAN_CONTRACT_V1 = "query-plan-v1"
-QUERY_PLAN_PROMPT_V1 = "semantic-query-planner-v1"
-QueryPlanDecisionV1 = Literal["no_recovery", "single_query", "decompose"]
+QUERY_PLAN_PROMPT_V2 = "semantic-query-planner-v2"
+QueryPlanDecisionV1 = Literal["single_query", "decompose"]
 
 
 class QueryPlanningError(ValueError):
@@ -33,18 +33,15 @@ class QueryPlanningProposalV1(BaseModel):
 
     model_config = ConfigDict(extra="forbid", strict=True)
 
-    decision: QueryPlanDecisionV1
-    requirements: list[QueryPlanRequirementDraftV1] = Field(max_length=5)
+    requirements: list[QueryPlanRequirementDraftV1] = Field(min_length=1, max_length=5)
+
+    @property
+    def decision(self) -> QueryPlanDecisionV1:
+        """Derive plan shape from requirements; the model cannot veto recovery."""
+        return "single_query" if len(self.requirements) == 1 else "decompose"
 
     @model_validator(mode="after")
-    def _validate_decision_shape(self) -> QueryPlanningProposalV1:
-        count = len(self.requirements)
-        if self.decision == "no_recovery" and count != 0:
-            raise ValueError("no_recovery requires an empty requirements list")
-        if self.decision == "single_query" and count != 1:
-            raise ValueError("single_query requires exactly one requirement")
-        if self.decision == "decompose" and count < 2:
-            raise ValueError("decompose requires at least two requirements")
+    def _validate_requirements(self) -> QueryPlanningProposalV1:
         normalized = [_normalize(item.requirement) for item in self.requirements]
         if len(normalized) != len(set(normalized)):
             raise ValueError("duplicate requirements are not allowed")
@@ -130,6 +127,13 @@ def parse_query_plan_proposal(
             raise QueryPlanningError("query_plan_question_span_not_present")
         if not re.search(r"[a-z0-9]", requirement.requirement, re.IGNORECASE):
             raise QueryPlanningError("query_plan_requirement_not_meaningful")
+    if proposal.decision == "decompose":
+        compound_question = _normalize(original_question)
+        resolved_question = _normalize(resolved_context)
+        for requirement in proposal.requirements:
+            retrieval_query = _normalize(requirement.retrieval_query)
+            if retrieval_query in {compound_question, resolved_question}:
+                raise QueryPlanningError("compound_query_repeats_overall_question")
     return proposal
 
 
@@ -144,8 +148,6 @@ def bind_query_plan(
     source_scope: dict,
 ) -> QueryPlanV1:
     """Assign stable-in-plan IDs and bind server-owned immutable identities."""
-    if proposal.decision == "no_recovery":
-        raise QueryPlanningError("no_recovery_proposal_has_no_plan")
     canonical_scope = json.dumps(source_scope, sort_keys=True, separators=(",", ":"))
     binding = QueryPlanBindingV1(
         workspace_id=workspace_id,

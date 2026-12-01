@@ -46,9 +46,9 @@ from offline_rag.query_planning.planner import (
 )
 
 
-def _proposal(*requirements: dict[str, str], decision: str = "decompose"):
+def _proposal(*requirements: dict[str, str]):
     return QueryPlanningProposalV1.model_validate(
-        {"decision": decision, "requirements": list(requirements)}
+        {"requirements": list(requirements)}
     )
 
 
@@ -136,7 +136,7 @@ def test_proposal_is_strict_and_application_assigns_requirement_ids() -> None:
     first = _requirement("WALLACE WAS HOT", "WALLACE WAS HOT factors", "first list")
     second = _requirement("ALVESCOUP", "ALVESCOUP operations", "second list")
     proposal = parse_query_plan_proposal(
-        json.dumps({"decision": "decompose", "requirements": [first, second]}),
+        json.dumps({"requirements": [first, second]}),
         max_requirements=5,
         original_question="How do WALLACE WAS HOT and ALVESCOUP differ?",
         resolved_context="How do WALLACE WAS HOT and ALVESCOUP differ?",
@@ -170,19 +170,11 @@ def test_proposal_is_strict_and_application_assigns_requirement_ids() -> None:
 @pytest.mark.parametrize(
     "payload",
     [
-        {"decision": "decompose", "requirements": []},
+        {"requirements": []},
         {
-            "decision": "decompose",
             "requirements": [
                 _requirement("WALLACE", "same", "first"),
                 _requirement("ALVESCOUP", "same", "second"),
-            ],
-        },
-        {
-            "decision": "single_query",
-            "requirements": [
-                _requirement("WALLACE", "one", "first"),
-                _requirement("ALVESCOUP", "two", "second"),
             ],
         },
         {
@@ -190,14 +182,12 @@ def test_proposal_is_strict_and_application_assigns_requirement_ids() -> None:
             "requirements": [_requirement("WALLACE", "one", "first")],
         },
         {
-            "decision": "decompose",
             "requirements": [
                 _requirement("not in question", "one", "first"),
                 _requirement("ALVESCOUP", "two", "second"),
             ],
         },
         {
-            "decision": "decompose",
             "requirements": [
                 _requirement("WALLACE", "one", "first"),
                 _requirement("ALVESCOUP", "two", "second"),
@@ -217,26 +207,83 @@ def test_invalid_plans_fail_closed(payload: dict) -> None:
 
 
 @pytest.mark.parametrize(
-    ("decision", "requirements"),
+    "requirements",
     [
-        ("no_recovery", []),
-        (
-            "single_query",
-            [_requirement("WALLACE WAS HOT", "WALLACE factors", "size-up factors")],
-        ),
+        [_requirement("WALLACE WAS HOT", "WALLACE factors", "size-up factors")],
+        [
+            _requirement("WALLACE", "WALLACE factors", "WALLACE factors"),
+            _requirement("ALVESCOUP", "ALVESCOUP operations", "ALVESCOUP operations"),
+        ],
     ],
 )
-def test_valid_single_or_no_recovery_plans_are_representable(
-    decision: str, requirements: list[dict[str, str]]
+def test_plan_shape_is_derived_from_requirement_count(
+    requirements: list[dict[str, str]],
 ) -> None:
     proposal = parse_query_plan_proposal(
-        json.dumps({"decision": decision, "requirements": requirements}),
+        json.dumps({"requirements": requirements}),
         max_requirements=5,
-        original_question="Describe WALLACE WAS HOT.",
-        resolved_context="Describe WALLACE WAS HOT.",
+        original_question="Describe WALLACE WAS HOT and ALVESCOUP.",
+        resolved_context="Describe WALLACE WAS HOT and ALVESCOUP.",
     )
-    assert proposal.decision == decision
+    assert proposal.decision == (
+        "single_query" if len(requirements) == 1 else "decompose"
+    )
     assert len(proposal.requirements) == len(requirements)
+
+
+def test_compound_plan_uses_literal_anchors_and_specific_retrieval_queries() -> None:
+    proposal = parse_query_plan_proposal(
+        json.dumps(
+            {
+                "requirements": [
+                    _requirement(
+                        "WALLACE WAS HOT",
+                        "WALLACE WAS HOT fireground size-up factors",
+                        "List the factors in the WALLACE WAS HOT size-up mnemonic.",
+                    ),
+                    _requirement(
+                        "ALVESCOUP",
+                        "AL VES SCOUP firefighting operations",
+                        "List the operations represented by ALVESCOUP.",
+                    ),
+                ],
+            }
+        ),
+        max_requirements=5,
+        original_question=(
+            "How do WALLACE WAS HOT and ALVESCOUP differ in what they help a "
+            "firefighter remember?"
+        ),
+        resolved_context=(
+            "How do WALLACE WAS HOT and ALVESCOUP differ in what they help a "
+            "firefighter remember?"
+        ),
+    )
+    assert [item.requirement for item in proposal.requirements] == [
+        "List the factors in the WALLACE WAS HOT size-up mnemonic.",
+        "List the operations represented by ALVESCOUP.",
+    ]
+    assert [item.question_span for item in proposal.requirements] == [
+        "WALLACE WAS HOT",
+        "ALVESCOUP",
+    ]
+
+
+def test_decomposition_rejects_repeating_the_overall_comparison() -> None:
+    question = "How do WALLACE WAS HOT and ALVESCOUP differ?"
+    payload = {
+        "requirements": [
+            _requirement("WALLACE WAS HOT", question, "WALLACE factors"),
+            _requirement("ALVESCOUP", "ALVESCOUP operations", "operations"),
+        ],
+    }
+    with pytest.raises(QueryPlanningError, match="compound_query_repeats"):
+        parse_query_plan_proposal(
+            json.dumps(payload),
+            max_requirements=5,
+            original_question=question,
+            resolved_context=question,
+        )
 
 
 def test_round_robin_keeps_second_ranked_complementary_candidate_blindly() -> None:
@@ -453,6 +500,7 @@ def test_planner_request_has_no_source_controls_and_is_bounded() -> None:
     schema = request.response_format["json_schema"]["schema"]
     assert schema["additionalProperties"] is False
     assert "source_ids" not in schema["properties"]
+    assert "decision" not in schema["properties"]
     assert schema["properties"]["requirements"]["maxItems"] == 5
 
 

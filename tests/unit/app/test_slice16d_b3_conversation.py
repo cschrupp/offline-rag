@@ -332,6 +332,62 @@ def test_resolver_exact_json_only_fail_closed() -> None:
     assert parse_resolver_content(inconsistent).outcome == "invalid_output"
 
 
+def test_invalid_optional_query_plan_preserves_resolved_single_query_path() -> None:
+    result = parse_resolver_content(
+        json.dumps(
+            {
+                "retrieval_question": (
+                    "Compare WALLACE WAS HOT with ALVESCOUP for fireground use."
+                ),
+                "context_used": True,
+                "query_plan": {
+                    "requirements": [
+                        {
+                            "question_span": "WALLACE WAS HOT compared with ALVESCOUP",
+                            "requirement": "Compare both mnemonics.",
+                            "retrieval_query": "WALLACE WAS HOT fireground factors",
+                        },
+                        {
+                            "question_span": "ALVESCOUP",
+                            "requirement": "Identify ALVESCOUP operations.",
+                            "retrieval_query": "ALVESCOUP firefighting operations",
+                        },
+                    ],
+                },
+            }
+        ),
+        planning_enabled=True,
+        current_question="How does it compare with ALVESCOUP?",
+    )
+
+    assert result.outcome == "resolved"
+    assert result.retrieval_question == (
+        "Compare WALLACE WAS HOT with ALVESCOUP for fireground use."
+    )
+    assert result.context_used is True
+    assert result.plan_proposal is None
+    assert result.diagnostics == {
+        "optional_query_plan_failure": "query_plan_invalid:QueryPlanningError"
+    }
+
+    from offline_rag.app.conversation.turn import _resolver_diagnostic_summary
+
+    diagnostic = _resolver_diagnostic_summary(
+        {
+            "phase": "conversation_resolution",
+            **(result.diagnostics or {}),
+            "provider": "openai_compatible",
+            "model": "local-test-model",
+            "stage_latency_ms": {"resolver": 1},
+        }
+    )
+    assert diagnostic is not None
+    assert (
+        diagnostic.optional_query_plan_failure
+        == "query_plan_invalid:QueryPlanningError"
+    )
+
+
 @pytest.mark.parametrize(
     "question",
     [
@@ -2798,7 +2854,6 @@ def test_semantic_recall_links_existing_discussions_without_editing_them(tmp_pat
         )
 def _query_plan_payload() -> dict[str, Any]:
     return {
-        "decision": "decompose",
         "requirements": [
             {
                 "question_span": "supervised learning",
@@ -2853,7 +2908,7 @@ def test_standalone_abstention_uses_one_plan_cycle_bound_to_original_scope(
         def respond(request):
             model_requests.append(request)
             contract = (request.metadata or {}).get("prompt_contract")
-            if contract == "semantic-query-planner-v1":
+            if contract == "semantic-query-planner-v2":
                 return json.dumps(_query_plan_payload())
             if contract == GROUNDED_ANSWER_V2:
                 grounded_requests.append(request)
@@ -2937,7 +2992,7 @@ def test_standalone_abstention_uses_one_plan_cycle_bound_to_original_scope(
                     r
                     for r in model_requests
                     if (r.metadata or {}).get("prompt_contract")
-                    == "semantic-query-planner-v1"
+                    == "semantic-query-planner-v2"
                 ]
             )
             == 1
@@ -3053,7 +3108,7 @@ def test_successful_standalone_question_does_not_call_planner(
         ] == [GROUNDED_ANSWER_V2]
         assert not any(
             (request.metadata or {}).get("prompt_contract")
-            == "semantic-query-planner-v1"
+            == "semantic-query-planner-v2"
             for request in captures["generator_requests"]
         )
         trace = ProductTraceStore(runtime.settings).get(
@@ -3065,7 +3120,7 @@ def test_successful_standalone_question_does_not_call_planner(
         )
 
 
-def test_insufficient_support_no_recovery_plan_preserves_original_abstention(
+def test_insufficient_support_single_requirement_plan_preserves_abstention(
     tmp_path: Path,
 ) -> None:
     from offline_rag.app.conversation.traces import ConversationTraceStore
@@ -3086,9 +3141,17 @@ def test_insufficient_support_no_recovery_plan_preserves_original_abstention(
                         "abstention_reason": "insufficient_support",
                     }
                 )
-            if contract == "semantic-query-planner-v1":
+            if contract == "semantic-query-planner-v2":
                 return json.dumps(
-                    {"decision": "no_recovery", "requirements": []}
+                    {
+                        "requirements": [
+                            {
+                                "question_span": "two approaches",
+                                "requirement": "Explain the approaches and their comparison.",
+                                "retrieval_query": "Compare the two approaches.",
+                            }
+                        ],
+                    }
                 )
             raise AssertionError(f"unexpected generator contract: {contract}")
 
@@ -3102,7 +3165,7 @@ def test_insufficient_support_no_recovery_plan_preserves_original_abstention(
         assert response.json()["status"] == "model_abstain"
         assert [
             (request.metadata or {}).get("prompt_contract") for request in requests
-        ] == [GROUNDED_ANSWER_V2, "semantic-query-planner-v1"]
+        ] == [GROUNDED_ANSWER_V2, "semantic-query-planner-v2"]
         assert len(captures["assemble_queries"]) == 1
         assert len(list(runtime.settings.paths.traces.glob("trace_*.json"))) == 1
         trace = ConversationTraceStore(runtime.settings).get(

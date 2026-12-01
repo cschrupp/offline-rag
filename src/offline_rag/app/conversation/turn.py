@@ -73,7 +73,7 @@ def _bind_query_plan(
     prepared: PreparedConversationTurn,
     anchor_budget: int,
 ) -> QueryPlanV1 | None:
-    if proposal is None or proposal.decision == "no_recovery":
+    if proposal is None:
         return None
     if len(proposal.requirements) > anchor_budget:
         return None
@@ -404,7 +404,6 @@ def execute_prepared_conversation_turn(
         runtime.settings.query_planning.enabled
         and resolver.resolver_invoked
         and proposal is not None
-        and proposal.decision != "no_recovery"
     ):
         if len(proposal.requirements) > int(runtime.settings.context.anchor_k):
             turn_resolver_diagnostics["query_plan_failure"] = (
@@ -513,9 +512,7 @@ def execute_prepared_conversation_turn(
                 prepared=prepared,
                 anchor_budget=int(runtime.settings.context.anchor_k),
             )
-            if proposal.decision == "no_recovery":
-                plan_recovery_summary["query_plan_failure"] = "no_recovery"
-            elif len(proposal.requirements) > int(runtime.settings.context.anchor_k):
+            if len(proposal.requirements) > int(runtime.settings.context.anchor_k):
                 plan_recovery_summary["query_plan_failure"] = (
                     "requirement_count_exceeds_anchor_budget"
                 )
