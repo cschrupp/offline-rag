@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, Literal
@@ -49,6 +50,7 @@ from offline_rag.generation.projection_v2 import (
     assign_public_citation_refs,
     project_plain_answer,
 )
+from offline_rag.query_planning.contracts import QueryPlanV1
 
 MAX_QUESTION_CHARS = 8000
 
@@ -110,6 +112,7 @@ class BoundSnapshotQueryOutcome:
     transient_generation_recovered: bool = False
     evidence_unit_texts: dict[str, str] | None = None
     retrieved_leads: list[dict[str, Any]] | None = None
+    generation_attempt_count: int = 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -323,16 +326,23 @@ def _execute_snapshot_query(
     answer_intent: str,
     control: OperationHandle | None = None,
     document_ids: frozenset[str] | None = None,
+    query_plan: QueryPlanV1 | None = None,
+    allow_transient_generation_retry: bool = True,
 ) -> GroundedAnswerResult:
     """Execute grounded query against an already-bound snapshot runtime."""
     checkpoint = None if control is None else control.checkpoint
-    return handle.answer(
-        retrieval_question=retrieval_question,
-        answer_intent=answer_intent,
-        checkpoint=checkpoint,
-        remaining_seconds=(None if control is None else control.remaining_seconds),
-        document_ids=document_ids,
-    )
+    answer_kwargs: dict[str, Any] = {
+        "retrieval_question": retrieval_question,
+        "answer_intent": answer_intent,
+        "checkpoint": checkpoint,
+        "remaining_seconds": (None if control is None else control.remaining_seconds),
+        "document_ids": document_ids,
+    }
+    if query_plan is not None:
+        answer_kwargs["query_plan"] = query_plan
+    if not allow_transient_generation_retry:
+        answer_kwargs["allow_transient_generation_retry"] = False
+    return handle.answer(**answer_kwargs)
 
 
 def _recovery_diagnostics(result: GroundedAnswerResult) -> dict[str, int | bool]:
@@ -437,6 +447,8 @@ def run_bound_snapshot_query(
     document_ids: frozenset[str] | None = None,
     source_scope: ProductTraceSourceScope | None = None,
     claim_terminal: bool = False,
+    query_plan: QueryPlanV1 | None = None,
+    allow_transient_generation_retry: bool = True,
 ) -> BoundSnapshotQueryOutcome:
     """Execute the canonical grounded query against an already-resolved snapshot.
 
@@ -471,6 +483,35 @@ def run_bound_snapshot_query(
             details=SafeErrorDetails(reason="unsupported_product_mode"),
         )
 
+    if query_plan is not None:
+        if source_scope is None:
+            raise AppError(ErrorCode.INTERNAL_ERROR)
+        plan_binding = query_plan.binding
+        if query_plan.original_question_sha256 != _question_sha256(
+            intent
+        ) or query_plan.resolved_context_sha256 != _question_sha256(retrieval):
+            raise AppError(ErrorCode.INTERNAL_ERROR)
+        canonical_scope = json.dumps(
+            source_scope.model_dump(mode="json"),
+            sort_keys=True,
+            separators=(",", ":"),
+        )
+        scope_hash = hashlib.sha256(canonical_scope.encode("utf-8")).hexdigest()
+        if (
+            plan_binding.workspace_id != source_scope.workspace_id
+            or plan_binding.workspace_revision != source_scope.workspace_revision
+            or plan_binding.snapshot_id != snapshot.snapshot_id
+            or plan_binding.scope_mode != source_scope.mode
+            or plan_binding.source_ids != tuple(sorted(source_scope.source_ids))
+            or plan_binding.document_ids != tuple(sorted(source_scope.document_ids))
+            or plan_binding.source_scope_sha256 != scope_hash
+            or (
+                document_ids is not None
+                and plan_binding.document_ids != tuple(sorted(document_ids))
+            )
+        ):
+            raise AppError(ErrorCode.INTERNAL_ERROR)
+
     if control is not None:
         control.checkpoint("pre_bind")
     handle = runtime.query_runtimes.acquire(binding)
@@ -497,13 +538,17 @@ def run_bound_snapshot_query(
         try:
             if control is not None:
                 control.checkpoint("pre_execute")
-            result = _execute_snapshot_query(
-                handle,
-                retrieval_question=retrieval,
-                answer_intent=intent,
-                control=control,
-                document_ids=document_ids,
-            )
+            execute_kwargs: dict[str, Any] = {
+                "retrieval_question": retrieval,
+                "answer_intent": intent,
+                "control": control,
+                "document_ids": document_ids,
+            }
+            if query_plan is not None:
+                execute_kwargs["query_plan"] = query_plan
+            if not allow_transient_generation_retry:
+                execute_kwargs["allow_transient_generation_retry"] = False
+            result = _execute_snapshot_query(handle, **execute_kwargs)
             if control is not None:
                 control.checkpoint("post_execute")
             stage_breadcrumb = "projection"
@@ -649,6 +694,9 @@ def run_bound_snapshot_query(
                 and isinstance(result.metadata, dict)
                 and isinstance(result.metadata.get("retrieved_evidence_leads"), list)
                 else None
+            ),
+            generation_attempt_count=(
+                int(result.attempt_count) if result is not None else 0
             ),
         )
     finally:

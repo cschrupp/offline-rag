@@ -132,6 +132,7 @@ def _generate_with_local_reset_recovery(
     timeout_seconds: float,
     checkpoint: Callable[[str], None] | None,
     remaining_seconds: Callable[[], float] | None,
+    allow_retry: bool = True,
 ) -> _GenerationCallOutcome:
     """Retry one exact local Ollama runner reset with the same request."""
     started = time.perf_counter()
@@ -143,6 +144,15 @@ def _generate_with_local_reset_recovery(
         attempts.append(_provider_attempt_record(1, first_error, first_ms))
         if first_error.failure_reason != "local_runner_connection_reset":
             return _GenerationCallOutcome(None, first_error, attempts, first_ms, False)
+        if not allow_retry:
+            return _GenerationCallOutcome(
+                None,
+                first_error,
+                attempts,
+                first_ms,
+                False,
+                "generation_submission_budget_exhausted",
+            )
         if checkpoint is not None:
             checkpoint("before_transient_generation_retry")
         retry_timeout = (
@@ -354,6 +364,8 @@ class GroundedGenerationExecutor:
         product_v2: bool = False,
         checkpoint: Callable[[str], None] | None = None,
         remaining_seconds: Callable[[], float] | None = None,
+        required_information: list[tuple[str, str]] | None = None,
+        allow_transient_generation_retry: bool = True,
     ) -> GroundedAnswerResult:
         """Execute grounded generation from fixed EvidenceUnit[].
 
@@ -380,6 +392,8 @@ class GroundedGenerationExecutor:
                 source_name_by_document_id=source_name_by_document_id,
                 checkpoint=checkpoint,
                 remaining_seconds=remaining_seconds,
+                required_information=required_information,
+                allow_transient_generation_retry=allow_transient_generation_retry,
             )
 
         if not query or not query.strip():
@@ -880,6 +894,8 @@ class GroundedGenerationExecutor:
         source_name_by_document_id: Mapping[str, str] | None,
         checkpoint: Callable[[str], None] | None,
         remaining_seconds: Callable[[], float] | None,
+        required_information: list[tuple[str, str]] | None,
+        allow_transient_generation_retry: bool,
     ) -> GroundedAnswerResult:
         name = validate_corpus_name(corpus_name)
         if check_ready:
@@ -942,6 +958,7 @@ class GroundedGenerationExecutor:
                 model=gen.model,
                 temperature=float(gen.temperature),
                 max_output_tokens=int(gen.max_output_tokens),
+                required_information=required_information or (),
             )
         except PromptProvenanceUnavailable as exc:
             prompt_ms = int((time.perf_counter() - prompt_t0) * 1000)
@@ -997,6 +1014,7 @@ class GroundedGenerationExecutor:
             timeout_seconds=float(gen.timeout_seconds),
             checkpoint=checkpoint,
             remaining_seconds=remaining_seconds,
+            allow_retry=allow_transient_generation_retry,
         )
         gen_ms = generation_call.elapsed_ms
         if generation_call.failure is not None:

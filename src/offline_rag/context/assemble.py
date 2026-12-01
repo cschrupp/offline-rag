@@ -13,6 +13,10 @@ from offline_rag.context.config_hash import (
     build_context_semantic_payload,
 )
 from offline_rag.context.expand import ContextExpander
+from offline_rag.context.plan_assemble import (
+    RequirementExpansion,
+    expand_plan_requirements,
+)
 from offline_rag.context.status import (
     context_status_for_corpus,
     describe_context_status,
@@ -21,8 +25,12 @@ from offline_rag.context.store import (
     ChunkStructureStore,
     load_structure_store_for_corpus,
 )
-from offline_rag.domain.indexing import HybridRerankContextResult
+from offline_rag.domain.indexing import (
+    HybridRerankCandidate,
+    HybridRerankContextResult,
+)
 from offline_rag.ingestion.discovery import validate_corpus_name
+from offline_rag.query_planning.contracts import QueryPlanV1
 from offline_rag.rerank.retrieve import (
     HybridRerankRetrievalError,
     HybridRerankRetriever,
@@ -78,6 +86,30 @@ class HybridRerankContextAssembler:
         if self._store is not None:
             return self._store
         return load_structure_store_for_corpus(self.settings, corpus_name)
+
+    def expand_requirements(
+        self,
+        *,
+        query_plan: QueryPlanV1,
+        ranked_by_requirement: dict[str, list[HybridRerankCandidate]],
+        corpus_name: str,
+    ) -> RequirementExpansion:
+        """Apply shared-budget structural expansion to independent rankings."""
+        return expand_plan_requirements(
+            plan=query_plan,
+            ranked_by_requirement=ranked_by_requirement,
+            store=self._structure(corpus_name),
+            counter=self._counter(),
+            context=self.settings.context,
+        )
+
+    def context_identity(self) -> tuple[str, dict[str, Any]]:
+        """Return the normal context hash and semantic payload."""
+        counter = self._counter()
+        return (
+            build_context_config_hash(self.settings, token_counter=counter),
+            build_context_semantic_payload(self.settings, token_counter=counter),
+        )
 
     def assemble(
         self,

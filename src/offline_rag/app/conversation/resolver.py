@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import re
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any, Literal
 
@@ -19,6 +20,11 @@ from offline_rag.generation.openai_compatible import (
     reasoning_request_mode,
 )
 from offline_rag.generation.protocol import ChatMessage, GeneratorRequest
+from offline_rag.query_planning.contracts import (
+    QUERY_PLAN_CONTRACT_V1,
+    QueryPlanningProposalV1,
+    parse_query_plan_proposal,
+)
 
 RESOLVER_PROMPT_CONTRACT_ID = CONVERSATION_CONTEXT_RESOLVER_V2
 
@@ -53,6 +59,16 @@ question—especially when multiple unrelated prior topics make the referent
 ambiguous—set retrieval_question to an empty string and context_used to true.
 Emit exactly the required JSON schema. Malformed or schema-invalid output is a
 technical resolver failure, not a user ambiguity.
+"""
+
+_RESOLVER_PLANNING_SYSTEM = """\
+The response also contains query_plan. Identify only independently answerable
+information requirements present in the current turn or its resolved meaning.
+A single focused request uses single_query. Multiple requested items may use
+decompose. Use no_recovery when no additional retrieval path is warranted.
+Copy an exact short phrase into each question_span. Retrieval queries guide
+search only; they do not add facts, select sources, or change the final answer
+intent. Never answer the question.
 """
 
 # Low-risk *anaphoric/deictic* operators only. Explicit new topical objects
@@ -165,6 +181,7 @@ class ResolverResult:
     context_used: bool
     resolver_invoked: bool
     diagnostics: dict[str, Any] | None = None
+    plan_proposal: QueryPlanningProposalV1 | None = None
 
 
 def _escape_delimited(text: str) -> str:
@@ -199,13 +216,63 @@ def build_resolver_user_payload(
     )
 
 
-def _response_format() -> dict[str, Any]:
+def _response_format(
+    *, planning_enabled: bool = False, max_requirements: int = 5
+) -> dict[str, Any]:
+    schema = json.loads(json.dumps(_RESOLVER_SCHEMA))
+    if planning_enabled:
+        schema["required"].append("query_plan")
+        schema["properties"]["query_plan"] = {
+            "type": "object",
+            "additionalProperties": False,
+            "required": ["decision", "requirements"],
+            "properties": {
+                "decision": {
+                    "type": "string",
+                    "enum": ["no_recovery", "single_query", "decompose"],
+                },
+                "requirements": {
+                    "type": "array",
+                    "maxItems": max_requirements,
+                    "items": {
+                        "type": "object",
+                        "additionalProperties": False,
+                        "required": [
+                            "question_span",
+                            "requirement",
+                            "retrieval_query",
+                        ],
+                        "properties": {
+                            "question_span": {
+                                "type": "string",
+                                "minLength": 1,
+                                "maxLength": 500,
+                            },
+                            "requirement": {
+                                "type": "string",
+                                "minLength": 1,
+                                "maxLength": 500,
+                            },
+                            "retrieval_query": {
+                                "type": "string",
+                                "minLength": 1,
+                                "maxLength": 1000,
+                            },
+                        },
+                    },
+                },
+            },
+        }
     return {
         "type": "json_schema",
         "json_schema": {
-            "name": RESOLVER_PROMPT_CONTRACT_ID,
+            "name": (
+                f"{RESOLVER_PROMPT_CONTRACT_ID}+{QUERY_PLAN_CONTRACT_V1}"
+                if planning_enabled
+                else RESOLVER_PROMPT_CONTRACT_ID
+            ),
             "strict": True,
-            "schema": _RESOLVER_SCHEMA,
+            "schema": schema,
         },
     }
 
@@ -217,10 +284,19 @@ def build_resolver_request(
     model: str,
     temperature: float,
     max_output_tokens: int,
+    planning_enabled: bool = False,
+    max_requirements: int = 5,
 ) -> GeneratorRequest:
     return GeneratorRequest(
         messages=(
-            ChatMessage(role="system", content=_RESOLVER_SYSTEM),
+            ChatMessage(
+                role="system",
+                content=(
+                    _RESOLVER_SYSTEM + _RESOLVER_PLANNING_SYSTEM
+                    if planning_enabled
+                    else _RESOLVER_SYSTEM
+                ),
+            ),
             ChatMessage(
                 role="user",
                 content=build_resolver_user_payload(
@@ -232,12 +308,24 @@ def build_resolver_request(
         model=model,
         temperature=temperature,
         max_output_tokens=max_output_tokens,
-        response_format=_response_format(),
-        metadata={"prompt_contract": RESOLVER_PROMPT_CONTRACT_ID},
+        response_format=_response_format(
+            planning_enabled=planning_enabled,
+            max_requirements=max_requirements,
+        ),
+        metadata={
+            "prompt_contract": RESOLVER_PROMPT_CONTRACT_ID,
+            "query_plan_contract": QUERY_PLAN_CONTRACT_V1 if planning_enabled else None,
+        },
     )
 
 
-def parse_resolver_content(content: str) -> ResolverResult:
+def parse_resolver_content(
+    content: str,
+    *,
+    planning_enabled: bool = False,
+    max_requirements: int = 5,
+    current_question: str = "",
+) -> ResolverResult:
     """Parse resolver output, distinguishing ambiguity from malformed output.
 
     Accept only an exact top-level JSON object for the current schema. A valid
@@ -264,15 +352,31 @@ def parse_resolver_content(content: str) -> ResolverResult:
     if not isinstance(payload, dict):
         return invalid_output("top_level_not_object")
     # Reject schema/policy injection extras — only frozen keys allowed.
-    if set(payload.keys()) - {"retrieval_question", "context_used"}:
+    allowed_keys = {"retrieval_question", "context_used"}
+    required_keys = set(allowed_keys)
+    if planning_enabled:
+        allowed_keys.add("query_plan")
+        required_keys.add("query_plan")
+    if set(payload.keys()) - allowed_keys:
         return invalid_output("unexpected_or_missing_top_level_keys")
-    if "retrieval_question" not in payload or "context_used" not in payload:
+    if not required_keys.issubset(payload):
         return invalid_output("retrieval_question_not_string")
     rq = payload.get("retrieval_question")
     context_used = payload.get("context_used")
     if not isinstance(rq, str) or not isinstance(context_used, bool):
         return invalid_output("resolver_field_type_invalid")
     trimmed = rq.strip()
+    plan_proposal = None
+    if planning_enabled:
+        try:
+            plan_proposal = parse_query_plan_proposal(
+                json.dumps(payload.get("query_plan")),
+                max_requirements=max_requirements,
+                original_question=current_question,
+                resolved_context=trimmed,
+            )
+        except (TypeError, ValueError) as exc:
+            return invalid_output(f"query_plan_invalid:{type(exc).__name__}")
     if not trimmed:
         if not context_used:
             return invalid_output("empty_target_without_context")
@@ -281,12 +385,14 @@ def parse_resolver_content(content: str) -> ResolverResult:
             retrieval_question=None,
             context_used=True,
             resolver_invoked=True,
+            plan_proposal=plan_proposal,
         )
     return ResolverResult(
         outcome="resolved",
         retrieval_question=trimmed,
         context_used=context_used,
         resolver_invoked=True,
+        plan_proposal=plan_proposal,
     )
 
 
@@ -375,6 +481,8 @@ def resolve_conversation_context(
     *,
     prior_turns: tuple[PriorTurn, ...],
     current_question: str,
+    checkpoint: Callable[[str], None] | None = None,
+    remaining_seconds: Callable[[], float] | None = None,
 ) -> ResolverResult:
     """Resolve follow-up into retrieval_question, or bypass on first turn."""
     if not prior_turns:
@@ -405,10 +513,27 @@ def resolve_conversation_context(
         model=gen.model,
         temperature=0.0,
         max_output_tokens=min(512, int(gen.max_output_tokens)),
+        planning_enabled=settings.query_planning.enabled,
+        max_requirements=settings.query_planning.max_requirements,
     )
     request_started = time.perf_counter()
     try:
-        response = resources.generator_client.generate(request)
+        if checkpoint is not None:
+            checkpoint("before_resolver")
+        timeout = float(gen.timeout_seconds)
+        if remaining_seconds is not None:
+            timeout = min(timeout, float(remaining_seconds()))
+            if timeout <= 0:
+                raise AppError(ErrorCode.GENERATION_TIMEOUT)
+        generate_with_timeout = getattr(
+            resources.generator_client, "generate_with_timeout", None
+        )
+        if callable(generate_with_timeout):
+            response = generate_with_timeout(request, timeout_seconds=timeout)
+        else:
+            response = resources.generator_client.generate(request)
+        if checkpoint is not None:
+            checkpoint("after_resolver")
     except OpenAICompatibleGeneratorError as exc:
         resolver_ms = int((time.perf_counter() - request_started) * 1000)
         if exc.failure_reason == "timeout":
@@ -431,7 +556,11 @@ def resolve_conversation_context(
             "reasoning_mode": reasoning_request_mode(
                 settings.deployment.profile, gen.base_url
             ),
-            "output_contract_id": RESOLVER_PROMPT_CONTRACT_ID,
+            "output_contract_id": (
+                f"{RESOLVER_PROMPT_CONTRACT_ID}+{QUERY_PLAN_CONTRACT_V1}"
+                if settings.query_planning.enabled
+                else RESOLVER_PROMPT_CONTRACT_ID
+            ),
             "provider_http_status": exc.http_status,
             "provider_failure_class": exc.failure_reason,
             "provider_error_type": exc.provider_error_type,
@@ -472,7 +601,12 @@ def resolve_conversation_context(
         raise error from exc
 
     resolver_ms = int((time.perf_counter() - request_started) * 1000)
-    parsed = parse_resolver_content(response.content)
+    parsed = parse_resolver_content(
+        response.content,
+        planning_enabled=settings.query_planning.enabled,
+        max_requirements=settings.query_planning.max_requirements,
+        current_question=current_question,
+    )
     trace_diagnostics: dict[str, Any] = {
         "phase": "conversation_resolution",
         "provider": gen.provider,
@@ -481,7 +615,11 @@ def resolve_conversation_context(
         "reasoning_mode": reasoning_request_mode(
             settings.deployment.profile, gen.base_url
         ),
-        "output_contract_id": RESOLVER_PROMPT_CONTRACT_ID,
+        "output_contract_id": (
+            f"{RESOLVER_PROMPT_CONTRACT_ID}+{QUERY_PLAN_CONTRACT_V1}"
+            if settings.query_planning.enabled
+            else RESOLVER_PROMPT_CONTRACT_ID
+        ),
         "provider_http_status": response.http_status,
         "prompt_message_count": len(request.messages),
         "prompt_character_count": sum(
@@ -515,6 +653,7 @@ def resolve_conversation_context(
             context_used=parsed.context_used,
             resolver_invoked=True,
             diagnostics=trace_diagnostics,
+            plan_proposal=parsed.plan_proposal,
         )
     fallback = try_deterministic_followup_resolve(
         prior_turns=prior_turns,
@@ -527,6 +666,7 @@ def resolve_conversation_context(
             context_used=fallback.context_used,
             resolver_invoked=True,
             diagnostics=trace_diagnostics,
+            plan_proposal=parsed.plan_proposal,
         )
     if parsed.outcome == "invalid_output":
         error = AppError(ErrorCode.RESPONSE_PARSE_ERROR)
@@ -538,6 +678,7 @@ def resolve_conversation_context(
         context_used=parsed.context_used,
         resolver_invoked=True,
         diagnostics=trace_diagnostics,
+        plan_proposal=parsed.plan_proposal,
     )
 
 

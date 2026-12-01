@@ -646,6 +646,16 @@ class RetrievalRecoverySettings(BaseModel):
         return value
 
 
+class QueryPlanningSettings(BaseModel):
+    """Opt-in bounded semantic query planning for workspace conversations."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: bool = False
+    max_requirements: int = Field(default=5, ge=1, le=5)
+    max_output_tokens: PositiveInt = 512
+
+
 class AbstentionSettings(BaseModel):
     """Runtime evidence-sufficiency policy selection (Slice 11C).
 
@@ -814,6 +824,7 @@ class AppSettings(BaseModel):
     retrieval_recovery: RetrievalRecoverySettings = Field(
         default_factory=RetrievalRecoverySettings
     )
+    query_planning: QueryPlanningSettings = Field(default_factory=QueryPlanningSettings)
     abstention: AbstentionSettings = Field(default_factory=AbstentionSettings)
     security: SecuritySettings = Field(default_factory=SecuritySettings)
     api: ApiSettings = Field(default_factory=ApiSettings)

@@ -40,6 +40,16 @@ from offline_rag.app.workspace.models import (
     WorkspaceStatus,
 )
 from offline_rag.app.workspace.store import WorkspaceStore
+from offline_rag.query_planning.contracts import (
+    QueryPlanningProposalV1,
+    QueryPlanV1,
+    bind_query_plan,
+)
+from offline_rag.query_planning.orchestration import standalone_recovery_eligible
+from offline_rag.query_planning.planner import (
+    QueryPlanningProviderError,
+    run_query_planner,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -53,6 +63,42 @@ ConversationSuccessStatus = Literal[
 
 def _sha256(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def _bind_query_plan(
+    proposal: QueryPlanningProposalV1 | None,
+    *,
+    original_question: str,
+    resolved_context: str,
+    prepared: PreparedConversationTurn,
+    anchor_budget: int,
+) -> QueryPlanV1 | None:
+    if proposal is None or proposal.decision == "no_recovery":
+        return None
+    if len(proposal.requirements) > anchor_budget:
+        return None
+    scope = prepared.source_scope.model_dump(mode="json")
+    return bind_query_plan(
+        proposal,
+        original_question=original_question,
+        resolved_context=resolved_context,
+        workspace_id=prepared.record.workspace_id,
+        workspace_revision=int(prepared.record.revision),
+        snapshot_id=prepared.snapshot.snapshot_id,
+        source_scope=scope,
+    )
+
+
+def _plan_has_new_retrieval_path(
+    plan: QueryPlanV1 | None, *, current_retrieval_question: str
+) -> bool:
+    if plan is None:
+        return False
+    current = " ".join(current_retrieval_question.casefold().split())
+    return any(
+        " ".join(item.retrieval_query.casefold().split()) != current
+        for item in plan.requirements
+    )
 
 
 def _resolver_diagnostic_summary(
@@ -250,6 +296,8 @@ def execute_prepared_conversation_turn(
             runtime,
             prior_turns=validated_prior,
             current_question=normalized_question,
+            checkpoint=None if control is None else control.checkpoint,
+            remaining_seconds=(None if control is None else control.remaining_seconds),
         )
     except AppError as exc:
         raw_diagnostics = getattr(exc, "trace_diagnostics", None)
@@ -293,6 +341,8 @@ def execute_prepared_conversation_turn(
 
     if control is not None:
         control.checkpoint("post_resolver")
+
+    turn_resolver_diagnostics = dict(resolver.diagnostics or {})
 
     if resolver.outcome == "clarification_required":
         if owned and control is not None:
@@ -342,6 +392,32 @@ def execute_prepared_conversation_turn(
     assert resolver.retrieval_question is not None
     retrieval_question = resolver.retrieval_question
     answer_intent = normalized_question
+    contextual_plan = None
+    proposal = resolver.plan_proposal
+    if (
+        runtime.settings.query_planning.enabled
+        and resolver.resolver_invoked
+        and proposal is not None
+    ):
+        turn_resolver_diagnostics["query_plan_decision"] = proposal.decision
+    if (
+        runtime.settings.query_planning.enabled
+        and resolver.resolver_invoked
+        and proposal is not None
+        and proposal.decision != "no_recovery"
+    ):
+        if len(proposal.requirements) > int(runtime.settings.context.anchor_k):
+            turn_resolver_diagnostics["query_plan_failure"] = (
+                "requirement_count_exceeds_anchor_budget"
+            )
+        else:
+            contextual_plan = _bind_query_plan(
+                proposal,
+                original_question=normalized_question,
+                resolved_context=retrieval_question,
+                prepared=prepared,
+                anchor_budget=int(runtime.settings.context.anchor_k),
+            )
 
     # 12. Shared grounded query core against admitted snapshot/scope.
     if control is not None:
@@ -356,7 +432,8 @@ def execute_prepared_conversation_turn(
             control=control,
             document_ids=document_scope,
             source_scope=source_scope,
-            claim_terminal=owned,
+            claim_terminal=(owned and not runtime.settings.query_planning.enabled),
+            query_plan=contextual_plan,
         )
     except AppError as exc:
         resolver_diagnostics = None
@@ -396,6 +473,102 @@ def execute_prepared_conversation_turn(
         )
         raise
     grounded_ended = perf_counter()
+
+    if standalone_recovery_eligible(
+        enabled=runtime.settings.query_planning.enabled,
+        resolver_invoked=resolver.resolver_invoked,
+        status=outcome.status,
+        abstention_reason=outcome.abstention_reason,
+        generation_attempt_count=outcome.generation_attempt_count,
+    ):
+        initial_outcome = outcome
+        plan_started = perf_counter()
+        plan_recovery_summary: dict[str, Any] = {
+            "query_plan_initial_trace_id": initial_outcome.trace_id
+        }
+        try:
+            resources = runtime.resources
+            if resources is None or resources.generator_client is None:
+                raise QueryPlanningProviderError("planner_unavailable")
+            if control is not None:
+                control.checkpoint("pre_semantic_query_planning")
+            plan_call = run_query_planner(
+                resources.generator_client,
+                runtime.settings,
+                original_question=normalized_question,
+                resolved_context=retrieval_question,
+                insufficient_support=True,
+                checkpoint=None if control is None else control.checkpoint,
+                remaining_seconds=(
+                    None if control is None else control.remaining_seconds
+                ),
+            )
+            proposal = plan_call.proposal
+            plan_recovery_summary["query_plan_decision"] = proposal.decision
+            plan_recovery_summary["query_plan_latency_ms"] = plan_call.latency_ms
+            plan = _bind_query_plan(
+                proposal,
+                original_question=normalized_question,
+                resolved_context=retrieval_question,
+                prepared=prepared,
+                anchor_budget=int(runtime.settings.context.anchor_k),
+            )
+            if proposal.decision == "no_recovery":
+                plan_recovery_summary["query_plan_failure"] = "no_recovery"
+            elif len(proposal.requirements) > int(runtime.settings.context.anchor_k):
+                plan_recovery_summary["query_plan_failure"] = (
+                    "requirement_count_exceeds_anchor_budget"
+                )
+            elif _plan_has_new_retrieval_path(
+                plan, current_retrieval_question=retrieval_question
+            ):
+                if control is not None:
+                    control.checkpoint("pre_planned_retrieval")
+                recovery_outcome = run_bound_snapshot_query(
+                    runtime,
+                    snapshot=snapshot,
+                    retrieval_question=retrieval_question,
+                    answer_intent=answer_intent,
+                    control=control,
+                    document_ids=document_scope,
+                    source_scope=source_scope,
+                    claim_terminal=False,
+                    query_plan=plan,
+                    allow_transient_generation_retry=False,
+                )
+                plan_recovery_summary["query_plan_recovery_trace_id"] = (
+                    recovery_outcome.trace_id
+                )
+                if recovery_outcome.status != "insufficient_evidence":
+                    outcome = recovery_outcome
+            elif plan is not None:
+                plan_recovery_summary["query_plan_failure"] = "no_new_retrieval_path"
+        except QueryPlanningProviderError as exc:
+            plan_recovery_summary["query_plan_failure"] = exc.reason
+        except AppError as exc:
+            if exc.code in {
+                ErrorCode.REQUEST_CANCELLED,
+                ErrorCode.REQUEST_TIMEOUT,
+                ErrorCode.GENERATION_TIMEOUT,
+            }:
+                raise
+            if exc.trace_id:
+                plan_recovery_summary["query_plan_recovery_trace_id"] = exc.trace_id
+            plan_recovery_summary["query_plan_failure"] = str(exc.code)
+        finally:
+            plan_recovery_summary.setdefault(
+                "query_plan_latency_ms",
+                int((perf_counter() - plan_started) * 1000),
+            )
+        if control is not None:
+            control.checkpoint("post_semantic_query_planning")
+        turn_resolver_diagnostics.update(plan_recovery_summary)
+
+    # Query-planning mode holds terminal ownership until the optional bounded
+    # recovery has settled, then claims it exactly once before publication.
+    if owned and control is not None and runtime.settings.query_planning.enabled:
+        runtime.operations.claim_query_terminal(control)
+
     try:
         citations = _enrich_workspace_citations(
             outcome.citations,
@@ -435,7 +608,9 @@ def execute_prepared_conversation_turn(
             context_used=resolver.context_used,
             status=outcome.status,
             query_trace_id=outcome.trace_id,
-            internal_diagnostics=_resolver_diagnostic_summary(resolver.diagnostics),
+            internal_diagnostics=_resolver_diagnostic_summary(
+                turn_resolver_diagnostics
+            ),
         ),
     )
 

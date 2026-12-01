@@ -141,6 +141,35 @@ class ProductTraceCandidateScore(BaseModel):
         return value
 
 
+class ProductTracePlanRequirement(BaseModel):
+    """Bounded per-requirement retrieval record for internal diagnostics."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    requirement_id: str = Field(pattern=r"^req-[1-5]$")
+    question_span_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    requirement_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    retrieval_query_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    input_candidate_chunk_ids: list[str] = Field(default_factory=list, max_length=256)
+    ranked_candidates: list[ProductTraceCandidateScore] = Field(
+        default_factory=list, max_length=256
+    )
+
+
+class ProductTraceQueryPlanTrace(BaseModel):
+    """Internal retrieval provenance without raw planner text or prompts."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    contract_id: Literal["query-plan-v1"]
+    original_question_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    requirements: list[ProductTracePlanRequirement] = Field(min_length=1, max_length=5)
+    anchor_requirement_ids: dict[str, list[str]] = Field(default_factory=dict)
+    evidence_requirement_ids: dict[str, list[str]] = Field(default_factory=dict)
+    unrepresented_requirement_ids: list[str] = Field(default_factory=list, max_length=5)
+    selected_anchor_chunk_ids: list[str] = Field(default_factory=list, max_length=30)
+
+
 class ProductTraceGenerationAttempt(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -201,6 +230,12 @@ class ProductTraceDiagnosticSummary(BaseModel):
     )
     recovered_after_local_runner_reset: bool = False
     retry_skipped: str | None = Field(default=None, max_length=80)
+    query_plan_trace: ProductTraceQueryPlanTrace | None = None
+    query_plan_decision: str | None = Field(default=None, max_length=32)
+    query_plan_failure: str | None = Field(default=None, max_length=80)
+    query_plan_latency_ms: int | None = Field(default=None, ge=0)
+    query_plan_initial_trace_id: str | None = Field(default=None, max_length=64)
+    query_plan_recovery_trace_id: str | None = Field(default=None, max_length=64)
 
     @field_validator(
         "stage_latency_ms",

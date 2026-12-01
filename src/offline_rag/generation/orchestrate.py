@@ -173,6 +173,9 @@ class GroundedAnswerOrchestrator:
         checkpoint: Callable[[str], None] | None = None,
         remaining_seconds: Callable[[], float] | None = None,
         product_v2: bool = False,
+        context_override: HybridRerankContextResult | None = None,
+        required_information: list[tuple[str, str]] | None = None,
+        allow_transient_generation_retry: bool = True,
     ) -> GroundedAnswerResult:
         """Shared grounded core: retrieval_question for assembly; answer_intent for generation."""
         if not retrieval_question or not retrieval_question.strip():
@@ -193,23 +196,30 @@ class GroundedAnswerOrchestrator:
 
         retrieval_q = retrieval_question.strip()
         answer_q = answer_intent.strip()
-        _cp("before_context")
-        context_t0 = time.perf_counter()
-        try:
-            context = self._assembler.assemble(
-                query=retrieval_q,
-                corpus_name=name,
-                check_ready=check_ready,
-                dense_index_id=dense_index_id,
-                dense_collection_name=dense_collection_name,
-                lexical_index_id=lexical_index_id,
-                chunk_set_id=chunk_set_id,
-                corpus_id=corpus_id,
-                document_ids=document_ids,
+        if context_override is None:
+            _cp("before_context")
+            context_t0 = time.perf_counter()
+            try:
+                context = self._assembler.assemble(
+                    query=retrieval_q,
+                    corpus_name=name,
+                    check_ready=check_ready,
+                    dense_index_id=dense_index_id,
+                    dense_collection_name=dense_collection_name,
+                    lexical_index_id=lexical_index_id,
+                    chunk_set_id=chunk_set_id,
+                    corpus_id=corpus_id,
+                    document_ids=document_ids,
+                )
+            except HybridRerankContextError as exc:
+                raise GroundedAnswerError(str(exc)) from exc
+            context_ms = int((time.perf_counter() - context_t0) * 1000)
+        else:
+            context = context_override
+            latency = (context.metadata or {}).get("latency_ms", {})
+            context_ms = (
+                int(latency.get("total", 0)) if isinstance(latency, dict) else 0
             )
-        except HybridRerankContextError as exc:
-            raise GroundedAnswerError(str(exc)) from exc
-        context_ms = int((time.perf_counter() - context_t0) * 1000)
 
         self._assert_context_invariants(context)
 
@@ -295,6 +305,8 @@ class GroundedAnswerOrchestrator:
                     product_v2=True,
                     checkpoint=checkpoint,
                     remaining_seconds=remaining_seconds,
+                    required_information=required_information,
+                    allow_transient_generation_retry=allow_transient_generation_retry,
                 )
             else:
                 # Legacy v1: generation answers answer_intent (historically = query).
@@ -313,6 +325,14 @@ class GroundedAnswerOrchestrator:
         if recovery_block is not None:
             diagnostics = dict(result.diagnostics or {})
             diagnostics["retrieval_recovery"] = recovery_block
+            result = result.model_copy(update={"diagnostics": diagnostics})
+        query_plan_trace = (active_context.metadata or {}).get("query_plan_trace")
+        if isinstance(query_plan_trace, dict):
+            diagnostics = dict(result.diagnostics or {})
+            trace = diagnostics.get("trace_diagnostics")
+            trace = dict(trace) if isinstance(trace, dict) else {}
+            trace["query_plan_trace"] = query_plan_trace
+            diagnostics["trace_diagnostics"] = trace
             result = result.model_copy(update={"diagnostics": diagnostics})
         return result
 

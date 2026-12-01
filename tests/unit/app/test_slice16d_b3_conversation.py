@@ -2796,3 +2796,363 @@ def test_semantic_recall_links_existing_discussions_without_editing_them(tmp_pat
             row["id"] != "cues-concept"
             for row in memory.recall("naturalistic decision-making", embed=embed)["records"]
         )
+def _query_plan_payload() -> dict[str, Any]:
+    return {
+        "decision": "decompose",
+        "requirements": [
+            {
+                "question_span": "supervised learning",
+                "requirement": "supervised learning methods",
+                "retrieval_query": "supervised learning methods",
+            },
+            {
+                "question_span": "reinforcement learning",
+                "requirement": "reinforcement learning methods",
+                "retrieval_query": "reinforcement learning methods",
+            },
+        ],
+    }
+
+
+def _enable_query_planning(runtime: ApplicationRuntime) -> None:
+    runtime.settings = runtime.settings.model_copy(
+        update={
+            "query_planning": runtime.settings.query_planning.model_copy(
+                update={"enabled": True}
+            )
+        }
+    )
+
+
+def test_standalone_abstention_uses_one_plan_cycle_bound_to_original_scope(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from offline_rag.app.conversation import turn as turn_module
+    from offline_rag.app.conversation.traces import ConversationTraceStore
+    from offline_rag.app.query import run_bound_snapshot_query as real_run_bound
+    from offline_rag.app.traces import ProductTraceStore
+    from offline_rag.app.workspace.memory import WorkspaceMemory
+
+    with _conversation_client(tmp_path) as (client, runtime, captures, generator):
+        workspace_id, _, _, _ = _seed_workspace(client, key="query-plan-recovery")
+        _enable_query_planning(runtime)
+        WorkspaceMemory(runtime.settings, workspace_id).set_enabled(True)
+
+        model_requests = []
+        grounded_requests = []
+        capture_events = []
+        original_capture = WorkspaceMemory.capture
+
+        def capture_once(self, *, event_id: str, **kwargs):
+            capture_events.append(event_id)
+            return original_capture(self, event_id=event_id, **kwargs)
+
+        monkeypatch.setattr(WorkspaceMemory, "capture", capture_once)
+
+        def respond(request):
+            model_requests.append(request)
+            contract = (request.metadata or {}).get("prompt_contract")
+            if contract == "semantic-query-planner-v1":
+                return json.dumps(_query_plan_payload())
+            if contract == GROUNDED_ANSWER_V2:
+                grounded_requests.append(request)
+                if len(grounded_requests) == 1:
+                    return json.dumps(
+                        {
+                            "abstain": True,
+                            "blocks": [],
+                            "abstention_reason": "insufficient_support",
+                        }
+                    )
+                handles = re.findall(
+                    r"\[EVIDENCE (E[1-9][0-9]*)\]", request.messages[1].content
+                )
+                return json.dumps(
+                    {
+                        "abstain": False,
+                        "blocks": [
+                            {
+                                "text": "The selected sources describe both methods.",
+                                "evidence_handles": [handles[0]],
+                            }
+                        ],
+                        "abstention_reason": None,
+                    }
+                )
+            raise AssertionError(f"unexpected generator contract: {contract}")
+
+        generator._response_fn = respond
+        bound_calls = []
+        rerank_calls = []
+        from offline_rag.rerank.retrieve import HybridRerankRetriever
+
+        original_retrieve = HybridRerankRetriever.retrieve
+
+        def capture_retrieve(self, **kwargs):
+            rerank_calls.append(
+                {
+                    "query": kwargs["query"],
+                    "top_k": kwargs["top_k"],
+                    "document_ids": kwargs["document_ids"],
+                }
+            )
+            return original_retrieve(self, **kwargs)
+
+        monkeypatch.setattr(HybridRerankRetriever, "retrieve", capture_retrieve)
+
+        def capture_bound(*args, **kwargs):
+            snapshot = kwargs["snapshot"]
+            bound_calls.append(
+                {
+                    "snapshot_id": snapshot.snapshot_id,
+                    "source_scope": kwargs["source_scope"],
+                    "document_ids": kwargs["document_ids"],
+                }
+            )
+            return real_run_bound(*args, **kwargs)
+
+        monkeypatch.setattr(turn_module, "run_bound_snapshot_query", capture_bound)
+        captures["generator_requests"].clear()
+        product_trace_files_before = set(
+            (runtime.settings.paths.traces).glob("trace_*.json")
+        )
+        question = "Compare supervised learning and reinforcement learning."
+        response = client.post(
+            f"/v1/workspaces/{workspace_id}/conversation/turn",
+            json={"question": question},
+        )
+
+        assert response.status_code == 200, response.text
+        body = response.json()
+        assert body["status"] == "answered"
+        assert body["question"] == question
+        assert len(grounded_requests) == 2
+        final_prompt = grounded_requests[1].messages[1].content
+        assert f"CURRENT USER QUESTION:\n{question}" in final_prompt
+        assert "REQUIRED INFORMATION" in final_prompt
+        assert (
+            len(
+                [
+                    r
+                    for r in model_requests
+                    if (r.metadata or {}).get("prompt_contract")
+                    == "semantic-query-planner-v1"
+                ]
+            )
+            == 1
+        )
+        assert len(bound_calls) == 2
+        assert bound_calls[0]["snapshot_id"] == bound_calls[1]["snapshot_id"]
+        assert bound_calls[0]["source_scope"] == bound_calls[1]["source_scope"]
+        assert bound_calls[0]["document_ids"] == bound_calls[1]["document_ids"]
+        assert bound_calls[0]["source_scope"].mode == "all_active"
+        assert len(bound_calls[0]["source_scope"].source_ids) == 2
+        assert len(bound_calls[0]["document_ids"]) == 2
+        assert len(rerank_calls) == 3
+        assert rerank_calls[0]["top_k"] == int(runtime.settings.context.anchor_k)
+        assert all(
+            call["top_k"] == int(runtime.settings.reranker.input_k)
+            for call in rerank_calls[1:]
+        )
+        assert all(
+            call["document_ids"] == bound_calls[0]["document_ids"]
+            for call in rerank_calls
+        )
+        assert body["memory_capture_status"] == "captured"
+        assert len(capture_events) == 1
+        assert body["memory_capture_status"] == "captured"
+        conversation_files = list(
+            (runtime.settings.paths.traces / "conversation").glob("trace_*.json")
+        )
+        assert len(conversation_files) == 1
+        conversation_trace = ConversationTraceStore(runtime.settings).get(
+            body["conversation_trace_id"]
+        )
+        assert conversation_trace is not None
+        assert conversation_trace.query_trace_id == body["query_trace_id"]
+        final_trace = ProductTraceStore(runtime.settings).get(body["query_trace_id"])
+        assert final_trace is not None
+        assert final_trace.internal_diagnostics is not None
+        plan_trace = final_trace.internal_diagnostics.query_plan_trace
+        assert plan_trace is not None
+        assert [item.requirement_id for item in plan_trace.requirements] == [
+            "req-1",
+            "req-2",
+        ]
+        assert all(
+            len(item.question_span_sha256) == 64
+            and len(item.requirement_sha256) == 64
+            and len(item.retrieval_query_sha256) == 64
+            for item in plan_trace.requirements
+        )
+        represented = {
+            requirement_id
+            for requirement_ids in plan_trace.evidence_requirement_ids.values()
+            for requirement_id in requirement_ids
+        }
+        assert represented == {"req-1", "req-2"}
+        assert conversation_trace.internal_diagnostics is not None
+        assert conversation_trace.internal_diagnostics.query_plan_initial_trace_id
+        assert conversation_trace.internal_diagnostics.query_plan_recovery_trace_id
+        product_trace_files_after = set(
+            runtime.settings.paths.traces.glob("trace_*.json")
+        )
+        assert len(product_trace_files_after - product_trace_files_before) == 2
+
+
+def test_successful_standalone_question_does_not_call_planner(
+    tmp_path: Path,
+) -> None:
+    with _conversation_client(tmp_path) as (client, runtime, captures, generator):
+        workspace_id, alpha_source_id, _, _ = _seed_workspace(
+            client, key="query-plan-no-overhead"
+        )
+        _enable_query_planning(runtime)
+        requests = []
+
+        original_response = generator._response_fn
+
+        def capture_response(request):
+            requests.append(request)
+            assert original_response is not None
+            return original_response(request)
+
+        generator._response_fn = capture_response
+        response = client.post(
+            f"/v1/workspaces/{workspace_id}/conversation/turn",
+            json={
+                "question": f"What mentions {ALPHA_SCOPE_MARKER}?",
+                "source_ids": [alpha_source_id],
+            },
+        )
+        assert response.status_code == 200, response.text
+        assert response.json()["status"] == "answered"
+        assert [
+            (request.metadata or {}).get("prompt_contract") for request in requests
+        ] == [GROUNDED_ANSWER_V2]
+        assert not any(
+            (request.metadata or {}).get("prompt_contract")
+            == "semantic-query-planner-v1"
+            for request in captures["generator_requests"]
+        )
+
+
+def test_insufficient_support_no_recovery_plan_preserves_original_abstention(
+    tmp_path: Path,
+) -> None:
+    from offline_rag.app.conversation.traces import ConversationTraceStore
+
+    with _conversation_client(tmp_path) as (client, runtime, captures, generator):
+        workspace_id, _, _, _ = _seed_workspace(client, key="query-plan-no-recovery")
+        _enable_query_planning(runtime)
+        requests = []
+
+        def respond(request):
+            requests.append(request)
+            contract = (request.metadata or {}).get("prompt_contract")
+            if contract == GROUNDED_ANSWER_V2:
+                return json.dumps(
+                    {
+                        "abstain": True,
+                        "blocks": [],
+                        "abstention_reason": "insufficient_support",
+                    }
+                )
+            if contract == "semantic-query-planner-v1":
+                return json.dumps(
+                    {"decision": "no_recovery", "requirements": []}
+                )
+            raise AssertionError(f"unexpected generator contract: {contract}")
+
+        generator._response_fn = respond
+        response = client.post(
+            f"/v1/workspaces/{workspace_id}/conversation/turn",
+            json={"question": "Compare the two approaches."},
+        )
+
+        assert response.status_code == 200, response.text
+        assert response.json()["status"] == "model_abstain"
+        assert [
+            (request.metadata or {}).get("prompt_contract") for request in requests
+        ] == [GROUNDED_ANSWER_V2, "semantic-query-planner-v1"]
+        assert len(captures["assemble_queries"]) == 1
+        assert len(list(runtime.settings.paths.traces.glob("trace_*.json"))) == 1
+        trace = ConversationTraceStore(runtime.settings).get(
+            response.json()["conversation_trace_id"]
+        )
+        assert trace is not None
+        assert trace.internal_diagnostics is not None
+        assert trace.internal_diagnostics.query_plan_initial_trace_id
+        assert trace.internal_diagnostics.query_plan_recovery_trace_id is None
+
+
+def test_contextual_resolver_combines_context_resolution_and_query_plan(
+    tmp_path: Path,
+) -> None:
+    from offline_rag.app.traces import ProductTraceStore
+
+    with _conversation_client(tmp_path) as (client, runtime, _captures, generator):
+        workspace_id, _, _, _ = _seed_workspace(client, key="query-plan-contextual")
+        _enable_query_planning(runtime)
+        requests = []
+
+        def respond(request):
+            requests.append(request)
+            contract = (request.metadata or {}).get("prompt_contract")
+            if contract == CONVERSATION_CONTEXT_RESOLVER_V2:
+                return json.dumps(
+                    {
+                        "retrieval_question": (
+                            "Compare supervised learning and reinforcement learning."
+                        ),
+                        "context_used": True,
+                        "query_plan": _query_plan_payload(),
+                    }
+                )
+            if contract == GROUNDED_ANSWER_V2:
+                handles = re.findall(
+                    r"\[EVIDENCE (E[1-9][0-9]*)\]", request.messages[1].content
+                )
+                return json.dumps(
+                    {
+                        "abstain": False,
+                        "blocks": [
+                            {
+                                "text": "The approaches differ in their learning signals.",
+                                "evidence_handles": [handles[0]],
+                            }
+                        ],
+                        "abstention_reason": None,
+                    }
+                )
+            raise AssertionError(f"unexpected generator contract: {contract}")
+
+        generator._response_fn = respond
+        response = client.post(
+            f"/v1/workspaces/{workspace_id}/conversation/turn",
+            json={
+                "question": "How do those approaches differ?",
+                "prior_turns": [
+                    {
+                        "role": "user",
+                        "text": "Compare supervised learning and reinforcement learning.",
+                    },
+                    {
+                        "role": "assistant",
+                        "text": "They use different learning signals.",
+                    },
+                ],
+            },
+        )
+        assert response.status_code == 200, response.text
+        assert response.json()["status"] == "answered"
+        assert [
+            (request.metadata or {}).get("prompt_contract") for request in requests
+        ] == [CONVERSATION_CONTEXT_RESOLVER_V2, GROUNDED_ANSWER_V2]
+        trace = ProductTraceStore(runtime.settings).get(
+            response.json()["query_trace_id"]
+        )
+        assert trace is not None
+        assert trace.internal_diagnostics is not None
+        assert trace.internal_diagnostics.query_plan_trace is not None
