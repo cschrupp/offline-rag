@@ -11,6 +11,8 @@ from offline_rag.config.models import AppSettings
 from offline_rag.context.config_hash import (
     build_context_config_hash,
     build_context_semantic_payload,
+    build_requirement_preserving_context_config_hash,
+    requirement_preserving_context_payload,
 )
 from offline_rag.context.expand import ContextExpander
 from offline_rag.context.plan_assemble import (
@@ -109,6 +111,17 @@ class HybridRerankContextAssembler:
         return (
             build_context_config_hash(self.settings, token_counter=counter),
             build_context_semantic_payload(self.settings, token_counter=counter),
+        )
+
+    def requirement_preserving_context_identity(
+        self,
+    ) -> tuple[str, dict[str, str]]:
+        """Return a distinct identity for requirement-preserving allocation."""
+        base_hash, _ = self.context_identity()
+        semantics = requirement_preserving_context_payload(base_hash)
+        return (
+            build_requirement_preserving_context_config_hash(base_hash),
+            semantics,
         )
 
     def assemble(

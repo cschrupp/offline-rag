@@ -14,7 +14,10 @@ from offline_rag.context.contracts import (
     NEIGHBOR_CONTRACT,
     RENDER_CONTRACT,
 )
-from offline_rag.core.ids import context_config_hash
+from offline_rag.core.ids import (
+    REQUIREMENT_PRESERVING_ROUND_ROBIN_V1,
+    context_config_hash,
+)
 
 
 def resolved_token_counter_identity(counter: TokenCounter) -> dict[str, str]:
@@ -61,4 +64,23 @@ def build_context_config_hash(
 ) -> str:
     return context_config_hash(
         build_context_semantic_payload(settings, token_counter=token_counter)
+    )
+
+
+def requirement_preserving_context_payload(
+    base_context_config_hash: str,
+) -> dict[str, str]:
+    """Describe the versioned requirement-preserving allocation identity."""
+    return {
+        "base_context_config_hash": base_context_config_hash,
+        "assembly_contract_id": REQUIREMENT_PRESERVING_ROUND_ROBIN_V1,
+    }
+
+
+def build_requirement_preserving_context_config_hash(
+    base_context_config_hash: str,
+) -> str:
+    """Hash the base context settings together with planned allocation policy."""
+    return context_config_hash(
+        requirement_preserving_context_payload(base_context_config_hash)
     )

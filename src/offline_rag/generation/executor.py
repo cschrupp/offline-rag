@@ -365,6 +365,8 @@ class GroundedGenerationExecutor:
         checkpoint: Callable[[str], None] | None = None,
         remaining_seconds: Callable[[], float] | None = None,
         required_information: list[tuple[str, str]] | None = None,
+        unrepresented_requirement_ids: list[str] | None = None,
+        query_plan_trace: dict[str, Any] | None = None,
         allow_transient_generation_retry: bool = True,
     ) -> GroundedAnswerResult:
         """Execute grounded generation from fixed EvidenceUnit[].
@@ -393,6 +395,8 @@ class GroundedGenerationExecutor:
                 checkpoint=checkpoint,
                 remaining_seconds=remaining_seconds,
                 required_information=required_information,
+                unrepresented_requirement_ids=unrepresented_requirement_ids,
+                query_plan_trace=query_plan_trace,
                 allow_transient_generation_retry=allow_transient_generation_retry,
             )
 
@@ -895,6 +899,8 @@ class GroundedGenerationExecutor:
         checkpoint: Callable[[str], None] | None,
         remaining_seconds: Callable[[], float] | None,
         required_information: list[tuple[str, str]] | None,
+        unrepresented_requirement_ids: list[str] | None,
+        query_plan_trace: dict[str, Any] | None,
         allow_transient_generation_retry: bool,
     ) -> GroundedAnswerResult:
         name = validate_corpus_name(corpus_name)
@@ -918,6 +924,22 @@ class GroundedGenerationExecutor:
             else None
         )
         context_ms = int(provenance.context_latency_ms)
+
+        unresolved_requirements = list(
+            dict.fromkeys(unrepresented_requirement_ids or [])
+        )
+        if unresolved_requirements:
+            exec_ms = int((time.perf_counter() - total_t0) * 1000)
+            return self._unrepresented_requirement_result(
+                query=query_text,
+                gencfg=gencfg,
+                semantics=semantics,
+                provenance=provenance,
+                evidence_units=units,
+                unrepresented_requirement_ids=unresolved_requirements,
+                query_plan_trace=query_plan_trace,
+                total_ms=context_ms + exec_ms,
+            )
 
         try:
             sufficiency = evaluate_runtime_sufficiency(
@@ -1464,6 +1486,93 @@ class GroundedGenerationExecutor:
                     if product_v2
                     else {}
                 ),
+            },
+        )
+
+    def _unrepresented_requirement_result(
+        self,
+        *,
+        query: str,
+        gencfg: str,
+        semantics: dict[str, Any],
+        provenance: GenerationContextProvenance,
+        evidence_units: list[EvidenceUnit],
+        unrepresented_requirement_ids: list[str],
+        query_plan_trace: dict[str, Any] | None,
+        total_ms: int,
+    ) -> GroundedAnswerResult:
+        """Block publication when planned assembly missed a requirement."""
+        gen = self.settings.generation
+        evidence_ids = [unit.evidence_unit_id for unit in evidence_units]
+        document_ids = list(dict.fromkeys(unit.document_id for unit in evidence_units))
+        trace_diagnostics: dict[str, Any] = {
+            "phase": "grounded_generation",
+            "provider": gen.provider,
+            "model": gen.model,
+            "reasoning_contract_id": REASONING_CONTRACT,
+            "reasoning_mode": reasoning_request_mode(
+                self.settings.deployment.profile, gen.base_url
+            ),
+            "output_contract_id": OUTPUT_CONTRACT_V2_SCHEMA_R2,
+            "abstention_reason": "insufficient_support",
+            "generator_invoked": False,
+            "attempt_count": 0,
+            "evidence_unit_ids": evidence_ids,
+            "evidence_document_ids": document_ids,
+            "candidate_chunk_ids": provenance.candidate_chunk_ids or [],
+            "reranked_candidate_chunk_ids": provenance.reranked_candidate_chunk_ids
+            or [],
+            "reranked_candidate_scores": provenance.reranked_candidate_scores or [],
+            "candidate_count": len(provenance.candidate_chunk_ids or []),
+            "evidence_unit_count": len(evidence_units),
+            "query_plan_failure": "unrepresented_requirement",
+            "unrepresented_requirement_ids": unrepresented_requirement_ids,
+            "stage_latency_ms": self._diagnostic_stage_timings(
+                provenance, prompt_ms=0, generation_ms=0
+            ),
+        }
+        if query_plan_trace is not None:
+            trace_diagnostics["query_plan_trace"] = query_plan_trace
+        return GroundedAnswerResult(
+            method="query",
+            query=query,
+            status="insufficient_evidence",
+            answer_text=None,
+            citations=[],
+            answer_blocks=[],
+            abstention_reason="unrepresented_requirement",
+            product_abstention_reason="insufficient_support",
+            generator_invoked=False,
+            attempt_count=0,
+            generation_config_hash=gencfg,
+            context_config_hash=provenance.context_config_hash,
+            dense_index_id=provenance.dense_index_id,
+            lexical_index_id=provenance.lexical_index_id,
+            fusion_config_hash=provenance.fusion_config_hash,
+            reranker_config_hash=provenance.reranker_config_hash,
+            effective_generation_semantics=semantics,
+            diagnostics={
+                "abstention_reason": "unrepresented_requirement",
+                "product_abstention_reason": "insufficient_support",
+                "generator_invoked": False,
+                "attempt_count": 0,
+                "evidence_unit_count": len(evidence_units),
+                "unrepresented_requirement_ids": unrepresented_requirement_ids,
+                "trace_diagnostics": trace_diagnostics,
+                "latency_ms": {
+                    "context": int(provenance.context_latency_ms),
+                    "prompt_assembly": 0,
+                    "generation": 0,
+                    "validation": 0,
+                    "total": total_ms,
+                    "context_breakdown": provenance.context_breakdown,
+                },
+            },
+            metadata={
+                "chunk_set_id": provenance.chunk_set_id,
+                "selected_endpoint": gen.base_url,
+                "selected_model": gen.model,
+                "retrieved_evidence_leads": _retrieved_evidence_leads(evidence_units),
             },
         )
 

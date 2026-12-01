@@ -2974,8 +2974,28 @@ def test_standalone_abstention_uses_one_plan_cycle_bound_to_original_scope(
         final_trace = ProductTraceStore(runtime.settings).get(body["query_trace_id"])
         assert final_trace is not None
         assert final_trace.internal_diagnostics is not None
+        assert final_trace.identity is not None
         plan_trace = final_trace.internal_diagnostics.query_plan_trace
         assert plan_trace is not None
+        assert plan_trace.assembly_contract_id == (
+            "requirement-preserving-round-robin-v1"
+        )
+        assert plan_trace.base_context_config_hash != plan_trace.context_config_hash
+        assert final_trace.identity.context_config_hash == plan_trace.context_config_hash
+        assert final_trace.identity.context_assembly_strategy_id == (
+            "requirement-preserving-round-robin-v1"
+        )
+        assert [anchor.allocation_order for anchor in plan_trace.allocated_anchors] == (
+            list(range(1, len(plan_trace.allocated_anchors) + 1))
+        )
+        assert [anchor.chunk_id for anchor in plan_trace.allocated_anchors] == (
+            plan_trace.selected_anchor_chunk_ids
+        )
+        assert all(
+            rank >= 1
+            for anchor in plan_trace.allocated_anchors
+            for rank in anchor.requirement_ranks.values()
+        )
         assert [item.requirement_id for item in plan_trace.requirements] == [
             "req-1",
             "req-2",
@@ -3035,6 +3055,13 @@ def test_successful_standalone_question_does_not_call_planner(
             (request.metadata or {}).get("prompt_contract")
             == "semantic-query-planner-v1"
             for request in captures["generator_requests"]
+        )
+        trace = ProductTraceStore(runtime.settings).get(
+            response.json()["query_trace_id"]
+        )
+        assert trace is not None and trace.identity is not None
+        assert trace.identity.context_assembly_strategy_id == (
+            "rank-priority-hard-budget-v1"
         )
 
 

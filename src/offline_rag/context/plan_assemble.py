@@ -24,6 +24,7 @@ class RequirementExpansion:
     expanded: ExpandedContext
     selected_anchors: tuple[HybridRerankCandidate, ...]
     anchor_requirement_ids: dict[str, tuple[str, ...]]
+    anchor_requirement_ranks: dict[str, dict[str, int]]
     evidence_requirement_ids: dict[str, tuple[str, ...]]
     unrepresented_requirement_ids: tuple[str, ...]
     skipped_candidate_ids: tuple[str, ...]
@@ -57,6 +58,7 @@ def expand_plan_requirements(
     units: list[EvidenceUnit] = []
     selected: list[HybridRerankCandidate] = []
     anchor_requirements: dict[str, set[str]] = {}
+    anchor_requirement_ranks: dict[str, dict[str, int]] = {}
     evidence_requirements: dict[str, set[str]] = {}
     anchor_evidence: dict[str, set[str]] = {}
     skipped: list[str] = []
@@ -76,6 +78,9 @@ def expand_plan_requirements(
             ):
                 duplicate_id = candidates[position].chunk_id
                 anchor_requirements[duplicate_id].add(requirement_id)
+                anchor_requirement_ranks.setdefault(duplicate_id, {})[
+                    requirement_id
+                ] = int(candidates[position].rank)
                 for evidence_id in anchor_evidence.get(duplicate_id, set()):
                     evidence_requirements.setdefault(evidence_id, set()).add(
                         requirement_id
@@ -120,11 +125,13 @@ def expand_plan_requirements(
                 skipped.append(candidate.chunk_id)
                 continue
 
-            candidate.rank = len(selected) + 1
             selected.append(candidate)
             anchor_requirements.setdefault(candidate.chunk_id, set()).add(
                 requirement_id
             )
+            anchor_requirement_ranks.setdefault(candidate.chunk_id, {})[
+                requirement_id
+            ] = int(candidate.rank)
             anchor_evidence.setdefault(candidate.chunk_id, set()).update(
                 unit.evidence_unit_id for unit in candidate_units
             )
@@ -175,6 +182,7 @@ def expand_plan_requirements(
         anchor_requirement_ids={
             key: tuple(sorted(value)) for key, value in anchor_requirements.items()
         },
+        anchor_requirement_ranks=anchor_requirement_ranks,
         evidence_requirement_ids={
             key: tuple(sorted(value)) for key, value in evidence_requirements.items()
         },

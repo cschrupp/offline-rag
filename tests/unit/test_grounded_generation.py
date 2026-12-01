@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import httpx
@@ -31,6 +32,10 @@ from offline_rag.generation.contracts import (
     RECOVERY_CONTRACT,
 )
 from offline_rag.generation.evaluate import QueryEvaluator
+from offline_rag.generation.executor import (
+    GenerationContextProvenance,
+    GroundedGenerationExecutor,
+)
 from offline_rag.generation.fake import FakeGenerator
 from offline_rag.generation.openai_compatible import (
     OpenAICompatibleGenerator,
@@ -123,6 +128,87 @@ def _orchestrator(
     )
     orch._require_ready = lambda _name: None  # type: ignore[method-assign]
     return orch, generator
+
+
+def test_unrepresented_planned_requirement_abstains_before_publication() -> None:
+    from offline_rag.app.errors import AppError
+    from offline_rag.app.query import _project_success
+    from offline_rag.context.config_hash import (
+        build_requirement_preserving_context_config_hash,
+    )
+    from offline_rag.core.ids import REQUIREMENT_PRESERVING_ROUND_ROBIN_V1
+
+    settings = _settings()
+    generator = FakeGenerator(default_response="must not be called")
+    executor = GroundedGenerationExecutor(settings, generator=generator)
+    base_context_hash = "ctxcfg_base"
+    planned_context_hash = build_requirement_preserving_context_config_hash(
+        base_context_hash
+    )
+    plan_trace = {
+        "contract_id": "query-plan-v1",
+        "assembly_contract_id": REQUIREMENT_PRESERVING_ROUND_ROBIN_V1,
+        "base_context_config_hash": base_context_hash,
+        "context_config_hash": planned_context_hash,
+        "unrepresented_requirement_ids": ["req-2"],
+    }
+
+    result = executor.execute(
+        corpus_name="default",
+        evidence_units=[_unit("ev_A", "Evidence supports only the first topic.")],
+        context_provenance=GenerationContextProvenance(
+            context_config_hash=planned_context_hash,
+            dense_index_id="dense_x",
+            lexical_index_id="lex_x",
+            context_latency_ms=11,
+        ),
+        retrieval_question="Compare both topics.",
+        answer_intent="Compare both topics.",
+        product_v2=True,
+        check_ready=False,
+        unrepresented_requirement_ids=["req-2"],
+        query_plan_trace=plan_trace,
+    )
+
+    assert generator.generate_calls == 0
+    assert result.status == "insufficient_evidence"
+    assert result.abstention_reason == "unrepresented_requirement"
+    assert result.product_abstention_reason == "insufficient_support"
+    assert result.answer_text is None
+    assert result.citations == []
+    assert result.diagnostics["trace_diagnostics"]["query_plan_trace"] == plan_trace
+    projected = _project_success(
+        result,
+        snapshot=SimpleNamespace(),
+        binding=SimpleNamespace(
+            dense_index_id="dense_x",
+            lexical_index_id="lex_x",
+            context_config_hash=base_context_hash,
+        ),
+    )
+    assert projected == (
+        "insufficient_evidence",
+        None,
+        [],
+        [],
+        "insufficient_support",
+    )
+    wrong_trace = dict(plan_trace, context_config_hash="ctxcfg_wrong")
+    wrong_diagnostics = dict(result.diagnostics)
+    wrong_trace_diagnostics = dict(wrong_diagnostics["trace_diagnostics"])
+    wrong_trace_diagnostics["query_plan_trace"] = wrong_trace
+    wrong_diagnostics["trace_diagnostics"] = wrong_trace_diagnostics
+    invalid_result = result.model_copy(update={"diagnostics": wrong_diagnostics})
+    with pytest.raises(AppError):
+        _project_success(
+            invalid_result,
+            snapshot=SimpleNamespace(),
+            binding=SimpleNamespace(
+                dense_index_id="dense_x",
+                lexical_index_id="lex_x",
+                context_config_hash=base_context_hash,
+            ),
+        )
 
 
 def test_generation_config_hash_semantics() -> None:

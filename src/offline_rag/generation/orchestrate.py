@@ -292,6 +292,18 @@ class GroundedAnswerOrchestrator:
                 for doc_id, name in source_name_by_document_id.items()
                 if doc_id in document_ids
             }
+        raw_plan_trace = (active_context.metadata or {}).get("query_plan_trace")
+        query_plan_trace = raw_plan_trace if isinstance(raw_plan_trace, dict) else None
+        unrepresented_requirement_ids: list[str] = []
+        if query_plan_trace is not None:
+            raw_unrepresented = query_plan_trace.get("unrepresented_requirement_ids")
+            if not isinstance(raw_unrepresented, list) or any(
+                not isinstance(item, str) or not item for item in raw_unrepresented
+            ):
+                raise GroundedAnswerError(
+                    "planned context has invalid requirement coverage metadata"
+                )
+            unrepresented_requirement_ids = list(raw_unrepresented)
         try:
             if product_v2:
                 result = self._executor.execute(
@@ -306,6 +318,8 @@ class GroundedAnswerOrchestrator:
                     checkpoint=checkpoint,
                     remaining_seconds=remaining_seconds,
                     required_information=required_information,
+                    unrepresented_requirement_ids=unrepresented_requirement_ids,
+                    query_plan_trace=query_plan_trace,
                     allow_transient_generation_retry=allow_transient_generation_retry,
                 )
             else:
@@ -326,7 +340,6 @@ class GroundedAnswerOrchestrator:
             diagnostics = dict(result.diagnostics or {})
             diagnostics["retrieval_recovery"] = recovery_block
             result = result.model_copy(update={"diagnostics": diagnostics})
-        query_plan_trace = (active_context.metadata or {}).get("query_plan_trace")
         if isinstance(query_plan_trace, dict):
             diagnostics = dict(result.diagnostics or {})
             trace = diagnostics.get("trace_diagnostics")

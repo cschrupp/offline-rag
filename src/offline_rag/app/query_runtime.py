@@ -209,9 +209,14 @@ class _SnapshotQueryRuntimeEntry:
             for requirement in requirement_trace
             for chunk_id in requirement["input_candidate_chunk_ids"]
         ]
-        context_hash, semantics = self.assembler.context_identity()
+        context_hash, semantics = (
+            self.assembler.requirement_preserving_context_identity()
+        )
         plan_trace = {
             "contract_id": query_plan.contract_id,
+            "assembly_contract_id": semantics["assembly_contract_id"],
+            "base_context_config_hash": semantics["base_context_config_hash"],
+            "context_config_hash": context_hash,
             "original_question_sha256": query_plan.original_question_sha256,
             "requirements": requirement_trace,
             "anchor_requirement_ids": allocation.anchor_requirement_ids,
@@ -220,6 +225,16 @@ class _SnapshotQueryRuntimeEntry:
                 allocation.unrepresented_requirement_ids
             ),
             "selected_anchor_chunk_ids": [item.chunk_id for item in selected],
+            "allocated_anchors": [
+                {
+                    "chunk_id": item.chunk_id,
+                    "allocation_order": order,
+                    "requirement_ranks": allocation.anchor_requirement_ranks[
+                        item.chunk_id
+                    ],
+                }
+                for order, item in enumerate(selected, start=1)
+            ],
         }
         metadata = {
             "corpus_id": binding.corpus_id,

@@ -61,7 +61,9 @@ AnswerStatus = Literal[
     "citation_invalid",
 ]
 
-AbstentionReason = Literal["empty_context", "model_abstain"]
+AbstentionReason = Literal[
+    "empty_context", "model_abstain", "unrepresented_requirement"
+]
 
 ProductAbstentionReason = Literal[
     "no_evidence",

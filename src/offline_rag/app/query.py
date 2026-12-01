@@ -42,6 +42,13 @@ from offline_rag.app.workspace.models import (
     WorkspaceStatus,
 )
 from offline_rag.app.workspace.store import WorkspaceStore
+from offline_rag.context.config_hash import (
+    build_requirement_preserving_context_config_hash,
+)
+from offline_rag.core.ids import (
+    RANK_PRIORITY_HARD_BUDGET_V1,
+    REQUIREMENT_PRESERVING_ROUND_ROBIN_V1,
+)
 from offline_rag.domain.generation import GroundedAnswerResult
 from offline_rag.generation.config_hash import build_product_v2_generation_config_hash
 from offline_rag.generation.excerpts import build_citation_excerpt
@@ -194,8 +201,34 @@ def _validate_result_binding(
         raise AppError(ErrorCode.CITATION_INVALID)
     if result.lexical_index_id not in (None, binding.lexical_index_id):
         raise AppError(ErrorCode.CITATION_INVALID)
-    if result.context_config_hash not in (None, binding.context_config_hash):
+    plan_trace = _query_plan_trace(result)
+    if plan_trace is None:
+        if result.context_config_hash not in (None, binding.context_config_hash):
+            raise AppError(ErrorCode.CITATION_INVALID)
+        return
+
+    assembly_id = plan_trace.get("assembly_contract_id")
+    base_hash = plan_trace.get("base_context_config_hash")
+    planned_hash = plan_trace.get("context_config_hash")
+    if (
+        assembly_id != REQUIREMENT_PRESERVING_ROUND_ROBIN_V1
+        or base_hash != binding.context_config_hash
+        or not isinstance(planned_hash, str)
+        or planned_hash != build_requirement_preserving_context_config_hash(base_hash)
+        or result.context_config_hash != planned_hash
+    ):
         raise AppError(ErrorCode.CITATION_INVALID)
+
+
+def _query_plan_trace(result: GroundedAnswerResult) -> dict[str, Any] | None:
+    diagnostics = result.diagnostics
+    if not isinstance(diagnostics, dict):
+        return None
+    trace_diagnostics = diagnostics.get("trace_diagnostics")
+    if not isinstance(trace_diagnostics, dict):
+        return None
+    plan_trace = trace_diagnostics.get("query_plan_trace")
+    return plan_trace if isinstance(plan_trace, dict) else None
 
 
 def _project_v2_citations(
@@ -278,6 +311,7 @@ def _project_success(
     list[dict[str, Any]],
     str | None,
 ]:
+    _validate_result_binding(result, binding=binding)
     if result.status == "answered":
         # D21 / B2: answered requires validated citations and claim blocks.
         if not result.citations:
@@ -310,6 +344,10 @@ def _project_success(
         if result.abstention_reason == "empty_context":
             if reason not in {"no_evidence", "insufficient_support"}:
                 reason = "no_evidence"
+            return "insufficient_evidence", None, [], [], reason
+        if result.abstention_reason == "unrepresented_requirement":
+            if reason != "insufficient_support":
+                raise AppError(ErrorCode.INTERNAL_ERROR)
             return "insufficient_evidence", None, [], [], reason
         raise AppError(ErrorCode.INTERNAL_ERROR)
 
@@ -397,8 +435,31 @@ def _internal_trace_diagnostics(
 
 
 def _identity_summary(
-    binding: SnapshotQueryBinding, *, generation_config_hash: str
+    binding: SnapshotQueryBinding,
+    *,
+    generation_config_hash: str,
+    result: GroundedAnswerResult | None = None,
 ) -> ProductTraceIdentitySummary:
+    context_config_hash = binding.context_config_hash
+    strategy_id = RANK_PRIORITY_HARD_BUDGET_V1
+    if result is not None:
+        plan_trace = _query_plan_trace(result)
+        if (
+            plan_trace is not None
+            and plan_trace.get("assembly_contract_id")
+            == REQUIREMENT_PRESERVING_ROUND_ROBIN_V1
+            and plan_trace.get("base_context_config_hash")
+            == binding.context_config_hash
+            and plan_trace.get("context_config_hash") == result.context_config_hash
+            and plan_trace.get("context_config_hash")
+            == build_requirement_preserving_context_config_hash(
+                binding.context_config_hash
+            )
+        ):
+            context_config_hash = (
+                result.context_config_hash or binding.context_config_hash
+            )
+            strategy_id = REQUIREMENT_PRESERVING_ROUND_ROBIN_V1
     return ProductTraceIdentitySummary(
         corpus_id=binding.corpus_id,
         chunk_set_id=binding.chunk_set_id,
@@ -406,7 +467,8 @@ def _identity_summary(
         lexical_index_id=binding.lexical_index_id,
         fusion_config_hash=binding.fusion_config_hash,
         reranker_config_hash=binding.reranker_config_hash,
-        context_config_hash=binding.context_config_hash,
+        context_config_hash=context_config_hash,
+        context_assembly_strategy_id=strategy_id,
         generation_config_hash=generation_config_hash,
     )
 
@@ -529,8 +591,6 @@ def run_bound_snapshot_query(
             question_char_count=len(retrieval),
             source_scope=source_scope,
         )
-        identity = _identity_summary(binding, generation_config_hash=gencfg)
-
         result: GroundedAnswerResult | None = None
         mapped_error: AppError | None = None
         caught_fault: BaseException | None = None
@@ -609,6 +669,9 @@ def run_bound_snapshot_query(
                     classification=internal_failure,
                     exc=caught_fault,
                 )
+            identity = _identity_summary(
+                binding, generation_config_hash=gencfg, result=result
+            )
             record = ProductQueryTrace(
                 trace_id=trace_id,
                 created_at=created_at,
@@ -632,6 +695,9 @@ def run_bound_snapshot_query(
             ) from mapped_error
 
         assert status is not None
+        identity = _identity_summary(
+            binding, generation_config_hash=gencfg, result=result
+        )
         record = ProductQueryTrace(
             trace_id=trace_id,
             created_at=created_at,

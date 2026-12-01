@@ -109,6 +109,7 @@ class ProductTraceIdentitySummary(BaseModel):
     fusion_config_hash: str
     reranker_config_hash: str
     context_config_hash: str
+    context_assembly_strategy_id: str | None = None
     generation_config_hash: str
 
 
@@ -156,18 +157,36 @@ class ProductTracePlanRequirement(BaseModel):
     )
 
 
+class ProductTraceAllocatedAnchor(BaseModel):
+    """Allocation order separate from each requirement's original rank."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    chunk_id: str = Field(min_length=1, max_length=256)
+    allocation_order: int = Field(ge=1, le=30)
+    requirement_ranks: dict[str, int] = Field(min_length=1, max_length=5)
+
+
 class ProductTraceQueryPlanTrace(BaseModel):
     """Internal retrieval provenance without raw planner text or prompts."""
 
     model_config = ConfigDict(extra="forbid")
 
     contract_id: Literal["query-plan-v1"]
+    assembly_contract_id: Literal[
+        "requirement-preserving-round-robin-v1"
+    ] | None = None
+    base_context_config_hash: str | None = Field(default=None, max_length=128)
+    context_config_hash: str | None = Field(default=None, max_length=128)
     original_question_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
     requirements: list[ProductTracePlanRequirement] = Field(min_length=1, max_length=5)
     anchor_requirement_ids: dict[str, list[str]] = Field(default_factory=dict)
     evidence_requirement_ids: dict[str, list[str]] = Field(default_factory=dict)
     unrepresented_requirement_ids: list[str] = Field(default_factory=list, max_length=5)
     selected_anchor_chunk_ids: list[str] = Field(default_factory=list, max_length=30)
+    allocated_anchors: list[ProductTraceAllocatedAnchor] = Field(
+        default_factory=list, max_length=30
+    )
 
 
 class ProductTraceGenerationAttempt(BaseModel):
