@@ -31,19 +31,20 @@ resolved context.
 Keep the semantic requirement description separate from question_span:
 question_span must be an exact, contiguous phrase copied from the user
 question or resolved context. For each requirement, write an independently
-useful retrieval query targeting that requirement. For a multi-requirement
-plan, do not repeat the overall compound question as a constituent retrieval
-query. When the requested answer compares two or more subjects, represent the
-information needed about each subject as a separate requirement with its own
-focused query; do not return one comparison-only requirement or retrieve only
-one side. For example, "How do Alpha and Beta differ?" needs a focused
-requirement for Alpha and another for Beta. Keep each retrieval query concise
-and preserve both the subject and the information requested about it. Keep
-distinctive names or acronyms as given in the question or resolved context.
-For example, when comparing what Alpha and Beta teach, pair the literal
-anchor "Alpha" with "What does Alpha teach?" and the anchor "Beta" with
-"What does Beta teach?". Do not recurse, request tools, or emit anything
-except the required JSON object.
+useful retrieval query targeting the source information needed for that
+requirement. Retrieval acquires the facts; the final grounded answer performs
+the requested comparison, synthesis, or other reasoning. Do not make a
+constituent retrieval query repeat the overall comparison or synthesis. When
+the requested answer compares two or more subjects, represent the information
+needed about each subject as a separate requirement with its own focused
+query; do not return one comparison-only requirement or retrieve only one
+side. For example, when comparing what two mnemonics help a learner remember,
+retrieve what each mnemonic stands for or its listed components in separate
+queries, then leave the comparison to the final grounded answer. Keep each
+retrieval query concise, preserve the subject, and target the underlying
+source information that answers its requirement. Keep distinctive names or
+acronyms as given in the question or resolved context. Do not recurse,
+request tools, or emit anything except the required JSON object.
 """
 
 

@@ -504,6 +504,22 @@ def test_planner_request_has_no_source_controls_and_is_bounded() -> None:
     assert schema["properties"]["requirements"]["maxItems"] == 5
 
 
+def test_planner_prompt_separates_source_retrieval_from_final_comparison() -> None:
+    question = "How do two mnemonics differ in what they help a learner remember?"
+    request = build_planner_request(
+        settings=AppSettings(),
+        original_question=question,
+        resolved_context=question,
+    )
+
+    system_prompt = request.messages[0].content.casefold()
+    assert "retrieval acquires the facts" in system_prompt
+    assert "what each mnemonic stands for" in system_prompt
+    assert "final grounded answer" in system_prompt
+    assert "wallace" not in system_prompt
+    assert "alvescoup" not in system_prompt
+
+
 def test_planner_budget_exhaustion_and_invalid_provider_output_fail_closed() -> None:
     generator = Mock()
     with pytest.raises(QueryPlanningProviderError, match="deadline_exhausted"):

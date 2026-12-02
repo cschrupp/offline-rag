@@ -70,19 +70,20 @@ authorized planning; do not decide whether more retrieval is warranted. Keep
 each semantic requirement separate
 from question_span, which must be an exact contiguous phrase copied from the
 current question or resolved retrieval question. Form independently useful
-retrieval queries for each requirement; do not repeat the overall comparison
-as every constituent query. For example, "How do Alpha and Beta differ?"
-requires a focused requirement for Alpha and another for Beta. For a
-comparison of two or more subjects, make a distinct requirement and focused
-query for each subject, including subjects supplied by resolved prior context.
-Do not return only one side or one comparison-only requirement. Retrieval
-queries do not add facts, select sources, or change final answer intent. Never
-answer. Keep each retrieval query concise and preserve both the subject and
-the information requested about it. Keep distinctive names or acronyms as
-given in the current question or resolved context. For example, when comparing
-what Alpha and Beta teach, use question_span "Alpha" with retrieval_query
-"What does Alpha teach?" and question_span "Beta" with retrieval_query
-"What does Beta teach?".
+retrieval queries for each requirement; those queries acquire source
+information, while the final grounded answer performs the requested
+comparison, synthesis, or other reasoning. Do not repeat the overall
+comparison as every constituent query. For example, when comparing what two
+mnemonics help a learner remember, retrieve what each mnemonic stands for or
+its listed components separately, then leave the comparison to the final
+grounded answer. For a comparison of two or more subjects, make a distinct
+requirement and focused query for each subject, including subjects supplied
+by resolved prior context. Do not return only one side or one
+comparison-only requirement. Retrieval queries do not add facts, select
+sources, or change final answer intent. Never answer. Keep each retrieval
+query concise, preserve the subject, and target underlying source information
+that answers its requirement. Keep distinctive names or acronyms as given in
+the current question or resolved context.
 """
 
 # Low-risk *anaphoric/deictic* operators only. Explicit new topical objects

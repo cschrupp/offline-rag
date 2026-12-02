@@ -24,6 +24,7 @@ from offline_rag.app.conversation.prior_turns import (
 )
 from offline_rag.app.conversation.resolver import (
     RESOLVER_PROMPT_CONTRACT_ID,
+    build_resolver_request,
     build_resolver_user_payload,
     has_explicit_standalone_topic,
     parse_resolver_content,
@@ -386,6 +387,27 @@ def test_invalid_optional_query_plan_preserves_resolved_single_query_path() -> N
         diagnostic.optional_query_plan_failure
         == "query_plan_invalid:QueryPlanningError"
     )
+
+
+def test_contextual_planner_prompt_separates_retrieval_from_comparison() -> None:
+    request = build_resolver_request(
+        prior_turns=(
+            PriorTurn(role="user", text="What does mnemonic A represent?"),
+            PriorTurn(role="assistant", text="A study aid."),
+        ),
+        current_question="How does it compare with mnemonic B?",
+        model="local-test-model",
+        temperature=0,
+        max_output_tokens=512,
+        planning_enabled=True,
+    )
+
+    system_prompt = " ".join(request.messages[0].content.casefold().split())
+    assert "queries acquire source information" in system_prompt
+    assert "what each mnemonic stands for" in system_prompt
+    assert "final grounded answer" in system_prompt
+    assert "wallace" not in system_prompt
+    assert "alvescoup" not in system_prompt
 
 
 @pytest.mark.parametrize(
