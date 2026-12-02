@@ -77,16 +77,12 @@ comparison of two or more subjects, make a distinct requirement and focused
 query for each subject, including subjects supplied by resolved prior context.
 Do not return only one side or one comparison-only requirement. Retrieval
 queries do not add facts, select sources, or change final answer intent. Never
-answer. Keep retrieval queries concise. Preserve distinctive named terms
-exactly as they appear in the current question or resolved context. When a
-requirement centers on an unusual name or acronym, use that exact name or
-acronym by itself as retrieval_query. Do not expand, split, paraphrase, or
-append generic category words to that query. Keep the semantic retrieval need
-in requirement, separately from the concise search query. Example: for "How
-do Alpha and Beta differ in what they teach?", use one requirement with
-question_span "Alpha" and retrieval_query "Alpha", and a second with
-question_span "Beta" and retrieval_query "Beta". The requirement text can
-state the meaning to retrieve; the search query stays concise.
+answer. Keep each retrieval query concise and preserve both the subject and
+the information requested about it. Keep distinctive names or acronyms as
+given in the current question or resolved context. For example, when comparing
+what Alpha and Beta teach, use question_span "Alpha" with retrieval_query
+"What does Alpha teach?" and question_span "Beta" with retrieval_query
+"What does Beta teach?".
 """
 
 # Low-risk *anaphoric/deictic* operators only. Explicit new topical objects

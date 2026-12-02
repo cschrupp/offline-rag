@@ -37,17 +37,13 @@ query. When the requested answer compares two or more subjects, represent the
 information needed about each subject as a separate requirement with its own
 focused query; do not return one comparison-only requirement or retrieve only
 one side. For example, "How do Alpha and Beta differ?" needs a focused
-requirement for Alpha and another for Beta. Do not recurse, request tools, or
-emit anything except the required JSON object. Keep retrieval queries concise.
-Preserve distinctive named terms exactly as they appear in the question or
-resolved context. When a requirement centers on an unusual name or acronym,
-use that exact name or acronym by itself as retrieval_query. Do not expand,
-split, paraphrase, or append generic category words to that query. Keep the
-semantic retrieval need in requirement, separately from the concise search
-query. Example: for "How do Alpha and Beta differ in what they teach?", use
-one requirement with question_span "Alpha" and retrieval_query "Alpha", and a
-second with question_span "Beta" and retrieval_query "Beta". The requirement
-text can state the meaning to retrieve; the search query stays concise.
+requirement for Alpha and another for Beta. Keep each retrieval query concise
+and preserve both the subject and the information requested about it. Keep
+distinctive names or acronyms as given in the question or resolved context.
+For example, when comparing what Alpha and Beta teach, pair the literal
+anchor "Alpha" with "What does Alpha teach?" and the anchor "Beta" with
+"What does Beta teach?". Do not recurse, request tools, or emit anything
+except the required JSON object.
 """
 
 
