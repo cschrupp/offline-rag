@@ -631,7 +631,7 @@ def test_chunk_manifest_filename_alias_rejected(tmp_path: Path) -> None:
 
 def test_experiment_reader_rechecks_binding_without_workspace(tmp_path: Path) -> None:
     settings = _settings(tmp_path)
-    _, corpus_id, chunk_set_id, _ = _publish_integrity(settings)
+    _, corpus_id, chunk_set_id, artifact_id = _publish_integrity(settings)
     corpus_path = settings.paths.manifests / f"{corpus_id}.json"
     chunk_path = settings.paths.chunk_manifests / f"{chunk_set_id}.json"
     binding = HistoricalEvidenceBinding(
@@ -653,6 +653,24 @@ def test_experiment_reader_rechecks_binding_without_workspace(tmp_path: Path) ->
     )
     assert chunk.chunk_id == CHUNK_A
     assert source == "spec.pdf"
+    chunk_artifact_path = settings.paths.chunks / f"{artifact_id}.json"
+    outside_path = tmp_path / "outside.json"
+    chunk_artifact_path.rename(outside_path)
+    chunk_artifact_path.symlink_to(outside_path)
+    with pytest.raises(AppError) as escaped:
+        resolve_historical_experiment_chunk(settings, binding, chunk_id=CHUNK_A)
+    assert escaped.value.details["reason"] == "historical_chunk_unavailable"
+    chunk_artifact_path.unlink()
+    outside_path.rename(chunk_artifact_path)
+
+    outside_dir = tmp_path / "outside-artifacts"
+    settings.paths.chunks.rename(outside_dir)
+    settings.paths.chunks.symlink_to(outside_dir, target_is_directory=True)
+    with pytest.raises(AppError) as escaped_root:
+        resolve_historical_experiment_chunk(settings, binding, chunk_id=CHUNK_A)
+    assert escaped_root.value.details["reason"] == "historical_chunk_unavailable"
+    settings.paths.chunks.unlink()
+    outside_dir.rename(settings.paths.chunks)
     # A byte mutation that leaves the JSON contents equivalent still breaks custody.
     corpus_path.write_bytes(corpus_path.read_bytes() + b"\n")
     with pytest.raises(AppError) as changed:

@@ -44,6 +44,11 @@ from offline_rag.app.gold_lab import (
     projection_text,
     valid_registered_case_ids_for_campaign,
 )
+from offline_rag.app.gold_lab.experiment_scoring import (
+    RecordedRanking,
+    score_saved_pair,
+    summarize_paired_metric,
+)
 from offline_rag.app.gold_lab.leases import GoldLabDatasetLease
 from offline_rag.app.gold_lab.paths import (
     baseline_authoring_run_path,
@@ -132,7 +137,6 @@ def test_projection_preserves_baseline_and_non_reviewable(tmp_path: Path) -> Non
 
 def test_projection_reject_accept_edit_status_matrix(tmp_path: Path) -> None:
     _, store, campaign, mut = _ready(tmp_path)
-
 
     mut.submit_question_check(
         campaign_id=campaign.campaign_id,
@@ -369,7 +373,9 @@ def test_export_gold_dataset_positive_only_and_registration(tmp_path: Path) -> N
     assert replay.registration_replayed is True
     assert replay.registration.registered_at == registered_at
     assert (
-        registration_path(settings, result.dataset_id, campaign.campaign_id).read_bytes()
+        registration_path(
+            settings, result.dataset_id, campaign.campaign_id
+        ).read_bytes()
         == reg_bytes
     )
     assert (canonical / "meta.json").read_bytes() == meta_bytes
@@ -486,20 +492,12 @@ def test_multi_campaign_shared_dataset_reuse(tmp_path: Path) -> None:
     assert r2.dataset_id == r1.dataset_id
     assert r2.dataset_reused is True
     assert r2.registration_replayed is False
-    assert (
-        dataset_dir(settings, r1.dataset_id) / "meta.json"
-    ).read_bytes() == meta1
-    assert (
-        dataset_dir(settings, r1.dataset_id) / "cases.jsonl"
-    ).read_bytes() == cases1
+    assert (dataset_dir(settings, r1.dataset_id) / "meta.json").read_bytes() == meta1
+    assert (dataset_dir(settings, r1.dataset_id) / "cases.jsonl").read_bytes() == cases1
     assert r1.registration.baseline_sha256 != r2.registration.baseline_sha256
     assert r1.registration.projection_sha256 != r2.registration.projection_sha256
-    assert registration_path(
-        settings, r1.dataset_id, camp_a.campaign_id
-    ).is_file()
-    assert registration_path(
-        settings, r1.dataset_id, camp_b.campaign_id
-    ).is_file()
+    assert registration_path(settings, r1.dataset_id, camp_a.campaign_id).is_file()
+    assert registration_path(settings, r1.dataset_id, camp_b.campaign_id).is_file()
     # First publisher metadata may retain authorrun_a
     meta_obj = json.loads(meta1.decode("utf-8"))
     assert meta_obj["metadata"]["authoring_run_id"] == "authorrun_a"
@@ -584,8 +582,12 @@ def test_contribution_sticky_and_malformed_fail_closed(tmp_path: Path) -> None:
 def test_closed_campaign_export_no_ledger_mutation(tmp_path: Path) -> None:
     settings, store, campaign, mut = _ready(tmp_path)
     _complete_positive(mut, campaign.campaign_id)
-    ledger = Path(settings.paths.gold_lab) / "campaigns" / campaign.campaign_id / "ledger"
-    before_files = sorted(p.name for p in ledger.glob("*.json")) if ledger.is_dir() else []
+    ledger = (
+        Path(settings.paths.gold_lab) / "campaigns" / campaign.campaign_id / "ledger"
+    )
+    before_files = (
+        sorted(p.name for p in ledger.glob("*.json")) if ledger.is_dir() else []
+    )
     store.close_campaign(campaign.campaign_id)
     closed = store.get_campaign(campaign.campaign_id)
     assert closed.status.value == "closed"
@@ -605,9 +607,7 @@ def test_registration_conflict_and_corrupt_dataset(tmp_path: Path) -> None:
     result = _export(settings, store, campaign.campaign_id)
     path = registration_path(settings, result.dataset_id, campaign.campaign_id)
     existing = GoldRegistration.model_validate_json(path.read_text(encoding="utf-8"))
-    conflict = existing.model_copy(
-        update={"projection_sha256": "a" * 64}
-    )
+    conflict = existing.model_copy(update={"projection_sha256": "a" * 64})
     path.write_text(conflict.model_dump_json(), encoding="utf-8")
     with pytest.raises(GoldLabError) as exc:
         _export(settings, store, campaign.campaign_id)
@@ -631,9 +631,9 @@ def test_nonscope_no_api_ui_config(tmp_path: Path) -> None:
 
     assert not hasattr(gl, "router")
     assert (REPO_ROOT / "src" / "offline_rag" / "evaluation" / "gold.py").is_file()
-    gold_src = (
-        REPO_ROOT / "src" / "offline_rag" / "evaluation" / "gold.py"
-    ).read_text(encoding="utf-8")
+    gold_src = (REPO_ROOT / "src" / "offline_rag" / "evaluation" / "gold.py").read_text(
+        encoding="utf-8"
+    )
     assert GOLD_SCHEMA_V1 in gold_src
     # No HTTP modules under gold_lab
     gold_lab_dir = REPO_ROOT / "src" / "offline_rag" / "app" / "gold_lab"
@@ -661,9 +661,7 @@ def _candidate_dirs(settings, campaign_id: str) -> list[Path]:
     root = datasets_root(settings)
     if not root.is_dir():
         return []
-    return sorted(
-        p for p in root.glob(f".candidate.{campaign_id}.*") if p.is_dir()
-    )
+    return sorted(p for p in root.glob(f".candidate.{campaign_id}.*") if p.is_dir())
 
 
 def _write_forged_dataset(
@@ -700,7 +698,9 @@ def _write_forged_dataset(
         dataset_id=dataset_id,
         metadata={"authoring_run_id": "forged"},
     )
-    (dest / "meta.json").write_text(meta.model_dump_json(indent=2) + "\n", encoding="utf-8")
+    (dest / "meta.json").write_text(
+        meta.model_dump_json(indent=2) + "\n", encoding="utf-8"
+    )
     line = json.dumps(
         {
             "id": cases[0].id,
@@ -986,7 +986,50 @@ def test_rework1_locked_project_identity(tmp_path: Path) -> None:
         ).export_and_register(campaign.campaign_id)
     assert exc.value.reason == "export_project_lock_mismatch"
     assert not any(
-        p.is_file()
-        for p in (settings.paths.gold_lab / "registrations").rglob("*.json")
+        p.is_file() for p in (settings.paths.gold_lab / "registrations").rglob("*.json")
     )
     assert list(datasets_root(settings).glob("gold_*")) == []
+
+
+def test_resumed_games_registration_can_feed_saved_pair_scoring(tmp_path: Path) -> None:
+    settings, _store, campaign, mut = _ready(tmp_path)
+    cid = campaign.campaign_id
+    mut.submit_question_check(
+        campaign_id=cid,
+        case_id=CASE_ID,
+        payload={"decision": "accept"},
+        idempotency_key="accept",
+    )
+    mut.submit_absolute_relevance(
+        campaign_id=cid,
+        case_id=CASE_ID,
+        candidate_chunk_id=CHUNK_B,
+        relevance=0,
+        idempotency_key="zero",
+    )
+    resumed = GoldLabMutationService(settings)
+    before = resumed.load_effective_state(cid)
+    assert [
+        decision.relevance for decision in before.absolute_current_by_task.values()
+    ] == [0]
+    resumed.submit_absolute_relevance(
+        campaign_id=cid,
+        case_id=CASE_ID,
+        candidate_chunk_id=CHUNK_A,
+        relevance=2,
+        idempotency_key="positive",
+    )
+    result = GoldLabScientificExportService(settings).export_and_register(cid)
+    (gold_case,) = load_gold_dataset(dataset_dir(settings, result.dataset_id)).cases
+    pair = score_saved_pair(
+        gold_case,
+        baseline=RecordedRanking(
+            state="completed", requested_depth=1, chunk_ids=(CHUNK_B,)
+        ),
+        candidate=RecordedRanking(
+            state="completed", requested_depth=1, chunk_ids=(CHUNK_A,)
+        ),
+    )
+    effect = summarize_paired_metric([pair], metric="ndcg", cutoff=1)
+    assert effect.successful.delta == 1
+    assert effect.successful.count == 1

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import hashlib
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -112,20 +112,26 @@ def score_saved_pair(
     """Use canonical metrics at a common depth without inventing missing executions."""
     depth = min(baseline.requested_depth, candidate.requested_depth)
 
+    def score_supported(chunk_ids: list[str]) -> RankingScore:
+        score = score_ranking(
+            case, chunk_ids, requested_depth=depth, hit_rate_30_applicable=depth >= 30
+        )
+        return replace(
+            score,
+            recall={k: score.recall[k] for k in score.recall if k <= depth},
+            precision={k: score.precision[k] for k in score.precision if k <= depth},
+            hit_rate={k: score.hit_rate[k] for k in score.hit_rate if k <= depth},
+            ndcg={k: score.ndcg[k] for k in score.ndcg if k <= depth},
+        )
+
     def score_arm(ranking: RecordedRanking) -> ArmScore:
         if ranking.state == "missing":
             return ArmScore(state="missing", score=None, failure_adjusted=None)
         if ranking.state == "failed":
-            adjustment = score_ranking(
-                case, [], requested_depth=depth, hit_rate_30_applicable=depth >= 30
+            return ArmScore(
+                state="failed", score=None, failure_adjusted=score_supported([])
             )
-            return ArmScore(state="failed", score=None, failure_adjusted=adjustment)
-        score = score_ranking(
-            case,
-            list(ranking.chunk_ids[:depth]),
-            requested_depth=depth,
-            hit_rate_30_applicable=depth >= 30,
-        )
+        score = score_supported(list(ranking.chunk_ids[:depth]))
         return ArmScore(state="completed", score=score, failure_adjusted=score)
 
     return PairedScores(
@@ -152,3 +158,87 @@ def scientific_seal_id(
         digest.update(len(part).to_bytes(8, "big"))
         digest.update(part)
     return f"goldseal_{digest.hexdigest()}"
+
+
+@dataclass(frozen=True, slots=True)
+class PairedEffect:
+    """Candidate minus baseline on an explicitly counted paired population."""
+
+    baseline_mean: float | None
+    candidate_mean: float | None
+    delta: float | None
+    count: int
+
+
+@dataclass(frozen=True, slots=True)
+class ExperimentMetricSummary:
+    successful: PairedEffect
+    failure_adjusted: PairedEffect
+    population: int
+    missing_pairs: int
+    failed_pairs: int
+    metric_ineligible_pairs: int
+
+
+def summarize_paired_metric(
+    pairs: Sequence[PairedScores],
+    *,
+    metric: Literal["recall", "precision", "hit_rate", "ndcg", "mrr"],
+    cutoff: int | None = None,
+) -> ExperimentMetricSummary:
+    """Summarize successful and attempted pairs without treating missing as failure.
+
+    The caller supplies the fixed comparison population. Reject unsupported
+    cutoffs instead of calculating a summary from only the deeper rows.
+    """
+    if metric == "mrr":
+        if cutoff is not None:
+            raise ValueError(
+                "MRR uses the common effective depth, not a cutoff override"
+            )
+        if len({pair.common_depth for pair in pairs}) > 1:
+            raise ValueError("paired MRR requires a consistent common effective depth")
+    elif cutoff is None or any(cutoff not in pair.common_cutoffs for pair in pairs):
+        raise ValueError("unsupported cutoff for the comparison population")
+
+    def value(score: RankingScore | None) -> float | None:
+        if score is None:
+            return None
+        if metric == "mrr":
+            return score.mrr
+        return getattr(score, metric).get(cutoff)
+
+    successful: list[tuple[float, float]] = []
+    attempted: list[tuple[float, float]] = []
+    missing = failed = ineligible = 0
+    for pair in pairs:
+        states = {pair.baseline.state, pair.candidate.state}
+        if "missing" in states:
+            missing += 1
+        if "failed" in states:
+            failed += 1
+        adjusted_a = value(pair.baseline.failure_adjusted)
+        adjusted_b = value(pair.candidate.failure_adjusted)
+        if adjusted_a is None or adjusted_b is None:
+            if "missing" not in states:
+                ineligible += 1
+            continue
+        attempted.append((adjusted_a, adjusted_b))
+        if states == {"completed"}:
+            successful.append((adjusted_a, adjusted_b))
+
+    def summarize(rows: list[tuple[float, float]]) -> PairedEffect:
+        if not rows:
+            return PairedEffect(None, None, None, 0)
+        a = sum(baseline for baseline, _ in rows) / len(rows)
+        b = sum(candidate for _, candidate in rows) / len(rows)
+        return PairedEffect(a, b, b - a, len(rows))
+
+    return ExperimentMetricSummary(
+        successful=summarize(successful),
+        failure_adjusted=summarize(attempted),
+        population=len(pairs),
+        missing_pairs=missing,
+        failed_pairs=failed,
+        metric_ineligible_pairs=ineligible,
+    )

@@ -11,6 +11,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from offline_rag.app.corpus import validate_product_corpus_name
 from offline_rag.app.errors import AppError
+from offline_rag.app.gold_lab.artifact_reads import read_confined_artifact
 from offline_rag.app.gold_lab.errors import GoldLabError
 from offline_rag.app.gold_lab.models import GoldCampaign
 from offline_rag.app.snapshot import (
@@ -173,9 +174,11 @@ def resolve_historical_experiment_chunk(
 
 
 def _read_manifest(path: Path, *, expected_sha256: str | None) -> bytes:
-    if expected_sha256 is not None and path.is_symlink():
-        raise _state_unavailable("historical_chunk_mismatch")
-    raw = path.read_bytes()
+    raw = (
+        path.read_bytes()
+        if expected_sha256 is None
+        else read_confined_artifact(path.parent, path.name)
+    )
     if (
         expected_sha256 is not None
         and hashlib.sha256(raw).hexdigest() != expected_sha256
@@ -277,7 +280,7 @@ def _resolve_chunk_with_manifests(
         raise _state_unavailable("historical_chunk_mismatch")
 
     entry, _artifact, chunk = _resolve_verified_chunk(
-        settings, chunk_manifest, chunk_id=chunk_id
+        settings, chunk_manifest, chunk_id=chunk_id, confined=document_ids is not None
     )
     if document_ids is not None and chunk.document_id not in document_ids:
         raise _state_unavailable("historical_chunk_outside_scope")
@@ -302,11 +305,14 @@ def _resolve_verified_chunk(
     chunk_manifest: ChunkSetManifest,
     *,
     chunk_id: str,
+    confined: bool = False,
 ) -> tuple[ChunkSetDocumentEntry, DocumentChunkArtifact, Chunk]:
     # Fail closed on the first artifact-integrity failure encountered while
     # locating the chunk. Never skip a corrupt entry to fall back on another.
     for entry in chunk_manifest.documents:
-        artifact = _load_verified_artifact(settings, chunk_manifest, entry)
+        artifact = _load_verified_artifact(
+            settings, chunk_manifest, entry, confined=confined
+        )
         for chunk in list(artifact.parents) + list(artifact.children):
             if chunk.chunk_id == chunk_id:
                 return entry, artifact, chunk
@@ -317,6 +323,8 @@ def _load_verified_artifact(
     settings: AppSettings,
     chunk_manifest: ChunkSetManifest,
     entry: ChunkSetDocumentEntry,
+    *,
+    confined: bool = False,
 ) -> DocumentChunkArtifact:
     artifact_id = str(entry.chunk_artifact_id or "").strip()
     if _CHUNK_ARTIFACT_ID_RE.fullmatch(artifact_id) is None:
@@ -336,7 +344,14 @@ def _load_verified_artifact(
     path = settings.paths.chunks / f"{artifact_id}.json"
     if not path.is_file():
         raise _state_unavailable("historical_chunk_unavailable")
-    raw = path.read_bytes()
+    try:
+        raw = (
+            read_confined_artifact(settings.paths.chunks, path.name)
+            if confined
+            else path.read_bytes()
+        )
+    except (ValueError, OSError) as exc:
+        raise _state_unavailable("historical_chunk_unavailable") from exc
     if artifact_bytes_hash(raw) != entry.chunk_artifact_hash:
         raise _state_unavailable("historical_chunk_mismatch")
 

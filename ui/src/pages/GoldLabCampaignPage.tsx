@@ -6,6 +6,7 @@ import { getGoldCampaign } from "../features/goldLab/api/client";
 import { goldLabErrorMessage } from "../features/goldLab/errors/goldLabErrors";
 import { goldLabQueryKeys } from "../features/goldLab/queryKeys";
 import { GoldCampaignShell } from "../features/goldLab/shell/GoldCampaignShell";
+import { GoldRegistrationPanel } from "../features/goldLab/shell/GoldRegistrationPanel";
 
 export function GoldLabCampaignPage() {
   const { campaignId = "" } = useParams();
@@ -50,5 +51,10 @@ export function GoldLabCampaignPage() {
     );
   }
 
-  return <GoldCampaignShell campaign={campaignQuery.data} />;
+  return (
+    <>
+      <GoldCampaignShell campaign={campaignQuery.data} />
+      <GoldRegistrationPanel campaignId={campaignId} />
+    </>
+  );
 }

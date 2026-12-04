@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+import json
+from dataclasses import asdict
+
 import pytest
 
 from offline_rag.app.gold_lab.experiment_scoring import (
@@ -9,6 +12,7 @@ from offline_rag.app.gold_lab.experiment_scoring import (
     project_gold_case,
     scientific_seal_id,
     score_saved_pair,
+    summarize_paired_metric,
 )
 
 
@@ -50,6 +54,13 @@ def test_common_depth_limits_paired_mrr() -> None:
     assert pair.baseline.score is not None and pair.candidate.score is not None
     assert pair.baseline.score.mrr == 1
     assert pair.candidate.score.mrr == 0
+
+    serialized = json.loads(json.dumps(asdict(pair)))
+    for arm in ("baseline", "candidate"):
+        for metric in ("recall", "precision", "hit_rate", "ndcg"):
+            assert set(serialized[arm]["score"][metric]) == {"1"}
+            assert set(serialized[arm]["failure_adjusted"][metric]) == {"1"}
+        assert serialized[arm]["score"]["hit_rate_30"] is None
 
 
 def test_empty_failure_and_missing_states_are_distinct() -> None:
@@ -97,3 +108,27 @@ def test_seals_distinguish_same_positive_export_and_accept_no_export() -> None:
 
     assert seal(b"a", "gold_x") == seal(b"a", "gold_x")
     assert len({seal(b"a", "gold_x"), seal(b"b", "gold_x"), seal(b"a", None)}) == 3
+
+
+def test_aggregate_keeps_failures_separate_and_rejects_unsupported_cutoffs() -> None:
+    case = project_gold_case(
+        QueryJudgmentBasis("q", "X?", True, {"a": "ha"}),
+        [EffectiveGrade("j", "a", "ha", 2)],
+    )
+    positive = RecordedRanking(state="completed", requested_depth=1, chunk_ids=("a",))
+    empty = RecordedRanking(state="completed", requested_depth=1)
+    failed = RecordedRanking(state="failed", requested_depth=1)
+    missing = RecordedRanking(state="missing", requested_depth=1)
+    pairs = [
+        score_saved_pair(case, baseline=positive, candidate=ranking)
+        for ranking in (empty, positive, failed, missing)
+    ]
+    summary = summarize_paired_metric(pairs, metric="recall", cutoff=1)
+    assert summary.population == 4
+    assert summary.successful.count == 2
+    assert summary.successful.delta == -0.5
+    assert summary.failure_adjusted.count == 3
+    assert summary.failure_adjusted.delta == pytest.approx(-2 / 3)
+    assert summary.failed_pairs == summary.missing_pairs == 1
+    with pytest.raises(ValueError, match="unsupported cutoff"):
+        summarize_paired_metric(pairs, metric="recall", cutoff=5)
