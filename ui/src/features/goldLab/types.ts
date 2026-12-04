@@ -44,6 +44,7 @@ export type GoldCampaign = {
   corpus_name: string;
   baseline_authoring_run_id: string;
   workspace_revision_at_creation: number;
+  is_experiment?: boolean;
   status: GoldCampaignStatus;
   created_at: string;
 };

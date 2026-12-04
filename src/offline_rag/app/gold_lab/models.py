@@ -134,7 +134,9 @@ class GoldSelectionPolicy(BaseModel):
         except GoldLabError as exc:
             raise ValueError(str(exc)) from exc
         if self.selection_policy_fingerprint != expected:
-            raise ValueError("selection_policy_fingerprint does not match recomputation")
+            raise ValueError(
+                "selection_policy_fingerprint does not match recomputation"
+            )
         return self
 
 
@@ -199,6 +201,7 @@ class GoldCampaign(BaseModel):
     selection_policy: GoldSelectionPolicy
     baseline_authoring_run_id: NonEmptyStr
     baseline_sha256: NonEmptyStr
+    experiment_sha256: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
     workspace_revision_at_creation: int = Field(ge=1)
     created_at: datetime
     status: GoldCampaignStatus = GoldCampaignStatus.OPEN

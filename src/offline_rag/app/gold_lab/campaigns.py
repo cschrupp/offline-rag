@@ -12,6 +12,10 @@ from offline_rag.app.gold_lab.baseline import (
     validate_historical_chunk_identities,
 )
 from offline_rag.app.gold_lab.errors import GoldLabError
+from offline_rag.app.gold_lab.experiment import WorkspaceExperiment
+from offline_rag.app.gold_lab.historical_source import (
+    resolve_historical_experiment_chunk,
+)
 from offline_rag.app.gold_lab.ids import (
     HARD_CALL_DESIGNATION_CONTRACT,
     HARD_CALLS_SCHEMA,
@@ -74,6 +78,7 @@ class GoldCampaignService:
         selection_policy: GoldSelectionPolicy,
         hard_call_designations: list[HardCallDesignation] | None = None,
         campaign_id: str | None = None,
+        experiment: WorkspaceExperiment | None = None,
         after_stage: object | None = None,
         before_commit: object | None = None,
         before_promote: object | None = None,
@@ -160,7 +165,7 @@ class GoldCampaignService:
                 "resolved snapshot corpus_name does not match workspace",
             )
 
-        validate_historical_chunk_identities(
+        children = validate_historical_chunk_identities(
             self.settings,
             baseline,
             corpus_name=workspace.backing_corpus_name,
@@ -168,6 +173,61 @@ class GoldCampaignService:
             chunk_set_id=snapshot.identity.chunk_set_id,
             corpus_manifest_name=snapshot.identity.corpus_manifest,
         )
+
+        experiment_bytes: bytes | None = None
+        if experiment is not None:
+            expected_binding = (
+                captured_workspace_id,
+                captured_revision,
+                captured_snapshot_id,
+                snapshot.identity.corpus_id,
+                snapshot.identity.chunk_set_id,
+                snapshot.identity.dense_index_id,
+                snapshot.identity.lexical_index_id,
+            )
+            if expected_binding != (
+                experiment.workspace_id,
+                experiment.workspace_revision,
+                experiment.snapshot_id,
+                experiment.corpus_id,
+                experiment.chunk_set_id,
+                experiment.dense_index_id,
+                experiment.lexical_index_id,
+            ):
+                raise GoldLabError(
+                    "experiment_binding_mismatch", "saved execution binding mismatch"
+                )
+            active_docs = {
+                source.document_id for source in workspace.sources if source.active
+            }
+            if not set(experiment.document_ids).issubset(active_docs):
+                raise GoldLabError(
+                    "experiment_binding_mismatch",
+                    "saved execution source scope mismatch",
+                )
+            try:
+                experiment.verify_index_manifests(self.settings)
+                experiment.validate_baseline(baseline, children)
+            except (ValueError, OSError) as exc:
+                raise GoldLabError("experiment_package_invalid", str(exc)) from exc
+            evidence_binding = experiment.evidence_binding()
+            for case in baseline.cases:
+                for candidate in case.candidates:
+                    chunk, _, _ = resolve_historical_experiment_chunk(
+                        self.settings,
+                        evidence_binding,
+                        chunk_id=candidate.chunk_id,
+                        expected_document_id=candidate.document_id,
+                    )
+                    if chunk.kind.value != "child":
+                        raise GoldLabError(
+                            "experiment_package_invalid",
+                            "arm occurrence is not a child",
+                        )
+            baseline = baseline.model_copy(deep=True)
+            for case in baseline.cases:
+                case.candidates.sort(key=lambda candidate: candidate.chunk_id)
+            experiment_bytes = experiment.custody_bytes()
 
         designations = list(hard_call_designations or [])
         validate_hard_call_targets(
@@ -204,11 +264,18 @@ class GoldCampaignService:
                 selection_policy=selection_policy,
                 baseline_authoring_run_id=baseline.authoring_run_id,
                 baseline_sha256=baseline_sha256,
+                experiment_sha256=(
+                    hashlib.sha256(experiment_bytes).hexdigest()
+                    if experiment_bytes is not None
+                    else None
+                ),
                 workspace_revision_at_creation=captured_revision,
                 created_at=created_at,
                 status=GoldCampaignStatus.OPEN,
             )
             atomic_write_text(staged / "campaign.json", campaign.model_dump_json())
+            if experiment_bytes is not None:
+                atomic_write_text(staged / "experiment.json", experiment_bytes.decode())
             atomic_write_text(staged / "hard_calls.json", hard_calls.model_dump_json())
 
         staged: Path | None = None

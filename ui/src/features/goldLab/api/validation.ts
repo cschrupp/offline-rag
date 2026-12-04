@@ -270,6 +270,7 @@ export function validateGoldCampaign(
     corpus_name: row.corpus_name,
     baseline_authoring_run_id: row.baseline_authoring_run_id,
     workspace_revision_at_creation: row.workspace_revision_at_creation,
+    ...(row.is_experiment === true ? { is_experiment: true } : {}),
     status: row.status,
     created_at: row.created_at,
   };

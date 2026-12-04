@@ -6,6 +6,7 @@ import { getGoldCampaign } from "../features/goldLab/api/client";
 import { goldLabErrorMessage } from "../features/goldLab/errors/goldLabErrors";
 import { goldLabQueryKeys } from "../features/goldLab/queryKeys";
 import { GoldCampaignShell } from "../features/goldLab/shell/GoldCampaignShell";
+import { GoldExperimentResults } from "../features/goldLab/shell/GoldExperimentResults";
 import { GoldRegistrationPanel } from "../features/goldLab/shell/GoldRegistrationPanel";
 
 export function GoldLabCampaignPage() {
@@ -54,7 +55,11 @@ export function GoldLabCampaignPage() {
   return (
     <>
       <GoldCampaignShell campaign={campaignQuery.data} />
-      <GoldRegistrationPanel campaignId={campaignId} />
+      {campaignQuery.data.is_experiment ? (
+        <GoldExperimentResults campaignId={campaignId} />
+      ) : (
+        <GoldRegistrationPanel campaignId={campaignId} />
+      )}
     </>
   );
 }

@@ -158,6 +158,8 @@ def resolve_historical_experiment_chunk(
     binding: HistoricalEvidenceBinding,
     *,
     chunk_id: str,
+    expected_document_id: str | None = None,
+    expected_section_path: list[str] | None = None,
 ) -> tuple[Chunk, CorpusManifest, str | None]:
     """Resolve with exact manifest bytes and verify the selected chunk artifact."""
     return _resolve_chunk_with_manifests(
@@ -170,6 +172,8 @@ def resolve_historical_experiment_chunk(
         chunk_sha256=binding.chunk_manifest_sha256,
         document_ids=binding.document_ids,
         chunk_id=chunk_id,
+        expected_document_id=expected_document_id,
+        expected_section_path=expected_section_path,
     )
 
 

@@ -11,6 +11,7 @@ from pydantic import BaseModel, ConfigDict, Field, Strict, field_validator
 from offline_rag.api.workspace_views import operation_view
 from offline_rag.app.errors import AppError, ErrorCode, SafeErrorDetails
 from offline_rag.app.gold_lab.application import GoldLabApplicationService
+from offline_rag.app.gold_lab.experiment import WorkspaceExperiment
 from offline_rag.app.gold_lab.quick_play import QuickPlayAction, QuickPlayService
 from offline_rag.app.runtime import ApplicationRuntime
 
@@ -394,3 +395,50 @@ def get_training_package(
     request: Request, campaign_id: str, dataset_id: str
 ) -> dict[str, Any]:
     return _gold(request).get_training_package(campaign_id, dataset_id)
+
+
+class ExperimentAdmissionRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    baseline_authoring_run_id: str = Field(min_length=1)
+    experiment: WorkspaceExperiment
+
+
+class ExperimentSealRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    expected_watermark: int = Field(ge=0, strict=True)
+
+
+@router.post("/projects/{project_id}/workspace-experiments", status_code=201)
+def admit_experiment(
+    request: Request, project_id: str, body: ExperimentAdmissionRequest
+) -> dict[str, Any]:
+    return _gold(request).admit_workspace_experiment(
+        project_id, body.baseline_authoring_run_id, body.experiment
+    )
+
+
+@router.get("/campaigns/{campaign_id}/scientific-seals")
+def experiment_readiness(request: Request, campaign_id: str) -> dict[str, Any]:
+    return _gold(request).experiment_readiness(campaign_id)
+
+
+@router.post("/campaigns/{campaign_id}/scientific-seals", status_code=201)
+def seal_experiment(
+    request: Request, campaign_id: str, body: ExperimentSealRequest
+) -> dict[str, Any]:
+    return _gold(request).seal_experiment(campaign_id, body.expected_watermark)
+
+
+@router.get("/campaigns/{campaign_id}/scientific-seals/{seal_id}/results")
+def experiment_results(
+    request: Request,
+    campaign_id: str,
+    seal_id: str,
+    baseline_arm: str,
+    candidate_arm: str,
+) -> dict[str, Any]:
+    return _gold(request).compare_experiment(
+        campaign_id, seal_id, baseline_arm, candidate_arm
+    )
