@@ -3,16 +3,21 @@
 from __future__ import annotations
 
 import hashlib
+from contextlib import nullcontext
 from datetime import UTC, datetime
 from pathlib import Path
 
+from offline_rag.app.corpus import validate_product_corpus_name
 from offline_rag.app.gold_lab.baseline import (
     assert_pristine_baseline,
     validate_hard_call_targets,
     validate_historical_chunk_identities,
 )
 from offline_rag.app.gold_lab.errors import GoldLabError
-from offline_rag.app.gold_lab.experiment import WorkspaceExperiment
+from offline_rag.app.gold_lab.experiment import (
+    HistoricalExperiment,
+    WorkspaceExperiment,
+)
 from offline_rag.app.gold_lab.historical_source import (
     resolve_historical_experiment_chunk,
 )
@@ -78,7 +83,7 @@ class GoldCampaignService:
         selection_policy: GoldSelectionPolicy,
         hard_call_designations: list[HardCallDesignation] | None = None,
         campaign_id: str | None = None,
-        experiment: WorkspaceExperiment | None = None,
+        experiment: WorkspaceExperiment | HistoricalExperiment | None = None,
         after_stage: object | None = None,
         before_commit: object | None = None,
         before_promote: object | None = None,
@@ -121,109 +126,156 @@ class GoldCampaignService:
                 "selection_policy.project_type must match GoldProject.project_type",
             )
 
-        workspace = self.workspace_store.get(project.workspace_id)
-        if workspace.status is not WorkspaceStatus.ACTIVE:
-            raise GoldLabError(
-                "workspace_not_active",
-                f"workspace must be ACTIVE: {project.workspace_id}",
-            )
-        if workspace.current_snapshot_id is None:
-            raise GoldLabError(
-                "workspace_snapshot_missing",
-                "ACTIVE workspace missing current_snapshot_id",
-            )
-        captured_revision = workspace.revision
-        captured_snapshot_id = workspace.current_snapshot_id
         captured_workspace_id = project.workspace_id
         captured_project_type = project.project_type
-
-        snapshot = self.publication.resolve_snapshot(
-            workspace.backing_corpus_name,
-            captured_snapshot_id,
-        )
-
         assert_pristine_baseline(baseline)
+        if isinstance(experiment, HistoricalExperiment):
+            if captured_workspace_id is not None:
+                raise GoldLabError(
+                    "experiment_binding_mismatch",
+                    "historical admission requires a historical project",
+                )
+            captured_revision = None
+            captured_snapshot_id = None
+            bound_corpus_name = validate_product_corpus_name(experiment.corpus_name)
+            bound_corpus_id = experiment.corpus_id
+            bound_chunk_set_id = experiment.chunk_set_id
+            if (baseline.corpus_name, baseline.corpus_id, baseline.chunk_set_id) != (
+                bound_corpus_name,
+                bound_corpus_id,
+                bound_chunk_set_id,
+            ):
+                raise GoldLabError(
+                    "experiment_binding_mismatch",
+                    "historical baseline binding mismatch",
+                )
+        else:
+            if captured_workspace_id is None:
+                raise GoldLabError(
+                    "experiment_binding_mismatch",
+                    "workspace admission requires a workspace",
+                )
+            workspace = self.workspace_store.get(project.workspace_id)
+            if workspace.status is not WorkspaceStatus.ACTIVE:
+                raise GoldLabError(
+                    "workspace_not_active",
+                    f"workspace must be ACTIVE: {project.workspace_id}",
+                )
+            if workspace.current_snapshot_id is None:
+                raise GoldLabError(
+                    "workspace_snapshot_missing",
+                    "ACTIVE workspace missing current_snapshot_id",
+                )
+            captured_revision = workspace.revision
+            captured_snapshot_id = workspace.current_snapshot_id
 
-        if str(baseline.chunk_set_id).strip() != snapshot.identity.chunk_set_id:
-            raise GoldLabError(
-                "chunk_set_mismatch",
-                "baseline.chunk_set_id does not match resolved snapshot",
-            )
-        if str(baseline.corpus_id).strip() != snapshot.identity.corpus_id:
-            raise GoldLabError(
-                "corpus_id_mismatch",
-                "baseline.corpus_id does not match resolved snapshot",
-            )
-        if str(baseline.corpus_name).strip() != workspace.backing_corpus_name:
-            raise GoldLabError(
-                "corpus_name_mismatch",
-                "baseline.corpus_name does not match workspace.backing_corpus_name",
-            )
-        if snapshot.corpus_name != workspace.backing_corpus_name:
-            raise GoldLabError(
-                "corpus_name_mismatch",
-                "resolved snapshot corpus_name does not match workspace",
+            snapshot = self.publication.resolve_snapshot(
+                workspace.backing_corpus_name,
+                captured_snapshot_id,
             )
 
-        children = validate_historical_chunk_identities(
-            self.settings,
-            baseline,
-            corpus_name=workspace.backing_corpus_name,
-            corpus_id=snapshot.identity.corpus_id,
-            chunk_set_id=snapshot.identity.chunk_set_id,
-            corpus_manifest_name=snapshot.identity.corpus_manifest,
-        )
+            if str(baseline.chunk_set_id).strip() != snapshot.identity.chunk_set_id:
+                raise GoldLabError(
+                    "chunk_set_mismatch",
+                    "baseline.chunk_set_id does not match resolved snapshot",
+                )
+            if str(baseline.corpus_id).strip() != snapshot.identity.corpus_id:
+                raise GoldLabError(
+                    "corpus_id_mismatch",
+                    "baseline.corpus_id does not match resolved snapshot",
+                )
+            if str(baseline.corpus_name).strip() != workspace.backing_corpus_name:
+                raise GoldLabError(
+                    "corpus_name_mismatch",
+                    "baseline.corpus_name does not match workspace.backing_corpus_name",
+                )
+            if snapshot.corpus_name != workspace.backing_corpus_name:
+                raise GoldLabError(
+                    "corpus_name_mismatch",
+                    "resolved snapshot corpus_name does not match workspace",
+                )
+
+            validate_historical_chunk_identities(
+                self.settings,
+                baseline,
+                corpus_name=workspace.backing_corpus_name,
+                corpus_id=snapshot.identity.corpus_id,
+                chunk_set_id=snapshot.identity.chunk_set_id,
+                corpus_manifest_name=snapshot.identity.corpus_manifest,
+            )
+
+            bound_corpus_name = workspace.backing_corpus_name
+            bound_corpus_id = snapshot.identity.corpus_id
+            bound_chunk_set_id = snapshot.identity.chunk_set_id
+            if experiment is not None:
+                expected_binding = (
+                    captured_workspace_id,
+                    captured_revision,
+                    captured_snapshot_id,
+                    snapshot.identity.corpus_id,
+                    snapshot.identity.chunk_set_id,
+                    snapshot.identity.dense_index_id,
+                    snapshot.identity.lexical_index_id,
+                )
+                if expected_binding != (
+                    experiment.workspace_id,
+                    experiment.workspace_revision,
+                    experiment.snapshot_id,
+                    experiment.corpus_id,
+                    experiment.chunk_set_id,
+                    experiment.dense_index_id,
+                    experiment.lexical_index_id,
+                ):
+                    raise GoldLabError(
+                        "experiment_binding_mismatch",
+                        "saved execution binding mismatch",
+                    )
+                active_docs = {
+                    source.document_id for source in workspace.sources if source.active
+                }
+                if not set(experiment.document_ids).issubset(active_docs):
+                    raise GoldLabError(
+                        "experiment_binding_mismatch",
+                        "saved execution source scope mismatch",
+                    )
 
         experiment_bytes: bytes | None = None
         if experiment is not None:
-            expected_binding = (
-                captured_workspace_id,
-                captured_revision,
-                captured_snapshot_id,
-                snapshot.identity.corpus_id,
-                snapshot.identity.chunk_set_id,
-                snapshot.identity.dense_index_id,
-                snapshot.identity.lexical_index_id,
-            )
-            if expected_binding != (
-                experiment.workspace_id,
-                experiment.workspace_revision,
-                experiment.snapshot_id,
-                experiment.corpus_id,
-                experiment.chunk_set_id,
-                experiment.dense_index_id,
-                experiment.lexical_index_id,
-            ):
-                raise GoldLabError(
-                    "experiment_binding_mismatch", "saved execution binding mismatch"
-                )
-            active_docs = {
-                source.document_id for source in workspace.sources if source.active
-            }
-            if not set(experiment.document_ids).issubset(active_docs):
-                raise GoldLabError(
-                    "experiment_binding_mismatch",
-                    "saved execution source scope mismatch",
-                )
-            try:
-                experiment.verify_index_manifests(self.settings)
-                experiment.validate_baseline(baseline, children)
-            except (ValueError, OSError) as exc:
-                raise GoldLabError("experiment_package_invalid", str(exc)) from exc
-            evidence_binding = experiment.evidence_binding()
-            for case in baseline.cases:
-                for candidate in case.candidates:
+
+            def verify_experiment() -> None:
+                try:
+                    experiment.verify_index_manifests(self.settings)
+                    experiment.verify_equivalence(self.settings)
+                    experiment.verify_saved_records(self.settings)
+                except (KeyError, TypeError, ValueError, OSError) as exc:
+                    raise GoldLabError("experiment_package_invalid", str(exc)) from exc
+                evidence_binding = experiment.evidence_binding()
+                candidates = {
+                    (candidate.chunk_id, candidate.document_id)
+                    for case in baseline.cases
+                    for candidate in case.candidates
+                }
+                verified_children: dict[str, str] = {}
+                for chunk_id, document_id in candidates:
                     chunk, _, _ = resolve_historical_experiment_chunk(
                         self.settings,
                         evidence_binding,
-                        chunk_id=candidate.chunk_id,
-                        expected_document_id=candidate.document_id,
+                        chunk_id=chunk_id,
+                        expected_document_id=document_id,
                     )
                     if chunk.kind.value != "child":
                         raise GoldLabError(
                             "experiment_package_invalid",
                             "arm occurrence is not a child",
                         )
+
+                    verified_children[chunk_id] = chunk.document_id
+                try:
+                    experiment.validate_baseline(baseline, verified_children)
+                except ValueError as exc:
+                    raise GoldLabError("experiment_package_invalid", str(exc)) from exc
+
+            verify_experiment()
             baseline = baseline.model_copy(deep=True)
             for case in baseline.cases:
                 case.candidates.sort(key=lambda candidate: candidate.chunk_id)
@@ -258,9 +310,9 @@ class GoldCampaignService:
                 project_id=project.project_id,
                 workspace_id=project.workspace_id,
                 snapshot_id=captured_snapshot_id,
-                chunk_set_id=snapshot.identity.chunk_set_id,
-                corpus_id=snapshot.identity.corpus_id,
-                corpus_name=workspace.backing_corpus_name,
+                chunk_set_id=bound_chunk_set_id,
+                corpus_id=bound_corpus_id,
+                corpus_name=bound_corpus_name,
                 selection_policy=selection_policy,
                 baseline_authoring_run_id=baseline.authoring_run_id,
                 baseline_sha256=baseline_sha256,
@@ -270,6 +322,9 @@ class GoldCampaignService:
                     else None
                 ),
                 workspace_revision_at_creation=captured_revision,
+                experiment_review_hold=experiment.review_hold
+                if experiment is not None
+                else False,
                 created_at=created_at,
                 status=GoldCampaignStatus.OPEN,
             )
@@ -287,7 +342,9 @@ class GoldCampaignService:
 
             # Frozen lock order: workspace lease -> project lease.
             with (
-                WorkspaceMutationLease(self.settings, captured_workspace_id),
+                WorkspaceMutationLease(self.settings, captured_workspace_id)
+                if captured_workspace_id is not None
+                else nullcontext(),
                 GoldLabProjectLease(self.settings, project.project_id),
             ):
                 if under_lease_hook is not None:
@@ -316,28 +373,41 @@ class GoldCampaignService:
                         "selection_policy.project_type must match project",
                     )
 
-                latest_ws = self.workspace_store.get(captured_workspace_id)
-                if latest_ws.status is not WorkspaceStatus.ACTIVE:
-                    raise GoldLabError(
-                        "workspace_stale",
-                        "workspace no longer ACTIVE before campaign publication",
-                    )
-                if latest_ws.revision != captured_revision:
-                    raise GoldLabError(
-                        "workspace_revision_changed",
-                        "workspace revision changed before campaign publication",
-                    )
-                if latest_ws.current_snapshot_id != captured_snapshot_id:
-                    raise GoldLabError(
-                        "workspace_snapshot_changed",
-                        "workspace current_snapshot_id changed before publication",
-                    )
+                if captured_workspace_id is not None:
+                    latest_ws = self.workspace_store.get(captured_workspace_id)
+                    if latest_ws.status is not WorkspaceStatus.ACTIVE:
+                        raise GoldLabError(
+                            "workspace_stale",
+                            "workspace no longer ACTIVE before campaign publication",
+                        )
+                    if latest_ws.revision != captured_revision:
+                        raise GoldLabError(
+                            "workspace_revision_changed",
+                            "workspace revision changed before campaign publication",
+                        )
+                    if latest_ws.current_snapshot_id != captured_snapshot_id:
+                        raise GoldLabError(
+                            "workspace_snapshot_changed",
+                            "workspace current_snapshot_id changed before publication",
+                        )
 
                 if destination.exists():
                     raise GoldLabError(
                         "campaign_already_exists",
                         f"campaign already exists: {cid}",
                     )
+                if experiment is not None:
+                    verify_experiment()
+                    if (staged / "experiment.json").read_bytes() != experiment_bytes:
+                        raise GoldLabError(
+                            "experiment_custody_failed", "staged execution changed"
+                        )
+                    if (
+                        staged / "baseline" / "authoring_run.json"
+                    ).read_bytes() != baseline_text.encode():
+                        raise GoldLabError(
+                            "experiment_custody_failed", "staged baseline changed"
+                        )
                 promote_staged_directory(staged, destination)
                 staged = None
         finally:

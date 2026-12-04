@@ -275,6 +275,7 @@ class GoldLabLedger:
                 campaign_id=campaign.campaign_id,
                 workspace_id=campaign.workspace_id,
                 snapshot_id=campaign.snapshot_id,
+                experiment_sha256=campaign.experiment_sha256,
                 chunk_set_id=campaign.chunk_set_id,
                 authoring_run_id=campaign.baseline_authoring_run_id,
                 case_id=case_id,
@@ -336,7 +337,9 @@ class GoldLabLedger:
             baseline_authoring_run_id=campaign.baseline_authoring_run_id,
             baseline_sha256=campaign.baseline_sha256,
         )
-        return self._list_records_with_authority(cid, campaign=campaign, baseline=baseline)
+        return self._list_records_with_authority(
+            cid, campaign=campaign, baseline=baseline
+        )
 
     def _list_records_with_authority(
         self,

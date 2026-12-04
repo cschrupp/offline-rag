@@ -24,11 +24,52 @@ type Effect = {
   delta: number | null;
   count: number;
 };
+type MetricSummary = {
+  successful: Effect;
+  failure_adjusted: Effect;
+  population: number;
+  missing_pairs: number;
+  failed_pairs: number;
+  metric_ineligible_pairs: number;
+};
+
+type ArmObservation = {
+  execution: string;
+  assembly: string;
+  returned: number;
+  judged: number;
+  cost_ms: number | null;
+  cost_provenance: string | null;
+  cost_basis: string | null;
+};
+
 type Result = {
+  result_id: string;
   seal_id: string;
   baseline_arm: string;
   candidate_arm: string;
-  ndcg_at_1: { successful: Effect; failure_adjusted: Effect; population: number };
+  ndcg_at_1: MetricSummary;
+  mrr: MetricSummary;
+  metrics: Record<string, MetricSummary>;
+  ndcg_at_1_by_family: Record<string, MetricSummary>;
+  family_effect: Record<"successful" | "failure_adjusted", { delta: number | null; units: number }>;
+  linked_cluster_effect: Result["family_effect"];
+  population: { queries: number; unsupported: number; excluded: number };
+  cost_comparisons: {
+    provenance: string;
+    basis: string;
+    pairs: number;
+    baseline_ms: number;
+    candidate_ms: number;
+  }[];
+  queries: {
+    query_id: string;
+    family_id: string;
+    unsupported: boolean;
+    excluded: boolean;
+    requirements: { requirement_id: string; retrieved_support: string; packed_support: string }[];
+    arms: Record<string, ArmObservation>;
+  }[];
 };
 
 export function GoldExperimentResults({ campaignId }: { campaignId: string }) {
@@ -53,6 +94,24 @@ export function GoldExperimentResults({ campaignId }: { campaignId: string }) {
         baseline_arm: baseline, candidate_arm: candidate,
       })}`,
     ),
+  });
+  const disposition = useMutation({
+    mutationFn: ({ data, result }: { data: FormData; result: Result }) =>
+      apiRequest<{ disposition_id: string }>(
+        `${endpoint}/${encodeURIComponent(result.seal_id)}/dispositions`,
+        {
+          method: "POST",
+          json: {
+            reviewer: data.get("reviewer"),
+            recommendation: data.get("recommendation"),
+            rationale: data.get("rationale"),
+            compatibility_and_rollback: data.get("compatibility_and_rollback"),
+            result_id: result.result_id,
+            baseline_arm: result.baseline_arm,
+            candidate_arm: result.candidate_arm,
+          },
+        },
+      ),
   });
   const result = comparison.data;
   const successful = result?.ndcg_at_1.successful;
@@ -104,6 +163,65 @@ export function GoldExperimentResults({ campaignId }: { campaignId: string }) {
           <p>Successful pairs: {successful.count} of {result.ndcg_at_1.population}</p>
           <p>Candidate minus baseline: {successful.delta ?? "Unavailable"}</p>
           <p>Failure-adjusted difference: {result.ndcg_at_1.failure_adjusted.delta ?? "Unavailable"}</p>
+          <p>Result identity <code>{result.result_id}</code></p>
+          <p>{result.population.queries} queries · {result.population.unsupported} unsupported controls · {result.population.excluded} excluded</p>
+          <p>Equal-weight family difference {result.family_effect.successful.delta ?? "Unavailable"} across {result.family_effect.successful.units} units.</p>
+          <p>Linked-evidence sensitivity {result.linked_cluster_effect.successful.delta ?? "Unavailable"} across {result.linked_cluster_effect.successful.units} units.</p>
+          <h3>Comparable retrieval cost</h3>
+          {result.cost_comparisons.length ? result.cost_comparisons.map((cost) => (
+            <p key={`${cost.provenance}-${cost.basis}`}>
+              {cost.basis} ({cost.provenance}, {cost.pairs} pairs) · {result.baseline_arm} {cost.baseline_ms.toFixed(1)} ms · {result.candidate_arm} {cost.candidate_ms.toFixed(1)} ms
+            </p>
+          )) : <p>No comparable paired costs were recorded.</p>}
+          <details>
+            <summary>Paired retrieval metrics</summary>
+            <table>
+              <thead><tr><th>Metric</th><th>Successful difference</th><th>Failure-adjusted difference</th><th>Successful pairs</th><th>Missing</th><th>Failed</th><th>Ineligible</th></tr></thead>
+              <tbody>{Object.entries({ MRR: result.mrr, ...result.metrics }).map(([name, metric]) => (
+                <tr key={name}><th scope="row">{name}</th><td>{metric.successful.delta ?? "Unavailable"}</td><td>{metric.failure_adjusted.delta ?? "Unavailable"}</td><td>{metric.successful.count} / {metric.population}</td><td>{metric.missing_pairs}</td><td>{metric.failed_pairs}</td><td>{metric.metric_ineligible_pairs}</td></tr>
+              ))}</tbody>
+            </table>
+          </details>
+          <details>
+            <summary>Family-level effects</summary>
+            <ul>{Object.entries(result.ndcg_at_1_by_family).map(([family, metric]) => (
+              <li key={family}>{family} · nDCG@1 difference {metric.successful.delta ?? "Unavailable"} · {metric.successful.count} / {metric.population} successful pairs</li>
+            ))}</ul>
+          </details>
+          <details>
+            <summary>Query completeness, evidence and cost</summary>
+            <ul>{result.queries.map((query) => (
+              <li key={query.query_id}>
+                {query.query_id} · {query.family_id}{query.unsupported ? " · unsupported control" : ""}{query.excluded ? " · excluded" : ""}
+                <ul>{Object.entries(query.arms).map(([arm, observation]) => (
+                  <li key={arm}>{arm} · execution {observation.execution} · assembly {observation.assembly} · {observation.judged} / {observation.returned} returned passages judged · {observation.cost_ms === null ? "cost unavailable" : `${observation.cost_ms.toFixed(1)} ms (${observation.cost_provenance}, ${observation.cost_basis})`}</li>
+                ))}</ul>
+                {query.requirements.map((requirement) => (
+                  <p key={requirement.requirement_id}>{requirement.requirement_id} · retrieved support {requirement.retrieved_support} · packed support {requirement.packed_support}</p>
+                ))}
+              </li>
+            ))}</ul>
+          </details>
+          <details key={result.result_id} onToggle={(event) => { if (event.currentTarget.open) disposition.reset(); }}>
+            <summary>Record configuration recommendation</summary>
+            <form className="stack" onSubmit={(event) => {
+              event.preventDefault();
+              disposition.mutate({ data: new FormData(event.currentTarget), result });
+            }}>
+              <label>Reviewer <input name="reviewer" required maxLength={128} /></label>
+              <label>Recommendation <select name="recommendation" required defaultValue="">
+                <option value="" disabled>Select a recommendation</option>
+                <option value="retain_baseline">Retain baseline</option>
+                <option value="qualify_candidate">Advance candidate for qualification</option>
+                <option value="inconclusive">Inconclusive</option>
+              </select></label>
+              <label>Rationale, quality and cost caveats <textarea name="rationale" required maxLength={4096} /></label>
+              <label>Compatibility and rollback implications <textarea name="compatibility_and_rollback" required maxLength={4096} /></label>
+              <Button type="submit" disabled={disposition.isPending}>Record recommendation</Button>
+              {disposition.data ? <p>Recorded <code>{disposition.data.disposition_id}</code></p> : null}
+              {disposition.error ? <p role="alert">{goldLabErrorMessage(disposition.error)}</p> : null}
+            </form>
+          </details>
         </>
       ) : null}
     </section>

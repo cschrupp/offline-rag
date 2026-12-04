@@ -450,6 +450,10 @@ class GoldLabMutationService:
             if self._under_lease_hook is not None:
                 self._under_lease_hook()
 
+            if campaign.experiment_review_hold:
+                raise GoldLabError(
+                    "experiment_review_held", "expert review is held for qualification"
+                )
             request_fingerprint = request_fingerprint_factory(campaign)
             records = self.ledger.list_records(cid)
             # Duplicate-key fail-closed on every supported mutation path.

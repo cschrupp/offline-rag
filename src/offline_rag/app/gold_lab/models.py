@@ -164,7 +164,7 @@ class GoldProject(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     project_id: NonEmptyStr
-    workspace_id: NonEmptyStr
+    workspace_id: NonEmptyStr | None
     title: NonEmptyStr
     description: str = ""
     project_type: GoldProjectType
@@ -181,7 +181,9 @@ class GoldProject(BaseModel):
 
     @field_validator("workspace_id")
     @classmethod
-    def _workspace_id_safe(cls, value: str) -> str:
+    def _workspace_id_safe(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
         text = value.strip()
         if not text or "/" in text or "\\" in text or ".." in text:
             raise ValueError("invalid workspace_id")
@@ -193,8 +195,8 @@ class GoldCampaign(BaseModel):
 
     campaign_id: NonEmptyStr
     project_id: NonEmptyStr
-    workspace_id: NonEmptyStr
-    snapshot_id: NonEmptyStr
+    workspace_id: NonEmptyStr | None
+    snapshot_id: NonEmptyStr | None
     chunk_set_id: NonEmptyStr
     corpus_id: NonEmptyStr
     corpus_name: NonEmptyStr
@@ -202,9 +204,25 @@ class GoldCampaign(BaseModel):
     baseline_authoring_run_id: NonEmptyStr
     baseline_sha256: NonEmptyStr
     experiment_sha256: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
-    workspace_revision_at_creation: int = Field(ge=1)
+    experiment_review_hold: bool = Field(default=False, exclude_if=lambda v: not v)
+    workspace_revision_at_creation: int | None = Field(ge=1)
     created_at: datetime
     status: GoldCampaignStatus = GoldCampaignStatus.OPEN
+
+    @model_validator(mode="after")
+    def _require_source_binding(self) -> GoldCampaign:
+        native = (
+            self.workspace_id,
+            self.snapshot_id,
+            self.workspace_revision_at_creation,
+        )
+        if all(item is not None for item in native):
+            return self
+        if any(item is not None for item in native) or self.experiment_sha256 is None:
+            raise ValueError(
+                "campaign requires a complete workspace or sealed historical binding"
+            )
+        return self
 
     @field_validator("campaign_id")
     @classmethod
@@ -466,8 +484,11 @@ class GoldLedgerRecord(BaseModel):
     task_id: NonEmptyStr
     project_id: NonEmptyStr
     campaign_id: NonEmptyStr
-    workspace_id: NonEmptyStr
-    snapshot_id: NonEmptyStr
+    workspace_id: NonEmptyStr | None
+    snapshot_id: NonEmptyStr | None
+    experiment_sha256: str | None = Field(
+        default=None, pattern=r"^[a-f0-9]{64}$", exclude_if=lambda v: v is None
+    )
     chunk_set_id: NonEmptyStr
     authoring_run_id: NonEmptyStr
     case_id: NonEmptyStr
@@ -483,6 +504,18 @@ class GoldLedgerRecord(BaseModel):
     created_at: datetime
     supersedes_judgment_id: str | None = None
     payload: dict[str, Any]
+
+    @model_validator(mode="after")
+    def _require_source_binding(self) -> GoldLedgerRecord:
+        if self.workspace_id is not None and self.snapshot_id is not None:
+            return self
+        if (
+            self.workspace_id is not None
+            or self.snapshot_id is not None
+            or self.experiment_sha256 is None
+        ):
+            raise ValueError("ledger record lacks a complete source binding")
+        return self
 
     @field_validator("record_id")
     @classmethod

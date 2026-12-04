@@ -9,6 +9,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
@@ -36,7 +37,15 @@ from offline_rag.app.gold_lab.application import (
     translate_gold_lab_error,
 )
 from offline_rag.app.gold_lab.errors import GoldLabError
+from offline_rag.app.gold_lab.experiment import (
+    HistoricalExperiment,
+    WorkspaceExperiment,
+)
 from offline_rag.app.gold_lab.models import GoldProjectType
+from offline_rag.app.gold_lab.native_execution import (
+    execute_native_context_arms,
+    native_arm_fingerprint,
+)
 from offline_rag.app.gold_lab.store import GoldLabStore
 from offline_rag.app.runtime import ApplicationRuntime, ResourceFactories
 from offline_rag.app.workspace.models import (
@@ -82,6 +91,12 @@ EXPECTED_ROUTES = {
 }
 
 EXPERIMENT_ROUTES = {
+    (
+        "POST",
+        "/v1/gold-lab/campaigns/{campaign_id}/scientific-seals/{seal_id}/dispositions",
+    ),
+    ("POST", "/v1/gold-lab/historical-projects"),
+    ("POST", "/v1/gold-lab/projects/{project_id}/historical-experiments"),
     ("POST", "/v1/gold-lab/projects/{project_id}/workspace-experiments"),
     ("GET", "/v1/gold-lab/campaigns/{campaign_id}/scientific-seals"),
     ("POST", "/v1/gold-lab/campaigns/{campaign_id}/scientific-seals"),
@@ -725,8 +740,14 @@ def test_rfc3339_z_normalizes_non_utc_aware_datetime() -> None:
     assert "-04:00" not in rfc3339_z(value)
 
 
-def test_native_saved_experiment_can_resume_and_score_its_completed_seal(
+@pytest.mark.parametrize(
+    ("historical", "last_grade"), [(False, 2), (True, 2), (True, 0)]
+)
+def test_saved_experiment_can_resume_and_score_its_completed_seal(
     tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    historical: bool,
+    last_grade: int,
 ) -> None:
     with _ready_client(tmp_path) as (client, ctx):
         settings = ctx["settings"]
@@ -754,7 +775,9 @@ def test_native_saved_experiment_can_resume_and_score_its_completed_seal(
                 "literal_query": text,
                 "query_sha256": hashlib.sha256(text.encode()).hexdigest(),
                 "answerable": True,
-                "equivalence_authority": "fixture expert confirmed identical information need",
+                "information_need_sha256": hashlib.sha256(
+                    b"fixture offline RAG definition"
+                ).hexdigest(),
                 "rankings": {
                     arm: {
                         "state": "completed",
@@ -798,13 +821,148 @@ def test_native_saved_experiment_can_resume_and_score_its_completed_seal(
             "baseline_authoring_run_id": baseline.authoring_run_id,
             "experiment": experiment,
         }
-        invalid = client.post(
-            url, json={**body, "experiment": {**experiment, "workspace_revision": 9}}
+        pid = ctx["project_id"]
+        if historical:
+            created = client.post(
+                "/v1/gold-lab/historical-projects", json={"title": "Historical fixture"}
+            )
+            assert created.status_code == 201, created.text
+            pid = created.json()["project_id"]
+            for part in ("workspace_id", "workspace_revision", "snapshot_id"):
+                del experiment[part]
+            experiment["corpus_name"] = ctx.get("corpus_name", CORPUS_NAME)
+            experiment["schema_version"] = "gold-lab-historical-experiment-v1"
+            url = f"/v1/gold-lab/projects/{pid}/historical-experiments"
+            body = {
+                "baseline": baseline.model_dump(mode="json"),
+                "experiment": experiment,
+            }
+        else:
+            invalid = client.post(
+                url,
+                json={**body, "experiment": {**experiment, "workspace_revision": 9}},
+            )
+            assert invalid.status_code == 409
+        assert client.post(url, json=body).status_code == 422
+        draft = (
+            HistoricalExperiment if historical else WorkspaceExperiment
+        ).model_validate(experiment)
+        if not historical:
+            runtime_calls = []
+            binding = SimpleNamespace(
+                snapshot_id=draft.snapshot_id,
+                corpus_id=draft.corpus_id,
+                chunk_set_id=draft.chunk_set_id,
+                dense_index_id=draft.dense_index_id,
+                lexical_index_id=draft.lexical_index_id,
+                embedding_config_hash="embedding",
+                lexical_config_hash="lexical",
+                fusion_config_hash="fusion",
+                reranker_config_hash="reranker",
+                context_config_hash="context",
+                source_name_by_document_id=lambda: {DOC_ID: "fixture.pdf"},
+            )
+
+            def assemble(query, *, document_ids):
+                runtime_calls.append((query, document_ids))
+                return SimpleNamespace(
+                    query=query,
+                    dense_index_id=binding.dense_index_id,
+                    lexical_index_id=binding.lexical_index_id,
+                    context_config_hash="context",
+                    assembled_text="Fixture context",
+                    metadata={
+                        "chunk_set_id": binding.chunk_set_id,
+                        "corpus_id": binding.corpus_id,
+                        "latency_ms": {"total": 12},
+                        "reranked_candidate_scores": [
+                            {"chunk_id": CHUNK_B, "score": 0.4}
+                        ],
+                    },
+                )
+
+            handle = SimpleNamespace(
+                settings=settings, binding=binding, assemble_scoped_context=assemble
+            )
+            native = draft.model_dump()
+            native["arms"][0].update(
+                method="hybrid-rerank",
+                configuration_sha256=native_arm_fingerprint(handle),
+                requested_depth=settings.context.anchor_k,
+            )
+            for entry in native["queries"]:
+                entry["rankings"]["A"] = {
+                    "state": "missing",
+                    "requested_depth": settings.context.anchor_k,
+                }
+            native_package = WorkspaceExperiment.model_validate(native)
+            with pytest.raises(ValueError, match="binding or configuration"):
+                execute_native_context_arms(
+                    native_package.model_copy(update={"snapshot_id": "different"}),
+                    {"A": handle},
+                )
+            assert runtime_calls == []
+            executed = execute_native_context_arms(native_package, {"A": handle})
+            assert runtime_calls == [
+                (entry.literal_query, frozenset({DOC_ID})) for entry in draft.queries
+            ]
+            assert executed.queries[0].rankings["A"].scores == (0.4,)
+            assert executed.queries[0].rankings["A"].packed_context_sha256 == (
+                hashlib.sha256(b"Fixture context").hexdigest()
+            )
+            execute_native_context_arms(executed, {"A": handle})
+            assert len(runtime_calls) == 2
+
+        receipt = {
+            "schema_version": "gold-lab-equivalence-v1",
+            "reviewer": "Fixture expert",
+            "decision_id": "fixture-review-1",
+            "scope_sha256": draft.scope_digest(),
+            "review_group_id": "draft_reviewable",
+            "information_need_sha256": draft.queries[0].information_need_sha256,
+            "query_sha256_by_id": {q.query_id: q.query_sha256 for q in draft.queries},
+        }
+        authority = paths.gold_lab / "equivalence-authority"
+        authority.mkdir()
+        raw = json.dumps(receipt).encode()
+        receipt_id = hashlib.sha256(raw).hexdigest()
+        for q in experiment["queries"]:
+            q["equivalence_receipt_sha256"] = receipt_id
+        assert (
+            client.post(url, json=body).status_code == 422
+        )  # client named an unprovisioned receipt
+        (authority / f"{receipt_id}.json").write_bytes(raw)
+        experiment["queries"][1]["information_need_sha256"] = "b" * 64
+        assert client.post(url, json=body).status_code == 422
+        experiment["queries"][1]["information_need_sha256"] = draft.queries[
+            0
+        ].information_need_sha256
+
+        service = ctx["runtime"].gold_lab.campaigns
+        original_create = service.create_campaign
+        manifest_path = paths.index_manifests / "denseindex_16fd.json"
+        original = manifest_path.read_bytes()
+
+        def create_during_drift(**kwargs):
+            return original_create(
+                **kwargs,
+                after_stage=lambda: manifest_path.write_bytes(original + b"\n"),
+            )
+
+        with monkeypatch.context() as patch:
+            patch.setattr(service, "create_campaign", create_during_drift)
+            assert client.post(url, json=body).status_code == 422
+        manifest_path.write_bytes(original)
+        assert (
+            client.get(f"/v1/gold-lab/projects/{pid}/campaigns").json()["campaigns"]
+            == []
         )
-        assert invalid.status_code == 409
         admission = client.post(url, json=body)
         assert admission.status_code == 201, admission.text
         cid = admission.json()["campaign_id"]
+        if historical:
+            assert admission.json()["workspace_id"] is None
+            assert admission.json()["snapshot_id"] is None
         assert client.post(url, json=body).json()["campaign_id"] == cid
         endpoint = f"/v1/gold-lab/campaigns/{cid}"
         assert client.post(f"{endpoint}/export").status_code == 409
@@ -865,8 +1023,8 @@ def test_native_saved_experiment_can_resume_and_score_its_completed_seal(
         )
         grade = resumed.post(
             f"{endpoint}/tasks/{tasks[CHUNK_A]}/relevance",
-            json={"relevance": 2},
-            headers={"Idempotency-Key": "grade-positive"},
+            json={"relevance": last_grade},
+            headers={"Idempotency-Key": "final-grade"},
         )
         assert grade.status_code == 200, grade.text
         assert resumed.post(f"{endpoint}/close").status_code == 200
@@ -875,18 +1033,60 @@ def test_native_saved_experiment_can_resume_and_score_its_completed_seal(
         )
         assert sealed.status_code == 201, sealed.text
         completed = sealed.json()
-        assert completed["completed"] and completed["dataset_id"]
+        assert completed["completed"]
+        assert bool(completed["dataset_id"]) == bool(last_grade)
         result = resumed.get(
             f"{endpoint}/scientific-seals/{completed['seal_id']}/results?baseline_arm=A&candidate_arm=B"
         )
         assert result.status_code == 200, result.text
         successful = result.json()["ndcg_at_1"]["successful"]
+        if not last_grade:
+            assert successful["count"] == 0
+            assert successful["delta"] is None
+            assert result.json()["ndcg_at_1"]["metric_ineligible_pairs"] == 2
+            assert not (seal_dir / completed["seal_id"] / "dataset").exists()
+            return
         assert successful == {
             "baseline_mean": 0,
             "candidate_mean": 0.5,
             "delta": 0.5,
             "count": 2,
         }
+
+        assert "ndcg@5" not in result.json()["metrics"]
+        assert result.json()["family_effect"]["successful"]["delta"] == 0.5
+        disposition_url = (
+            f"{endpoint}/scientific-seals/{completed['seal_id']}/dispositions"
+        )
+        disposition = {
+            "baseline_arm": "A",
+            "candidate_arm": "B",
+            "result_id": result.json()["result_id"],
+            "reviewer": "Fixture scientist",
+            "recommendation": "inconclusive",
+            "rationale": "Two synthetic queries",
+            "compatibility_and_rollback": "Keep the existing policy",
+        }
+        assert (
+            resumed.post(
+                disposition_url,
+                json={**disposition, "result_id": "goldresult_" + "0" * 64},
+            ).status_code
+            == 409
+        )
+        recorded = resumed.post(disposition_url, json=disposition)
+        assert recorded.status_code == 201, recorded.text
+        assert resumed.post(disposition_url, json=disposition).json() == recorded.json()
+
+        positive_file = seal_dir / completed["seal_id"] / "dataset" / "cases.jsonl"
+        content = positive_file.read_bytes()
+        positive_file.unlink()
+        result_url = f"{endpoint}/scientific-seals/{completed['seal_id']}/results?baseline_arm=A&candidate_arm=B"
+        assert resumed.get(result_url).status_code != 200
+        positive_file.write_bytes(content + b"\n")
+        assert resumed.get(result_url).status_code != 200
+        positive_file.write_bytes(content)
+        assert resumed.get(result_url).status_code == 200
 
         # The ranking adapter cannot consume a redirected or changed dependency.
         idx = settings.paths.index_manifests / "denseindex_16fd.json"

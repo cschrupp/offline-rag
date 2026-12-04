@@ -62,7 +62,10 @@ def _assert_case_pristine(case: SilverCase) -> None:
             "baseline_human_state_present",
             f"case {case.draft_case_id} has query_override",
         )
-    if review.category_override.is_overridden or review.category_override.value is not None:
+    if (
+        review.category_override.is_overridden
+        or review.category_override.value is not None
+    ):
         raise GoldLabError(
             "baseline_human_state_present",
             f"case {case.draft_case_id} has category_override",
@@ -249,12 +252,17 @@ def resolve_ledger_task_id(
         )
 
     if record_type == "auxiliary_preference":
-        if not isinstance(preferred_chunk_id, str) or not isinstance(other_chunk_id, str):
+        if not isinstance(preferred_chunk_id, str) or not isinstance(
+            other_chunk_id, str
+        ):
             raise GoldLabError(
                 "auxiliary_pair_required",
                 "auxiliary_preference requires preferred/other chunk ids",
             )
-        if preferred_chunk_id not in candidate_ids or other_chunk_id not in candidate_ids:
+        if (
+            preferred_chunk_id not in candidate_ids
+            or other_chunk_id not in candidate_ids
+        ):
             raise GoldLabError(
                 "ledger_candidate_not_in_case",
                 f"auxiliary pair not in case {case_id} pool",
@@ -286,6 +294,7 @@ def assert_campaign_ledger_provenance(
         ("project_id", record.project_id, campaign.project_id),
         ("workspace_id", record.workspace_id, campaign.workspace_id),
         ("snapshot_id", record.snapshot_id, campaign.snapshot_id),
+        ("experiment_sha256", record.experiment_sha256, campaign.experiment_sha256),
         ("chunk_set_id", record.chunk_set_id, campaign.chunk_set_id),
         (
             "authoring_run_id",

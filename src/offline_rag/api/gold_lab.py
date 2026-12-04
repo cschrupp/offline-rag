@@ -11,9 +11,13 @@ from pydantic import BaseModel, ConfigDict, Field, Strict, field_validator
 from offline_rag.api.workspace_views import operation_view
 from offline_rag.app.errors import AppError, ErrorCode, SafeErrorDetails
 from offline_rag.app.gold_lab.application import GoldLabApplicationService
-from offline_rag.app.gold_lab.experiment import WorkspaceExperiment
+from offline_rag.app.gold_lab.experiment import (
+    HistoricalExperiment,
+    WorkspaceExperiment,
+)
 from offline_rag.app.gold_lab.quick_play import QuickPlayAction, QuickPlayService
 from offline_rag.app.runtime import ApplicationRuntime
+from offline_rag.gold_authoring.models import GoldAuthoringRun
 
 router = APIRouter(prefix="/v1/gold-lab", tags=["gold-lab"])
 
@@ -441,4 +445,63 @@ def experiment_results(
 ) -> dict[str, Any]:
     return _gold(request).compare_experiment(
         campaign_id, seal_id, baseline_arm, candidate_arm
+    )
+
+
+class ExperimentDispositionRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    baseline_arm: str = Field(min_length=1, max_length=64)
+    candidate_arm: str = Field(min_length=1, max_length=64)
+    result_id: str = Field(pattern=r"^goldresult_[0-9a-f]{64}$")
+    reviewer: str = Field(min_length=1, max_length=128)
+    recommendation: Literal["retain_baseline", "qualify_candidate", "inconclusive"]
+    rationale: str = Field(min_length=1, max_length=4096)
+    compatibility_and_rollback: str = Field(min_length=1, max_length=4096)
+
+
+@router.post(
+    "/campaigns/{campaign_id}/scientific-seals/{seal_id}/dispositions", status_code=201
+)
+def record_experiment_disposition(
+    request: Request, campaign_id: str, seal_id: str, body: ExperimentDispositionRequest
+) -> dict[str, Any]:
+    return _gold(request).record_experiment_disposition(
+        campaign_id,
+        seal_id,
+        baseline_arm=body.baseline_arm,
+        candidate_arm=body.candidate_arm,
+        result_id=body.result_id,
+        decision=body.model_dump(
+            exclude={"baseline_arm", "candidate_arm", "result_id"}
+        ),
+    )
+
+
+class HistoricalProjectRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    title: str = Field(min_length=1, max_length=256)
+
+
+class HistoricalExperimentAdmissionRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    baseline: GoldAuthoringRun
+    experiment: HistoricalExperiment
+
+
+@router.post("/historical-projects", status_code=201)
+def create_historical_project(
+    request: Request, body: HistoricalProjectRequest
+) -> dict[str, Any]:
+    return _gold(request).create_historical_project(body.title)
+
+
+@router.post("/projects/{project_id}/historical-experiments", status_code=201)
+def admit_historical_experiment(
+    request: Request, project_id: str, body: HistoricalExperimentAdmissionRequest
+) -> dict[str, Any]:
+    return _gold(request).admit_historical_experiment(
+        project_id, body.baseline, body.experiment
     )

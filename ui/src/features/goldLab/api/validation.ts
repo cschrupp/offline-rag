@@ -72,7 +72,7 @@ export function validateGoldProject(
   if (!isNonEmptyString(row.project_id)) {
     throw unexpectedResponse(`${label} is missing project_id.`);
   }
-  if (!isNonEmptyString(row.workspace_id)) {
+  if (row.workspace_id !== null && !isNonEmptyString(row.workspace_id)) {
     throw unexpectedResponse(`${label} is missing workspace_id.`);
   }
   if (!isString(row.title)) {
@@ -108,7 +108,7 @@ export function validateGoldProject(
   }
   return {
     project_id: row.project_id,
-    workspace_id: row.workspace_id,
+    workspace_id: row.workspace_id === null ? null : row.workspace_id as string,
     title: row.title,
     description: row.description,
     project_type: row.project_type,
@@ -211,13 +211,14 @@ export function validateGoldCampaign(
   if (!isNonEmptyString(row.project_id)) {
     throw unexpectedResponse(`${label} is missing project_id.`);
   }
-  if (!isNonEmptyString(row.workspace_id)) {
+  const historical = row.is_experiment === true && row.workspace_id === null;
+  if (!isNonEmptyString(row.workspace_id) && !historical) {
     throw unexpectedResponse(`${label} is missing workspace_id.`);
   }
   if (row.project_type !== "benchmark" && row.project_type !== "improvement") {
     throw unexpectedResponse(`${label} has an invalid project_type.`);
   }
-  if (!isNonEmptyString(row.snapshot_id)) {
+  if (historical ? row.snapshot_id !== null : !isNonEmptyString(row.snapshot_id)) {
     throw unexpectedResponse(`${label} is missing snapshot_id.`);
   }
   if (!isNonEmptyString(row.chunk_set_id)) {
@@ -232,7 +233,7 @@ export function validateGoldCampaign(
   if (!isNonEmptyString(row.baseline_authoring_run_id)) {
     throw unexpectedResponse(`${label} is missing baseline_authoring_run_id.`);
   }
-  if (!isPositiveInt(row.workspace_revision_at_creation)) {
+  if (historical ? row.workspace_revision_at_creation !== null : !isPositiveInt(row.workspace_revision_at_creation)) {
     throw unexpectedResponse(
       `${label} has an invalid workspace_revision_at_creation.`,
     );
@@ -262,14 +263,14 @@ export function validateGoldCampaign(
   return {
     campaign_id: row.campaign_id,
     project_id: row.project_id,
-    workspace_id: row.workspace_id,
+    workspace_id: historical ? null : row.workspace_id as string,
     project_type: row.project_type,
-    snapshot_id: row.snapshot_id,
+    snapshot_id: historical ? null : row.snapshot_id as string,
     chunk_set_id: row.chunk_set_id,
     corpus_id: row.corpus_id,
     corpus_name: row.corpus_name,
     baseline_authoring_run_id: row.baseline_authoring_run_id,
-    workspace_revision_at_creation: row.workspace_revision_at_creation,
+    workspace_revision_at_creation: historical ? null : row.workspace_revision_at_creation as number,
     ...(row.is_experiment === true ? { is_experiment: true } : {}),
     status: row.status,
     created_at: row.created_at,

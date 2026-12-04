@@ -5,13 +5,17 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+from collections import defaultdict
 from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
 from offline_rag.app.gold_lab.artifact_reads import read_confined_artifact
 from offline_rag.app.gold_lab.errors import GoldLabError
-from offline_rag.app.gold_lab.experiment import WorkspaceExperiment
+from offline_rag.app.gold_lab.experiment import (
+    HistoricalExperiment,
+    WorkspaceExperiment,
+)
 from offline_rag.app.gold_lab.experiment_scoring import (
     EffectiveGrade,
     QueryJudgmentBasis,
@@ -57,7 +61,9 @@ class ExperimentSealService:
         self.mutations = mutations
         self.settings = mutations.settings
 
-    def _experiment(self, campaign: GoldCampaign) -> WorkspaceExperiment:
+    def _experiment(
+        self, campaign: GoldCampaign
+    ) -> WorkspaceExperiment | HistoricalExperiment:
         if campaign.experiment_sha256 is None:
             raise GoldLabError(
                 "experiment_missing", "this is not an experiment campaign"
@@ -68,9 +74,31 @@ class ExperimentSealService:
             )
             if _digest(raw) != campaign.experiment_sha256:
                 raise ValueError("experiment custody digest mismatch")
-            experiment = WorkspaceExperiment.model_validate_json(raw)
+            if campaign.workspace_id is None:
+                experiment = HistoricalExperiment.model_validate_json(raw)
+                if experiment.corpus_name != campaign.corpus_name:
+                    raise ValueError("historical campaign corpus mismatch")
+            else:
+                experiment = WorkspaceExperiment.model_validate_json(raw)
+                if (
+                    experiment.workspace_id,
+                    experiment.workspace_revision,
+                    experiment.snapshot_id,
+                ) != (
+                    campaign.workspace_id,
+                    campaign.workspace_revision_at_creation,
+                    campaign.snapshot_id,
+                ):
+                    raise ValueError("workspace publication mismatch")
+            if (experiment.corpus_id, experiment.chunk_set_id) != (
+                campaign.corpus_id,
+                campaign.chunk_set_id,
+            ):
+                raise ValueError("experiment corpus lineage mismatch")
             experiment.verify_index_manifests(self.settings)
-        except (ValueError, OSError) as exc:
+            experiment.verify_equivalence(self.settings)
+            experiment.verify_saved_records(self.settings)
+        except (KeyError, TypeError, ValueError, OSError) as exc:
             raise GoldLabError(
                 "experiment_custody_failed", "execution custody failed"
             ) from exc
@@ -80,6 +108,11 @@ class ExperimentSealService:
         with GoldLabCampaignLease(self.settings, campaign_id):
             campaign = self.mutations.store.get_campaign(campaign_id)
             experiment = self._experiment(campaign)
+            if campaign.experiment_review_hold:
+                raise GoldLabError(
+                    "experiment_review_held",
+                    "scientific campaign is held for qualification",
+                )
             state = self.mutations.load_effective_state(campaign_id)
             watermark = state.records[-1].sequence if state.records else 0
             if watermark != expected_watermark:
@@ -164,6 +197,14 @@ class ExperimentSealService:
                         cases=positive,
                     ),
                 )
+            dataset_files = None
+            if meta is not None:
+                dataset_files = {
+                    "meta.json": meta.model_dump_json().encode(),
+                    "cases.jsonl": "".join(
+                        case.model_dump_json() + "\n" for case in positive
+                    ).encode(),
+                }
             projection = projection_text(project_authoring_run(state)).encode()
             companion = {
                 "schema_version": "gold-lab-scientific-seal-v1",
@@ -177,6 +218,11 @@ class ExperimentSealService:
                     key: [asdict(g) for g in value] for key, value in grades.items()
                 },
                 "dataset_id": meta.dataset_id if meta is not None else None,
+                "dataset_files": (
+                    {name: _digest(raw) for name, raw in dataset_files.items()}
+                    if dataset_files is not None
+                    else None
+                ),
             }
             encoded = _json_bytes(companion)
             seal_id = scientific_seal_id(
@@ -191,14 +237,11 @@ class ExperimentSealService:
             def populate(staged: Path) -> None:
                 atomic_write_text(staged / "projection.json", projection.decode())
                 atomic_write_text(staged / "companion.json", encoded.decode())
-                if meta is not None:
+                if meta is not None and dataset_files is not None:
                     dataset = staged / "dataset"
                     dataset.mkdir()
-                    atomic_write_text(dataset / "meta.json", meta.model_dump_json())
-                    atomic_write_text(
-                        dataset / "cases.jsonl",
-                        "".join(case.model_dump_json() + "\n" for case in positive),
-                    )
+                    for name, raw in dataset_files.items():
+                        atomic_write_text(dataset / name, raw.decode())
                     if load_gold_dataset(dataset).dataset_id != meta.dataset_id:
                         raise ValueError("scientific seal dataset failed validation")
 
@@ -257,6 +300,48 @@ class ExperimentSealService:
                 != seal_id
             ):
                 raise ValueError("seal digest mismatch")
+            declared = companion["dataset_id"]
+            files = companion["dataset_files"]
+            if declared is None:
+                if files is not None or (root / relative / "dataset").exists():
+                    raise ValueError(
+                        "seal declares no positive dataset but has dataset artifacts"
+                    )
+            else:
+                if not isinstance(files, dict) or set(files) != {
+                    "meta.json",
+                    "cases.jsonl",
+                }:
+                    raise ValueError(
+                        "declared positive dataset requires a complete file manifest"
+                    )
+                raw = {
+                    name: read_confined_artifact(root, f"{relative}/dataset/{name}")
+                    for name in files
+                }
+                if any(_digest(data) != files[name] for name, data in raw.items()):
+                    raise ValueError("registered dataset byte digest mismatch")
+                meta = GoldDatasetMeta.model_validate_json(raw["meta.json"])
+                cases = [
+                    GoldCase.model_validate_json(line)
+                    for line in raw["cases.jsonl"].splitlines()
+                ]
+                if (
+                    not cases
+                    or any(not case.quality_eligible for case in cases)
+                    or len({case.id for case in cases}) != len(cases)
+                    or meta.dataset_id != declared
+                    or (meta.corpus_id, meta.corpus_name, meta.chunk_set_id)
+                    != (campaign.corpus_id, campaign.corpus_name, campaign.chunk_set_id)
+                    or compute_gold_dataset_id(
+                        chunk_set_id=meta.chunk_set_id,
+                        corpus_id=meta.corpus_id,
+                        corpus_name=meta.corpus_name,
+                        cases=cases,
+                    )
+                    != declared
+                ):
+                    raise ValueError("registered positive dataset identity mismatch")
         except (OSError, ValueError, KeyError) as exc:
             raise GoldLabError(
                 "experiment_seal_invalid", "scientific seal unavailable"
@@ -280,13 +365,58 @@ class ExperimentSealService:
             )
 
         pairs = []
+        families = defaultdict(list)
+        clusters = {}
+        rows = []
+        cost_pairs = defaultdict(list)
         for query in experiment.queries:
-            if (
-                not query.answerable
-                or query.review_group_id in companion["excluded_groups"]
-            ):
-                continue
             group = query.review_group_id
+            excluded = group in companion["excluded_groups"]
+            judgments = [
+                EffectiveGrade(**item) for item in companion["grades"].get(group, [])
+            ]
+            judged_ids = {judgment.child_id for judgment in judgments}
+            row = {
+                "query_id": query.query_id,
+                "family_id": query.family_id,
+                "excluded": excluded,
+                "unsupported": not query.answerable,
+                "requirements": [
+                    {
+                        "requirement_id": requirement,
+                        "retrieved_support": "unknown",
+                        "packed_support": "unknown",
+                    }
+                    for requirement in query.requirement_ids
+                ],
+                "arms": {},
+            }
+            for arm in (baseline_arm, candidate_arm):
+                ranking = query.rankings[arm]
+                row["arms"][arm] = {
+                    "execution": ranking.state,
+                    "assembly": ranking.assembly_state,
+                    "returned": len(ranking.chunk_ids),
+                    "judged": sum(child in judged_ids for child in ranking.chunk_ids),
+                    "cost_ms": ranking.cost_ms,
+                    "cost_provenance": ranking.cost_provenance,
+                    "cost_basis": ranking.cost_basis,
+                }
+            left_cost = query.rankings[baseline_arm]
+            right_cost = query.rankings[candidate_arm]
+            if (
+                not excluded
+                and left_cost.state == right_cost.state == "completed"
+                and left_cost.cost_ms is not None
+                and right_cost.cost_ms is not None
+                and left_cost.cost_provenance == right_cost.cost_provenance
+                and left_cost.cost_basis == right_cost.cost_basis
+            ):
+                key = (left_cost.cost_provenance, left_cost.cost_basis)
+                cost_pairs[key].append((left_cost.cost_ms, right_cost.cost_ms))
+            rows.append(row)
+            if not query.answerable or excluded:
+                continue
             case: GoldCase = project_gold_case(
                 QueryJudgmentBasis(
                     query.query_id,
@@ -294,16 +424,54 @@ class ExperimentSealService:
                     query.answerable,
                     companion["group_children"].get(group, {}),
                 ),
-                [EffectiveGrade(**item) for item in companion["grades"].get(group, [])],
+                judgments,
             )
-            pairs.append(
-                score_saved_pair(
-                    case,
-                    baseline=query.rankings[baseline_arm],
-                    candidate=query.rankings[candidate_arm],
+            pair = score_saved_pair(
+                case,
+                baseline=query.rankings[baseline_arm],
+                candidate=query.rankings[candidate_arm],
+            )
+            row["ranking_metrics"] = {
+                "effective_depth": pair.common_depth,
+                "arms": {
+                    baseline_arm: asdict(pair.baseline),
+                    candidate_arm: asdict(pair.candidate),
+                },
+            }
+            pairs.append(pair)
+            families[query.family_id].append(pair)
+            clusters[query.family_id] = query.linked_cluster_id
+
+        summaries = {
+            family: asdict(summarize_paired_metric(population, metric="ndcg", cutoff=1))
+            for family, population in sorted(families.items())
+        }
+
+        def sensitivity(field: str, *, collapse: bool) -> dict[str, Any]:
+            values = defaultdict(list)
+            for family, summary in summaries.items():
+                delta = summary[field]["delta"]
+                if delta is not None:
+                    cluster = clusters[family] if collapse else None
+                    values[
+                        ("cluster", cluster) if cluster else ("family", family)
+                    ].append(delta)
+            means = [sum(entries) / len(entries) for entries in values.values()]
+            return {
+                "delta": sum(means) / len(means) if means else None,
+                "units": len(means),
+            }
+
+        common_cutoffs = pairs[0].common_cutoffs if pairs else ()
+        metrics = {}
+        for metric in ("ndcg", "recall", "precision", "hit_rate"):
+            for cutoff in common_cutoffs:
+                metrics[f"{metric}@{cutoff}"] = asdict(
+                    summarize_paired_metric(pairs, metric=metric, cutoff=cutoff)
                 )
-            )
-        return {
+
+        payload = {
+            "schema_version": "gold-lab-experiment-comparison-v1",
             "seal_id": seal_id,
             "baseline_arm": baseline_arm,
             "candidate_arm": candidate_arm,
@@ -312,4 +480,65 @@ class ExperimentSealService:
                 summarize_paired_metric(pairs, metric="ndcg", cutoff=1)
             ),
             "mrr": asdict(summarize_paired_metric(pairs, metric="mrr")),
+            "metrics": metrics,
+            "ndcg_at_1_by_family": summaries,
+            "family_effect": {
+                key: sensitivity(key, collapse=False)
+                for key in ("successful", "failure_adjusted")
+            },
+            "linked_cluster_effect": {
+                key: sensitivity(key, collapse=True)
+                for key in ("successful", "failure_adjusted")
+            },
+            "population": {
+                "queries": len(rows),
+                "unsupported": sum(row["unsupported"] for row in rows),
+                "excluded": sum(row["excluded"] for row in rows),
+            },
+            "cost_comparisons": [
+                {
+                    "provenance": provenance,
+                    "basis": basis,
+                    "pairs": len(times),
+                    "baseline_ms": sum(left for left, _ in times) / len(times),
+                    "candidate_ms": sum(right for _, right in times) / len(times),
+                }
+                for (provenance, basis), times in sorted(cost_pairs.items())
+            ],
+            "queries": rows,
         }
+        payload["result_id"] = f"goldresult_{_digest(_json_bytes(payload))}"
+        return payload
+
+    def record_disposition(
+        self,
+        campaign_id: str,
+        seal_id: str,
+        *,
+        baseline_arm: str,
+        candidate_arm: str,
+        result_id: str,
+        decision: dict[str, str],
+    ) -> dict[str, Any]:
+        """Record an operator's scientific recommendation without applying it."""
+        result = self.compare(
+            campaign_id, seal_id, baseline_arm=baseline_arm, candidate_arm=candidate_arm
+        )
+        if result["result_id"] != result_id:
+            raise GoldLabError(
+                "experiment_binding_mismatch", "comparison identity changed"
+            )
+        record = {
+            "schema_version": "gold-lab-configuration-disposition-v1",
+            "result_id": result_id,
+            "seal_id": seal_id,
+            **decision,
+        }
+        digest = _digest(_json_bytes(record))
+        path = (
+            campaign_dir(self.settings, campaign_id)
+            / "configuration-dispositions"
+            / f"{digest}.json"
+        )
+        atomic_write_text(path, _json_bytes(record).decode())
+        return {**record, "disposition_id": f"golddisposition_{digest}"}

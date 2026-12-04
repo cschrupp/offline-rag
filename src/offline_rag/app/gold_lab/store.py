@@ -42,13 +42,14 @@ class GoldLabStore:
     def create_project(
         self,
         *,
-        workspace_id: str,
+        workspace_id: str | None,
         title: str,
         description: str = "",
         project_type: GoldProjectType | str,
         project_id: str | None = None,
     ) -> GoldProject:
-        WorkspaceStore(self.settings).get(workspace_id)
+        if workspace_id is not None:
+            WorkspaceStore(self.settings).get(workspace_id)
         pid = validate_project_id(project_id or new_project_id())
         project = GoldProject(
             project_id=pid,
@@ -143,7 +144,9 @@ class GoldLabStore:
         if not campaign_dir(self.settings, campaign_id).is_dir():
             raise GoldLabError("campaign_not_found", f"unknown campaign: {campaign_id}")
         try:
-            campaign = GoldCampaign.model_validate_json(path.read_text(encoding="utf-8"))
+            campaign = GoldCampaign.model_validate_json(
+                path.read_text(encoding="utf-8")
+            )
         except GoldLabError:
             raise
         except Exception as exc:

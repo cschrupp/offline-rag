@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
+from math import isfinite
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -23,6 +24,12 @@ class RecordedRanking(BaseModel):
     state: ExecutionState
     requested_depth: int = Field(strict=True, ge=1)
     chunk_ids: tuple[str, ...] = ()
+    scores: tuple[float, ...] | None = None
+    cost_ms: float | None = Field(default=None, ge=0, allow_inf_nan=False)
+    cost_provenance: Literal["measured", "derived"] | None = None
+    cost_basis: str | None = Field(default=None, max_length=1024)
+    packed_context_sha256: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
+    assembly_state: Literal["completed", "failed", "missing"] = "missing"
 
     @model_validator(mode="after")
     def _check_population(self) -> RecordedRanking:
@@ -34,6 +41,27 @@ class RecordedRanking(BaseModel):
             raise ValueError("ranking exceeds its requested depth")
         if len(set(self.chunk_ids)) != len(self.chunk_ids):
             raise ValueError("ranking contains duplicate candidates")
+        if self.scores is not None and (
+            self.state != "completed"
+            or len(self.scores) != len(self.chunk_ids)
+            or not all(isfinite(score) for score in self.scores)
+        ):
+            raise ValueError("scores must align with completed ranking identities")
+        if self.cost_ms is None:
+            if self.cost_provenance is not None or self.cost_basis is not None:
+                raise ValueError("missing cost cannot have measurement provenance")
+        elif (
+            not self.cost_provenance
+            or not self.cost_basis
+            or not self.cost_basis.strip()
+        ):
+            raise ValueError(
+                "cost requires explicit measurement or derivation provenance"
+            )
+        if (self.assembly_state == "completed") != (
+            self.packed_context_sha256 is not None
+        ):
+            raise ValueError("completed assembly requires a packed-context digest")
         return self
 
 

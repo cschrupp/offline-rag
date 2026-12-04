@@ -10,7 +10,10 @@ from offline_rag.app.errors import AppError, ErrorCode, SafeErrorDetails
 from offline_rag.app.gold_lab.baseline import assert_pristine_baseline
 from offline_rag.app.gold_lab.campaigns import GoldCampaignService
 from offline_rag.app.gold_lab.errors import GoldLabError
-from offline_rag.app.gold_lab.experiment import WorkspaceExperiment
+from offline_rag.app.gold_lab.experiment import (
+    HistoricalExperiment,
+    WorkspaceExperiment,
+)
 from offline_rag.app.gold_lab.experiment_seals import ExperimentSealService
 from offline_rag.app.gold_lab.historical_source import (
     gold_source_context,
@@ -27,6 +30,7 @@ from offline_rag.app.gold_lab.ids import (
     validate_task_id,
 )
 from offline_rag.app.gold_lab.models import (
+    GoldProjectType,
     GoldRegistration,
     HardCallDesignation,
     build_selection_policy,
@@ -151,6 +155,7 @@ GOLD_LAB_REASON_TO_ERROR_CODE: dict[str, ErrorCode] = {
     "experiment_missing": ErrorCode.GOLD_CONFLICT,
     "experiment_package_invalid": ErrorCode.REQUEST_INVALID,
     "experiment_review_incomplete": ErrorCode.GOLD_CONFLICT,
+    "experiment_review_held": ErrorCode.GOLD_CONFLICT,
     "experiment_seal_invalid": ErrorCode.GOLD_STATE_UNAVAILABLE,
     "experiment_stale_review": ErrorCode.GOLD_CONFLICT,
     "historical_chunk_unavailable": ErrorCode.GOLD_STATE_UNAVAILABLE,
@@ -359,6 +364,12 @@ class GoldLabApplicationService:
     ) -> GoldAuthoringRun:
         """Shared A/B/C/D baseline eligibility resolver."""
         project = self._call(self.store.get_project, project_id)
+        if project.workspace_id is None:
+            raise _app_error(
+                ErrorCode.GOLD_CONFLICT,
+                "experiment_binding_mismatch",
+                project_id=project_id,
+            )
         workspace = self._call(self.workspace_store.get, project.workspace_id)
         run_id = self._safe_authoring_run_id(baseline_authoring_run_id)
         path = default_authoring_run_path(
@@ -490,6 +501,8 @@ class GoldLabApplicationService:
     def list_baselines(self, project_id: str) -> dict[str, Any]:
         pid = self._transport_project_id(project_id)
         project = self._call(self.store.get_project, pid)
+        if project.workspace_id is None:
+            return {"project_id": pid, "baselines": []}
         workspace = self._call(self.workspace_store.get, project.workspace_id)
         root = default_authoring_runs_dir(
             self.settings, corpus_name=workspace.backing_corpus_name
@@ -614,6 +627,36 @@ class GoldLabApplicationService:
             baseline_authoring_run_id=baseline_authoring_run_id,
             for_discovery=False,
         )
+        return self._admit_saved_experiment(project, baseline, experiment)
+
+    def create_historical_project(self, title: str) -> dict[str, Any]:
+        return project_view(
+            self._call(
+                self.store.create_project,
+                workspace_id=None,
+                title=title,
+                project_type=GoldProjectType.BENCHMARK,
+            )
+        )
+
+    def admit_historical_experiment(
+        self,
+        project_id: str,
+        baseline: GoldAuthoringRun,
+        experiment: HistoricalExperiment,
+    ) -> dict[str, Any]:
+        project = self._call(
+            self.store.get_project, self._transport_project_id(project_id)
+        )
+        return self._admit_saved_experiment(project, baseline, experiment)
+
+    def _admit_saved_experiment(
+        self,
+        project,
+        baseline: GoldAuthoringRun,
+        experiment: WorkspaceExperiment | HistoricalExperiment,
+    ) -> dict[str, Any]:
+        pid = project.project_id
         digest = hashlib.sha256()
         digest.update(pid.encode())
         digest.update(b"\0")
@@ -661,6 +704,16 @@ class GoldLabApplicationService:
             seal_id,
             baseline_arm=baseline_arm,
             candidate_arm=candidate_arm,
+        )
+
+    def record_experiment_disposition(
+        self, campaign_id: str, seal_id: str, **details: Any
+    ) -> dict[str, Any]:
+        return self._call(
+            self.experiment_seals.record_disposition,
+            self._transport_campaign_id(campaign_id),
+            seal_id,
+            **details,
         )
 
     def get_campaign(self, campaign_id: str) -> dict[str, Any]:
