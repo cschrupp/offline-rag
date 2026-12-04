@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import shutil
 from datetime import UTC, datetime
@@ -9,8 +10,12 @@ from pathlib import Path
 
 import pytest
 
-from offline_rag.app.errors import ErrorCode
-from offline_rag.app.gold_lab.historical_source import resolve_historical_chunk
+from offline_rag.app.errors import AppError, ErrorCode
+from offline_rag.app.gold_lab.historical_source import (
+    HistoricalEvidenceBinding,
+    resolve_historical_chunk,
+    resolve_historical_experiment_chunk,
+)
 from offline_rag.app.gold_lab.models import GoldCampaign, build_selection_policy
 from offline_rag.app.paths import ensure_data_directories
 from offline_rag.app.publication import ProductPublicationRegistry
@@ -85,11 +90,15 @@ def _settings(tmp_path: Path) -> AppSettings:
         }
     )
     reranker = settings.reranker.model_copy(update={"enabled": False})
-    settings = settings.model_copy(update={"generation": generation, "reranker": reranker})
+    settings = settings.model_copy(
+        update={"generation": generation, "reranker": reranker}
+    )
     ensure_data_directories(settings)
     settings.paths.docling_artifacts.mkdir(parents=True, exist_ok=True)
     (settings.paths.docling_artifacts / "placeholder.bin").write_bytes(b"unit")
-    write_provisioning_manifest(settings.paths.docling_artifacts, docling_version="test")
+    write_provisioning_manifest(
+        settings.paths.docling_artifacts, docling_version="test"
+    )
     if not (TIKTOKEN_SRC / "offline-rag-tokenizer.json").exists():
         pytest.skip("tiktoken artifacts not provisioned")
     if settings.paths.tokenizer_artifacts.exists():
@@ -618,3 +627,34 @@ def test_chunk_manifest_filename_alias_rejected(tmp_path: Path) -> None:
     with pytest.raises(Exception) as exc:
         resolve_historical_chunk(settings, campaign, chunk_id=CHUNK_A)
     assert getattr(exc.value, "code", None) is ErrorCode.GOLD_STATE_UNAVAILABLE
+
+
+def test_experiment_reader_rechecks_binding_without_workspace(tmp_path: Path) -> None:
+    settings = _settings(tmp_path)
+    _, corpus_id, chunk_set_id, _ = _publish_integrity(settings)
+    corpus_path = settings.paths.manifests / f"{corpus_id}.json"
+    chunk_path = settings.paths.chunk_manifests / f"{chunk_set_id}.json"
+    binding = HistoricalEvidenceBinding(
+        corpus_id=corpus_id,
+        chunk_set_id=chunk_set_id,
+        corpus_manifest_sha256=hashlib.sha256(corpus_path.read_bytes()).hexdigest(),
+        chunk_manifest_sha256=hashlib.sha256(chunk_path.read_bytes()).hexdigest(),
+        document_ids=frozenset({DOC_ID}),
+    )
+    with pytest.raises(AppError) as outside:
+        resolve_historical_experiment_chunk(
+            settings,
+            binding.model_copy(update={"document_ids": frozenset({"other"})}),
+            chunk_id=CHUNK_A,
+        )
+    assert outside.value.details["reason"] == "historical_chunk_outside_scope"
+    chunk, _, source = resolve_historical_experiment_chunk(
+        settings, binding, chunk_id=CHUNK_A
+    )
+    assert chunk.chunk_id == CHUNK_A
+    assert source == "spec.pdf"
+    # A byte mutation that leaves the JSON contents equivalent still breaks custody.
+    corpus_path.write_bytes(corpus_path.read_bytes() + b"\n")
+    with pytest.raises(AppError) as changed:
+        resolve_historical_experiment_chunk(settings, binding, chunk_id=CHUNK_A)
+    assert changed.value.details["reason"] == "historical_chunk_mismatch"
