@@ -45,6 +45,10 @@ export type GoldCampaign = {
   baseline_authoring_run_id: string;
   workspace_revision_at_creation: number | null;
   is_experiment?: boolean;
+  review_study_id?: string;
+  review_run_label?: string;
+  review_held?: boolean;
+  review_archived?: boolean;
   status: GoldCampaignStatus;
   created_at: string;
 };
@@ -118,6 +122,7 @@ export type GoldTaskDetailBase = {
 
 export type QuestionCheckPresentation = {
   kind: "question_check";
+  frozen?: boolean;
   proposed_query: string;
   proposed_category: string | null;
   proposed_tags: string[];

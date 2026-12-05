@@ -40,6 +40,7 @@ from offline_rag.app.gold_lab.registrations import (
     iter_registration_paths_for_campaign,
     validate_registration_against_authority,
 )
+from offline_rag.app.gold_lab.review_runs import ReviewRunService
 from offline_rag.app.gold_lab.reviewable import is_reviewable_case
 from offline_rag.app.gold_lab.scientific_export import GoldLabScientificExportService
 from offline_rag.app.gold_lab.store import GoldLabStore
@@ -293,6 +294,7 @@ class GoldLabApplicationService:
         )
         self.mutations = GoldLabMutationService(self.settings, store=self.store)
         self.experiment_seals = ExperimentSealService(self.mutations)
+        self.review_runs = ReviewRunService(self.experiment_seals)
         self.exports = GoldLabScientificExportService(self.settings, store=self.store)
         self.training_packages = GoldLabTrainingPackageService(
             self.settings, store=self.store
@@ -725,7 +727,9 @@ class GoldLabApplicationService:
 
     def close_campaign(self, campaign_id: str) -> dict[str, Any]:
         cid = self._transport_campaign_id(campaign_id)
-        campaign = self._call(self.store.close_campaign, cid)
+        campaign = self._call(
+            self.store.close_campaign, cid, preflight=self.review_runs.require_complete
+        )
         project = self._call(self.store.get_project, campaign.project_id)
         return campaign_view(campaign, project_type=project.project_type.value)
 
@@ -814,6 +818,7 @@ class GoldLabApplicationService:
                 )
             presentation = {
                 "kind": "question_check",
+                **({"frozen": True} if campaign.experiment_sha256 is not None else {}),
                 "proposed_query": case.proposed_query,
                 "proposed_category": case.proposed_category,
                 "proposed_tags": list(case.proposed_tags or []),

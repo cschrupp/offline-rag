@@ -153,7 +153,9 @@ export function QuestionCheckPresentation({
         <GoldSourceContextView source={presentation.source} />
       ) : (
         <p className="muted" role="status">
-          No source seed is available for this question.
+          {presentation.frozen
+            ? "This study uses frozen questions. Decide whether the question is suitable as written. Candidate evidence appears after acceptance. Questions designed to test unsupported requests can still be suitable."
+            : "No source seed is available for this question."}
         </p>
       )}
 
@@ -174,14 +176,14 @@ export function QuestionCheckPresentation({
           <Check size={17} aria-hidden="true" />
           Accept
         </Button>
-        <Button
+        {!presentation.frozen ? <Button
           variant="secondary"
           disabled={locked}
           onClick={() => seedEdit()}
         >
           <Pencil size={16} aria-hidden="true" />
           Edit
-        </Button>
+        </Button> : null}
         <Button
           variant="danger"
           disabled={locked}

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from datetime import UTC, datetime
 
 from offline_rag.app.gold_lab.errors import GoldLabError
@@ -185,7 +186,12 @@ class GoldLabStore:
             campaigns.append(campaign)
         return campaigns
 
-    def close_campaign(self, campaign_id: str) -> GoldCampaign:
+    def close_campaign(
+        self,
+        campaign_id: str,
+        *,
+        preflight: Callable[[GoldCampaign], None] | None = None,
+    ) -> GoldCampaign:
         """Internal lifecycle primitive: open -> closed only."""
         with GoldLabCampaignLease(self.settings, campaign_id):
             campaign = self.get_campaign(campaign_id)
@@ -199,6 +205,8 @@ class GoldLabStore:
                     "campaign_status_invalid",
                     f"cannot close from status={campaign.status}",
                 )
+            if preflight is not None:
+                preflight(campaign)
             updated = campaign.model_copy(update={"status": GoldCampaignStatus.CLOSED})
             atomic_write_text(
                 campaign_json_path(self.settings, campaign_id),

@@ -89,6 +89,15 @@ const GUIDE_CONTENT: Record<GoldLabGuideKey, GuideContent> = {
     ],
     tip: "You are evaluating the question, not answering it.",
   },
+  question_check_frozen: {
+    goal: "Decide whether the question is suitable for this study as written.",
+    steps: [
+      "Read the frozen wording. This check does not show candidate evidence.",
+      "Accept a suitable question, including an intentional unsupported control. Reject only to exclude it from the study.",
+      "After acceptance, grade candidate passages in Evidence Sweep or Rapid Fire.",
+    ],
+    tip: "Accepting a question records its suitability, not an evidence relevance decision.",
+  },
   question_check_saving: {
     goal: "Seneca is saving your Question Check judgment.",
     steps: [

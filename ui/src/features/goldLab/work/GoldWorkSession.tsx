@@ -397,10 +397,13 @@ export function GoldWorkSession({
   const sessionTitle =
     game === "question_check" ? "Question Check" : "Rapid Fire";
 
+  const frozenQuestion = taskQuery.data?.presentation?.kind === "question_check"
+    && taskQuery.data.presentation.frozen === true;
+
   useEffect(() => {
     let guideKey: GoldLabGuideKey =
       game === "question_check"
-        ? "question_check_active"
+        ? frozenQuestion ? "question_check_frozen" : "question_check_active"
         : "rapid_fire_active";
     if (afterAction) {
       guideKey =
@@ -438,6 +441,7 @@ export function GoldWorkSession({
     campaignClosed,
     currentWorkTaskId,
     errorMessage,
+    frozenQuestion,
     game,
     mutationBlocked,
     mutation.isPending,

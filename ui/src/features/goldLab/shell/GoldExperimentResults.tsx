@@ -8,6 +8,7 @@ import { goldLabErrorMessage } from "../errors/goldLabErrors";
 type Seal = {
   seal_id: string;
   completed: boolean;
+  consensus?: boolean;
   ledger_watermark: number;
   dataset_id: string | null;
 };
@@ -81,7 +82,10 @@ type Result = {
   }[];
 };
 
-export function GoldExperimentResults({ campaignId }: { campaignId: string }) {
+export function GoldExperimentResults({ campaignId, reviewRunOpen = false }: {
+  campaignId: string;
+  reviewRunOpen?: boolean;
+}) {
   const endpoint = `/v1/gold-lab/campaigns/${encodeURIComponent(campaignId)}/scientific-seals`;
   const fields = useId();
   const [sealId, setSealId] = useState("");
@@ -129,13 +133,13 @@ export function GoldExperimentResults({ campaignId }: { campaignId: string }) {
       <h2>Scientific registration and results</h2>
       <p>Results require a completed adjudication and a closed campaign.</p>
       {readiness.data ? (
-        <Button disabled={seal.isPending} onClick={() => seal.mutate(readiness.data.ledger_watermark)}>
+        <Button disabled={reviewRunOpen || seal.isPending} onClick={() => seal.mutate(readiness.data.ledger_watermark)}>
           Register scientific seal
         </Button>
       ) : null}
       {readiness.data?.seals.map((item) => (
         <p key={item.seal_id}>
-          {item.completed ? "Completed seal" : "Partial seal"} · ledger {item.ledger_watermark}
+          {item.consensus ? "Consensus seal" : item.completed ? "Completed seal" : "Partial seal"} · ledger {item.ledger_watermark}
           {item.dataset_id ? "" : " · no positive dataset"}
         </p>
       ))}
@@ -143,7 +147,7 @@ export function GoldExperimentResults({ campaignId }: { campaignId: string }) {
         <select id={`${fields}-sealId`} value={sealId} onChange={(event) => { comparison.reset(); setSealId(event.target.value); }}>
           <option value="">Select a seal</option>
           {readiness.data?.seals.filter((item) => item.completed).map((item) => (
-            <option key={item.seal_id} value={item.seal_id}>{item.seal_id}</option>
+            <option key={item.seal_id} value={item.seal_id}>{item.consensus ? "Consensus · " : ""}{item.seal_id}</option>
           ))}
         </select>
       <label htmlFor={`${fields}-baseline`}>Baseline arm</label>

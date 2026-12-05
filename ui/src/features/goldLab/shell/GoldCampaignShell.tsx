@@ -221,7 +221,7 @@ export function GoldCampaignShell({ campaign }: Props) {
           </Link>
         </p>
         <div className="row gold-lab-card-header">
-          <h1 style={{ margin: 0 }}>Campaign</h1>
+          <h1 style={{ margin: 0 }}>{campaign.review_run_label ?? "Campaign"}</h1>
           <Badge
             tone={closed ? "empty" : "ready"}
             label={closed ? "Closed" : "Open"}

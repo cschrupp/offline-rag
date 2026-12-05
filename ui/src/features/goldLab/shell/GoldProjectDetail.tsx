@@ -244,7 +244,9 @@ export function GoldProjectDetail({ project }: Props) {
                 <div className="row gold-lab-card-header">
                   <div className="stack" style={{ gap: "0.25rem" }}>
                     <Link to={`/gold-lab/campaigns/${campaign.campaign_id}`}>
-                      <code>{campaign.campaign_id}</code>
+                      {campaign.review_run_label ?? (campaign.is_experiment
+                        ? campaign.review_held ? "Held scientific study" : "Scientific study"
+                        : campaign.campaign_id)}
                     </Link>
                     <span className="muted">
                       {campaign.corpus_name} ·{" "}
@@ -253,7 +255,7 @@ export function GoldProjectDetail({ project }: Props) {
                   </div>
                   <Badge
                     tone={campaign.status === "open" ? "ready" : "empty"}
-                    label={campaign.status === "open" ? "Open" : "Closed"}
+                    label={campaign.review_archived ? "Archived" : campaign.status === "open" ? "Open" : "Closed"}
                   />
                 </div>
               </li>

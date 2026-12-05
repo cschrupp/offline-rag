@@ -74,7 +74,11 @@ class ExperimentSealService:
             )
         try:
             raw = read_confined_artifact(
-                campaign_dir(self.settings, campaign.campaign_id), "experiment.json"
+                campaign_dir(
+                    self.settings,
+                    campaign.experiment_campaign_id or campaign.campaign_id,
+                ),
+                "experiment.json",
             )
             if _digest(raw) != campaign.experiment_sha256:
                 raise ValueError("experiment custody digest mismatch")
@@ -118,6 +122,14 @@ class ExperimentSealService:
                 raise GoldLabError(
                     "experiment_review_held",
                     "scientific campaign is held for qualification",
+                )
+            if (
+                campaign.review_run is not None
+                and campaign.status is not GoldCampaignStatus.CLOSED
+            ):
+                raise GoldLabError(
+                    "experiment_review_incomplete",
+                    "complete the review run before sealing",
                 )
             state = self.mutations.load_effective_state(campaign_id)
             watermark = state.records[-1].sequence if state.records else 0
@@ -177,89 +189,130 @@ class ExperimentSealService:
             # Closing the canonical campaign fixes the decision boundary for
             # this vertical slice. Partial observations can still be sealed.
             completed = completed and campaign.status == GoldCampaignStatus.CLOSED
-            cases = [
-                project_gold_case(
-                    QueryJudgmentBasis(
-                        query.query_id,
-                        query.literal_query,
-                        query.answerable,
-                        group_children.get(query.review_group_id, {}),
-                    ),
-                    grades.get(query.review_group_id, []),
-                )
-                for query in experiment.queries
-            ]
-            positive = [case for case in cases if case.quality_eligible]
-            meta = None
-            if positive:
-                meta = GoldDatasetMeta(
+            assigned = (
+                [case.draft_case_id for case in state.baseline.cases]
+                if campaign.review_run
+                else None
+            )
+            return self.publish_projection(
+                campaign,
+                experiment,
+                watermark=watermark,
+                completed=completed,
+                excluded=excluded,
+                group_children=group_children,
+                grades=grades,
+                assigned=assigned,
+                projection=projection_text(project_authoring_run(state)).encode(),
+            )
+
+    def publish_projection(
+        self,
+        campaign,
+        experiment,
+        *,
+        watermark,
+        completed,
+        excluded,
+        group_children,
+        grades,
+        assigned,
+        projection,
+        review_sources=None,
+    ) -> dict[str, Any]:
+        """Publish one canonical scientific projection under the campaign lease."""
+        campaign_id = campaign.campaign_id
+        cases = [
+            project_gold_case(
+                QueryJudgmentBasis(
+                    query.query_id,
+                    query.literal_query,
+                    query.answerable,
+                    group_children.get(query.review_group_id, {}),
+                ),
+                grades.get(query.review_group_id, []),
+            )
+            for query in experiment.queries
+        ]
+        if assigned is not None:
+            allowed = {
+                q.query_id for q in experiment.queries if q.review_group_id in assigned
+            }
+            cases = [case for case in cases if case.id in allowed]
+        positive = [case for case in cases if case.quality_eligible]
+        meta = None
+        if positive:
+            meta = GoldDatasetMeta(
+                corpus_id=campaign.corpus_id,
+                corpus_name=campaign.corpus_name,
+                chunk_set_id=campaign.chunk_set_id,
+                dataset_id=compute_gold_dataset_id(
                     corpus_id=campaign.corpus_id,
                     corpus_name=campaign.corpus_name,
                     chunk_set_id=campaign.chunk_set_id,
-                    dataset_id=compute_gold_dataset_id(
-                        corpus_id=campaign.corpus_id,
-                        corpus_name=campaign.corpus_name,
-                        chunk_set_id=campaign.chunk_set_id,
-                        cases=positive,
-                    ),
-                )
-            dataset_files = None
-            if meta is not None:
-                dataset_files = {
-                    "meta.json": meta.model_dump_json().encode(),
-                    "cases.jsonl": "".join(
-                        case.model_dump_json() + "\n" for case in positive
-                    ).encode(),
-                }
-            projection = projection_text(project_authoring_run(state)).encode()
-            companion = {
-                "schema_version": "gold-lab-scientific-seal-v1",
-                "campaign_id": campaign_id,
-                "experiment_sha256": campaign.experiment_sha256,
-                "ledger_watermark": watermark,
-                "completed": completed,
-                "excluded_groups": excluded,
-                "group_children": group_children,
-                "grades": {
-                    key: [asdict(g) for g in value] for key, value in grades.items()
-                },
-                "dataset_id": meta.dataset_id if meta is not None else None,
-                "dataset_files": (
-                    {name: _digest(raw) for name, raw in dataset_files.items()}
-                    if dataset_files is not None
-                    else None
+                    cases=positive,
                 ),
-            }
-            encoded = _json_bytes(companion)
-            seal_id = scientific_seal_id(
-                projection_bytes=projection,
-                companion_bytes=encoded,
-                positive_dataset_id=companion["dataset_id"],
             )
-            destination = (
-                campaign_dir(self.settings, campaign_id) / "scientific-seals" / seal_id
-            )
-
-            def populate(staged: Path) -> None:
-                atomic_write_text(staged / "projection.json", projection.decode())
-                atomic_write_text(staged / "companion.json", encoded.decode())
-                if meta is not None and dataset_files is not None:
-                    dataset = staged / "dataset"
-                    dataset.mkdir()
-                    for name, raw in dataset_files.items():
-                        atomic_write_text(dataset / name, raw.decode())
-                    if load_gold_dataset(dataset).dataset_id != meta.dataset_id:
-                        raise ValueError("scientific seal dataset failed validation")
-
-            if not destination.exists():
-                atomic_publish_nested_directory(destination, populate)
-            self._load_seal(campaign, seal_id)
-            return {
-                "seal_id": seal_id,
-                "completed": completed,
-                "ledger_watermark": watermark,
-                "dataset_id": companion["dataset_id"],
+        dataset_files = None
+        if meta is not None:
+            dataset_files = {
+                "meta.json": meta.model_dump_json().encode(),
+                "cases.jsonl": "".join(
+                    case.model_dump_json() + "\n" for case in positive
+                ).encode(),
             }
+        companion = {
+            "schema_version": "gold-lab-scientific-seal-v1",
+            "campaign_id": campaign_id,
+            "experiment_sha256": campaign.experiment_sha256,
+            "ledger_watermark": watermark,
+            "completed": completed,
+            "excluded_groups": excluded,
+            "group_children": group_children,
+            "grades": {
+                key: [asdict(g) for g in value] for key, value in grades.items()
+            },
+            "dataset_id": meta.dataset_id if meta is not None else None,
+            "dataset_files": (
+                {name: _digest(raw) for name, raw in dataset_files.items()}
+                if dataset_files is not None
+                else None
+            ),
+        }
+        if assigned is not None:
+            companion["assigned_groups"] = assigned
+        if review_sources is not None:
+            companion["review_sources"] = review_sources
+        encoded = _json_bytes(companion)
+        seal_id = scientific_seal_id(
+            projection_bytes=projection,
+            companion_bytes=encoded,
+            positive_dataset_id=companion["dataset_id"],
+        )
+        destination = (
+            campaign_dir(self.settings, campaign_id) / "scientific-seals" / seal_id
+        )
+
+        def populate(staged: Path) -> None:
+            atomic_write_text(staged / "projection.json", projection.decode())
+            atomic_write_text(staged / "companion.json", encoded.decode())
+            if meta is not None and dataset_files is not None:
+                dataset = staged / "dataset"
+                dataset.mkdir()
+                for name, raw in dataset_files.items():
+                    atomic_write_text(dataset / name, raw.decode())
+                if load_gold_dataset(dataset).dataset_id != meta.dataset_id:
+                    raise ValueError("scientific seal dataset failed validation")
+
+        if not destination.exists():
+            atomic_publish_nested_directory(destination, populate)
+        self._load_seal(campaign, seal_id)
+        return {
+            "seal_id": seal_id,
+            "completed": completed,
+            "ledger_watermark": watermark,
+            "dataset_id": companion["dataset_id"],
+        }
 
     def readiness(self, campaign_id: str) -> dict[str, Any]:
         campaign = self.mutations.store.get_campaign(campaign_id)
@@ -275,6 +328,11 @@ class ExperimentSealService:
                         {
                             "seal_id": item.name,
                             "completed": companion["completed"],
+                            **(
+                                {"consensus": True}
+                                if "review_sources" in companion
+                                else {}
+                            ),
                             "ledger_watermark": companion["ledger_watermark"],
                             "dataset_id": companion["dataset_id"],
                         }
@@ -286,7 +344,9 @@ class ExperimentSealService:
             "seals": seals,
         }
 
-    def _load_seal(self, campaign: GoldCampaign, seal_id: str) -> dict[str, Any]:
+    def _load_seal(
+        self, campaign: GoldCampaign, seal_id: str, *, individual_only: bool = False
+    ) -> dict[str, Any]:
         if _SEAL_ID.fullmatch(seal_id) is None:
             raise GoldLabError("experiment_seal_invalid", "invalid seal ID")
         root = campaign_dir(self.settings, campaign.campaign_id)
@@ -348,6 +408,30 @@ class ExperimentSealService:
                     != declared
                 ):
                     raise ValueError("registered positive dataset identity mismatch")
+            lineage = companion.get("review_sources")
+            if lineage is not None:
+                if individual_only:
+                    raise ValueError("expected an individual review seal")
+                for reference in (*lineage["runs"], lineage["adjudicator"]):
+                    if reference is None:
+                        continue
+                    run = self.mutations.store.get_campaign(reference["run_id"])
+                    if (
+                        run.review_run is None
+                        or run.experiment_campaign_id != campaign.experiment_campaign_id
+                        or run.experiment_sha256 != campaign.experiment_sha256
+                        or run.review_run.reviewer_id != reference["reviewer_id"]
+                        or run.status is not GoldCampaignStatus.CLOSED
+                    ):
+                        raise ValueError("consensus review identity changed")
+                    source = self._load_seal(
+                        run, reference["seal_id"], individual_only=True
+                    )
+                    if (
+                        not source["completed"]
+                        or source["ledger_watermark"] != reference["ledger_watermark"]
+                    ):
+                        raise ValueError("consensus review projection changed")
         except (OSError, ValueError, KeyError) as exc:
             raise GoldLabError(
                 "experiment_seal_invalid", "scientific seal unavailable"
@@ -355,6 +439,17 @@ class ExperimentSealService:
         return companion
 
     def compare(
+        self, campaign_id: str, seal_id: str, *, baseline_arm: str, candidate_arm: str
+    ) -> dict[str, Any]:
+        with GoldLabCampaignLease(self.settings, campaign_id):
+            return self._compare(
+                campaign_id,
+                seal_id,
+                baseline_arm=baseline_arm,
+                candidate_arm=candidate_arm,
+            )
+
+    def _compare(
         self, campaign_id: str, seal_id: str, *, baseline_arm: str, candidate_arm: str
     ) -> dict[str, Any]:
         campaign = self.mutations.store.get_campaign(campaign_id)
@@ -378,6 +473,11 @@ class ExperimentSealService:
         saved_records = experiment.verify_saved_records(self.settings)
         for query in experiment.queries:
             group = query.review_group_id
+            if (
+                "assigned_groups" in companion
+                and group not in companion["assigned_groups"]
+            ):
+                continue
             excluded = group in companion["excluded_groups"]
             judgments = [
                 EffectiveGrade(**item) for item in companion["grades"].get(group, [])

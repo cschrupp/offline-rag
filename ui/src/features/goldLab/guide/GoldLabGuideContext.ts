@@ -15,6 +15,7 @@ export type GoldLabGuideKey =
   | "quick_play_playable"
   | "quick_play_complete"
   | "question_check_active"
+  | "question_check_frozen"
   | "question_check_saving"
   | "question_check_saved"
   | "rapid_fire_active"

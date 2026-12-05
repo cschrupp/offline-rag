@@ -272,6 +272,10 @@ export function validateGoldCampaign(
     baseline_authoring_run_id: row.baseline_authoring_run_id,
     workspace_revision_at_creation: historical ? null : row.workspace_revision_at_creation as number,
     ...(row.is_experiment === true ? { is_experiment: true } : {}),
+    ...(typeof row.review_study_id === "string" && typeof row.review_run_label === "string"
+      ? { review_study_id: row.review_study_id, review_run_label: row.review_run_label } : {}),
+    ...(row.review_held === true ? { review_held: true } : {}),
+    ...(row.review_archived === true ? { review_archived: true } : {}),
     status: row.status,
     created_at: row.created_at,
   };
@@ -513,6 +517,7 @@ function validateQuestionPresentation(
       : validateSourceContext(row.source, "Question Check source");
   return {
     kind: "question_check",
+    ...(row.frozen === true ? { frozen: true } : {}),
     proposed_query: row.proposed_query,
     proposed_category: nullableString(
       row.proposed_category,

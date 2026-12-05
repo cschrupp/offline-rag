@@ -1,0 +1,15 @@
+{
+  "study": "goldcamp_f8d6f02621cdc94979ffe5847fef92bf",
+  "review_runs": [
+    "goldcamp_9f3e88949add4030bd15d8cd17fd90a4",
+    "goldcamp_4574dc7785b74388a7714f3789973623"
+  ],
+  "deleted_rehearsal": "goldcamp_97cb47a1a26e4854ba5e722083e4a0f1",
+  "frozen_question_edit_hidden": true,
+  "resumed_after_restart": true,
+  "overlap_groups": 1,
+  "exact_matches": 2,
+  "jointly_judged": 2,
+  "consensus_registered": true,
+  "archived": "goldcamp_9f3e88949add4030bd15d8cd17fd90a4"
+}

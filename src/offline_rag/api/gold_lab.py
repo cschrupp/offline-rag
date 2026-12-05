@@ -15,6 +15,7 @@ from offline_rag.app.gold_lab.experiment import (
     HistoricalExperiment,
     WorkspaceExperiment,
 )
+from offline_rag.app.gold_lab.models import ReviewRunMetadata
 from offline_rag.app.gold_lab.quick_play import QuickPlayAction, QuickPlayService
 from offline_rag.app.runtime import ApplicationRuntime
 from offline_rag.gold_authoring.models import GoldAuthoringRun
@@ -504,4 +505,88 @@ def admit_historical_experiment(
 ) -> dict[str, Any]:
     return _gold(request).admit_historical_experiment(
         project_id, body.baseline, body.experiment
+    )
+
+
+class ReviewSealSelection(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    run_id: str
+    seal_id: str = Field(pattern=r"^goldseal_[0-9a-f]{64}$")
+
+
+class ReviewAnalysisRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    operation: Literal["agreement", "consensus", "calibration"]
+    runs: list[ReviewSealSelection] = Field(min_length=2, max_length=8)
+    adjudicator: ReviewSealSelection | None = None
+
+
+class ReferenceApprovalRequest(ReviewSealSelection):
+    approved_by: str = Field(min_length=1, max_length=128, pattern=r"\S")
+
+
+@router.get("/campaigns/{campaign_id}/review-runs")
+def list_review_runs(request: Request, campaign_id: str) -> dict[str, Any]:
+    service = _gold(request)
+    return service._call(service.review_runs.list, campaign_id)
+
+
+@router.post("/campaigns/{campaign_id}/review-runs", status_code=201)
+def create_review_run(
+    request: Request,
+    campaign_id: str,
+    body: ReviewRunMetadata,
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+) -> dict[str, Any]:
+    service = _gold(request)
+    run = service._call(
+        service.review_runs.create,
+        campaign_id,
+        body,
+        _require_idempotency_key(idempotency_key),
+    )
+    return service.get_campaign(run.campaign_id)
+
+
+@router.delete("/campaigns/{campaign_id}/review-run")
+def delete_review_run(request: Request, campaign_id: str) -> dict[str, bool]:
+    service = _gold(request)
+    service._call(service.review_runs.retire, campaign_id, archive=False)
+    return {"deleted": True}
+
+
+@router.post("/campaigns/{campaign_id}/review-run/archive")
+def archive_review_run(request: Request, campaign_id: str) -> dict[str, bool]:
+    service = _gold(request)
+    service._call(service.review_runs.retire, campaign_id, archive=True)
+    return {"archived": True}
+
+
+@router.post("/campaigns/{campaign_id}/review-analysis")
+def analyze_review_runs(
+    request: Request, campaign_id: str, body: ReviewAnalysisRequest
+) -> dict[str, Any]:
+    service = _gold(request)
+    return service._call(
+        service.review_runs.analyze,
+        campaign_id,
+        body.runs,
+        operation=body.operation,
+        adjudicator=body.adjudicator,
+    )
+
+
+@router.post("/campaigns/{campaign_id}/review-reference")
+def approve_review_reference(
+    request: Request, campaign_id: str, body: ReferenceApprovalRequest
+) -> dict[str, Any]:
+    service = _gold(request)
+    return service._call(
+        service.review_runs.approve_reference,
+        campaign_id,
+        body.run_id,
+        body.seal_id,
+        body.approved_by.strip(),
     )
