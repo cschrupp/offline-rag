@@ -8,6 +8,8 @@ import { closeGoldCampaign, listGoldTasks } from "../api/client";
 import { goldLabErrorMessage } from "../errors/goldLabErrors";
 import {
   candidatePresentationForGame,
+  EVIDENCE_SWEEP_GAME_ID,
+  EVIDENCE_SWEEP_PRESENTATION_ID,
   isAllowProduction,
 } from "../policy/presentations";
 import { goldLabQueryKeys } from "../queryKeys";
@@ -47,6 +49,7 @@ export function GoldCampaignShell({ campaign }: Props) {
   const [closeError, setCloseError] = useState<string | null>(null);
   const [prepareError, setPrepareError] = useState<string | null>(null);
 
+  const sweepApproved = isAllowProduction(EVIDENCE_SWEEP_GAME_ID, EVIDENCE_SWEEP_PRESENTATION_ID);
   const closed = campaign.status === "closed";
 
   const tasksQuery = useQuery({
@@ -343,9 +346,14 @@ export function GoldCampaignShell({ campaign }: Props) {
               kind="evidence_sweep"
               title="Evidence Sweep"
               purpose="Optional spatial evidence review."
-              status="Optional · Not available yet"
-              locked
+              status={expertState.relevancePending > 0 ? `${expertState.relevancePending} evidence judgments ready` : "No evidence judgments ready"}
+              locked={!sweepApproved}
               lockedReason="Optional. Not available for production Gold work yet."
+              actionLabel={sweepApproved && expertState.relevancePending > 0 ? "Open Evidence Sweep" : undefined}
+              onAction={sweepApproved && expertState.relevancePending > 0 && !closed
+                ? () => navigateToWork("evidence_sweep", expertState.firstRfTaskId)
+                : undefined}
+              disabled={closed}
             />
             <GoldWorkCard
               kind="chunk_duel"

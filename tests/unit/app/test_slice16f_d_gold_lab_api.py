@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import sys
 from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
@@ -35,7 +37,15 @@ from offline_rag.app.gold_lab.application import (
     translate_gold_lab_error,
 )
 from offline_rag.app.gold_lab.errors import GoldLabError
+from offline_rag.app.gold_lab.experiment import (
+    HistoricalExperiment,
+    WorkspaceExperiment,
+)
 from offline_rag.app.gold_lab.models import GoldProjectType
+from offline_rag.app.gold_lab.native_execution import (
+    execute_native_context_arms,
+    native_arm_fingerprint,
+)
 from offline_rag.app.gold_lab.store import GoldLabStore
 from offline_rag.app.runtime import ApplicationRuntime, ResourceFactories
 from offline_rag.app.workspace.models import (
@@ -46,6 +56,10 @@ from offline_rag.app.workspace.models import (
 )
 from offline_rag.app.workspace.store import WorkspaceStore
 from offline_rag.config.models import AppSettings
+from offline_rag.context.assemble import (
+    ContextExpansionFailed,
+    HybridRerankContextError,
+)
 from offline_rag.dense.embedder import FakeEmbedder
 from offline_rag.gold_authoring.models import GoldAuthoringRun, SilverCase, SourceSeed
 from offline_rag.gold_authoring.persist import (
@@ -80,6 +94,19 @@ EXPECTED_ROUTES = {
     ),
 }
 
+EXPERIMENT_ROUTES = {
+    (
+        "POST",
+        "/v1/gold-lab/campaigns/{campaign_id}/scientific-seals/{seal_id}/dispositions",
+    ),
+    ("POST", "/v1/gold-lab/historical-projects"),
+    ("POST", "/v1/gold-lab/projects/{project_id}/historical-experiments"),
+    ("POST", "/v1/gold-lab/projects/{project_id}/workspace-experiments"),
+    ("GET", "/v1/gold-lab/campaigns/{campaign_id}/scientific-seals"),
+    ("POST", "/v1/gold-lab/campaigns/{campaign_id}/scientific-seals"),
+    ("GET", "/v1/gold-lab/campaigns/{campaign_id}/scientific-seals/{seal_id}/results"),
+}
+
 ADDITIVE_QUICK_PLAY_ROUTES = {
     ("GET", "/v1/gold-lab/quick-play/workspaces/{workspace_id}"),
     ("POST", "/v1/gold-lab/quick-play/workspaces/{workspace_id}/prepare"),
@@ -91,7 +118,9 @@ class _Closeable:
         return None
 
 
-def _runtime(settings: AppSettings, *, qdrant: _FakeQdrant | None = None) -> ApplicationRuntime:
+def _runtime(
+    settings: AppSettings, *, qdrant: _FakeQdrant | None = None
+) -> ApplicationRuntime:
     embedder = FakeEmbedder(dimension=8, normalize=True)
     q = qdrant or _FakeQdrant()
 
@@ -191,6 +220,7 @@ def _active_workspace(settings: AppSettings, snapshot_id: str):
                     source_id=new_source_id(),
                     version=1,
                     display_name="spec.pdf",
+                    document_id=DOC_ID,
                     vault_object_id="vobj_" + "c" * 32,
                     created_at=datetime.now(tz=UTC),
                     active_from_revision=1,
@@ -223,17 +253,20 @@ def _ready_client(tmp_path: Path) -> Iterator[tuple[TestClient, dict]]:
     with TestClient(app) as client:
         # Campaign create resolves CURRENT snapshot via publication + qdrant.
         runtime.publication.qdrant = q
-        yield client, {
-            "settings": settings,
-            "runtime": runtime,
-            "project_id": project.project_id,
-            "workspace_id": ws.workspace_id,
-            "corpus_id": corpus_id,
-            "chunk_set_id": chunk_set_id,
-            "snapshot_id": snapshot_id,
-            "authoring_run_id": run.authoring_run_id,
-            "art_id": art_id,
-        }
+        yield (
+            client,
+            {
+                "settings": settings,
+                "runtime": runtime,
+                "project_id": project.project_id,
+                "workspace_id": ws.workspace_id,
+                "corpus_id": corpus_id,
+                "chunk_set_id": chunk_set_id,
+                "snapshot_id": snapshot_id,
+                "authoring_run_id": run.authoring_run_id,
+                "art_id": art_id,
+            },
+        )
 
 
 def test_exact_route_surface() -> None:
@@ -249,7 +282,7 @@ def test_exact_route_surface() -> None:
             if method in {"HEAD", "OPTIONS"}:
                 continue
             found.add((method, path))
-    assert found == EXPECTED_ROUTES | ADDITIVE_QUICK_PLAY_ROUTES
+    assert found == EXPECTED_ROUTES | ADDITIVE_QUICK_PLAY_ROUTES | EXPERIMENT_ROUTES
 
 
 def test_router_before_spa_and_runtime_lazy(tmp_path: Path) -> None:
@@ -322,8 +355,7 @@ def test_project_campaign_task_mutations_export(tmp_path: Path) -> None:
             "created_at",
         }
         assert not any(
-            "/" in str(v) and "data" in str(v)
-            for v in r.json()["projects"][0].values()
+            "/" in str(v) and "data" in str(v) for v in r.json()["projects"][0].values()
         )
 
         r = client.get(f"/v1/gold-lab/projects/{pid}/baselines")
@@ -598,9 +630,7 @@ def test_noop_edit_and_kind_mismatch(tmp_path: Path) -> None:
         cid = r.json()["campaign_id"]
         tasks = client.get(f"/v1/gold-lab/campaigns/{cid}/tasks").json()["tasks"]
         qc = next(t for t in tasks if t["task_kind"] == "question_check")
-        abs_pending = next(
-            t for t in tasks if t["task_kind"] == "absolute_relevance"
-        )
+        abs_pending = next(t for t in tasks if t["task_kind"] == "absolute_relevance")
         # kind mismatch
         r = client.post(
             f"/v1/gold-lab/campaigns/{cid}/tasks/{abs_pending['task_id']}/question-check",
@@ -683,9 +713,7 @@ def test_question_check_discriminated_union_openapi_and_reject_shape(
 
     with _ready_client(tmp_path) as (client, _ctx):
         schema = client.app.openapi()
-        qc_path = (
-            "/v1/gold-lab/campaigns/{campaign_id}/tasks/{task_id}/question-check"
-        )
+        qc_path = "/v1/gold-lab/campaigns/{campaign_id}/tasks/{task_id}/question-check"
         body_schema = schema["paths"][qc_path]["post"]["requestBody"]["content"][
             "application/json"
         ]["schema"]
@@ -714,3 +742,610 @@ def test_rfc3339_z_normalizes_non_utc_aware_datetime() -> None:
     assert rfc3339_z(value) == "2024-06-15T16:30:00Z"
     assert rfc3339_z(value).endswith("Z")
     assert "-04:00" not in rfc3339_z(value)
+
+
+@pytest.mark.parametrize(
+    ("historical", "last_grade"), [(False, 2), (True, 2), (True, 0)]
+)
+def test_saved_experiment_can_resume_and_score_its_completed_seal(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    historical: bool,
+    last_grade: int,
+) -> None:
+    with _ready_client(tmp_path) as (client, ctx):
+        settings = ctx["settings"]
+        baseline = _baseline(
+            corpus_id=ctx["corpus_id"], chunk_set_id=ctx["chunk_set_id"]
+        )
+        baseline.cases = baseline.cases[:1]
+        baseline.cases[0].source_seed = None
+        _write_baseline(settings, baseline)
+        arms = [
+            {
+                "arm_id": arm,
+                "method": method,
+                "configuration_sha256": "a" * 64,
+                "requested_depth": 1,
+            }
+            for arm, method in (("A", "dense"), ("B", "hybrid"))
+        ]
+
+        def query(case_id: str, text: str, left: str, right: str):
+            return {
+                "query_id": case_id,
+                "review_group_id": "draft_reviewable",
+                "family_id": "family_1",
+                "literal_query": text,
+                "query_sha256": hashlib.sha256(text.encode()).hexdigest(),
+                "answerable": True,
+                "information_need_sha256": hashlib.sha256(
+                    b"fixture offline RAG definition"
+                ).hexdigest(),
+                "rankings": {
+                    arm: {
+                        "state": "completed",
+                        "requested_depth": 1,
+                        "chunk_ids": [chunk],
+                    }
+                    for arm, chunk in (("A", left), ("B", right))
+                },
+            }
+
+        paths = settings.paths
+        experiment = {
+            "workspace_id": ctx["workspace_id"],
+            "workspace_revision": 1,
+            "snapshot_id": ctx["snapshot_id"],
+            "corpus_id": ctx["corpus_id"],
+            "chunk_set_id": ctx["chunk_set_id"],
+            "dense_index_id": "denseindex_16fd",
+            "lexical_index_id": "lexical_16fd",
+            "document_ids": [DOC_ID],
+            "arms": arms,
+            "corpus_manifest_sha256": hashlib.sha256(
+                (paths.manifests / f"{ctx['corpus_id']}.json").read_bytes()
+            ).hexdigest(),
+            "chunk_manifest_sha256": hashlib.sha256(
+                (paths.chunk_manifests / f"{ctx['chunk_set_id']}.json").read_bytes()
+            ).hexdigest(),
+            "dense_manifest_sha256": hashlib.sha256(
+                (paths.index_manifests / "denseindex_16fd.json").read_bytes()
+            ).hexdigest(),
+            "lexical_manifest_sha256": hashlib.sha256(
+                (paths.lexical_index_manifests / "lexical_16fd.json").read_bytes()
+            ).hexdigest(),
+            "queries": [
+                query("q1", "What is offline RAG?", CHUNK_B, CHUNK_A),
+                query("q2", "what is offline rag?", CHUNK_B, CHUNK_B),
+            ],
+        }
+        url = f"/v1/gold-lab/projects/{ctx['project_id']}/workspace-experiments"
+        body = {
+            "baseline_authoring_run_id": baseline.authoring_run_id,
+            "experiment": experiment,
+        }
+        pid = ctx["project_id"]
+        if historical:
+            created = client.post(
+                "/v1/gold-lab/historical-projects", json={"title": "Historical fixture"}
+            )
+            assert created.status_code == 201, created.text
+            pid = created.json()["project_id"]
+            for part in ("workspace_id", "workspace_revision", "snapshot_id"):
+                del experiment[part]
+            experiment["corpus_name"] = ctx.get("corpus_name", CORPUS_NAME)
+            experiment["schema_version"] = "gold-lab-historical-experiment-v1"
+            url = f"/v1/gold-lab/projects/{pid}/historical-experiments"
+            body = {
+                "baseline": baseline.model_dump(mode="json"),
+                "experiment": experiment,
+            }
+        else:
+            invalid = client.post(
+                url,
+                json={**body, "experiment": {**experiment, "workspace_revision": 9}},
+            )
+            assert invalid.status_code == 409
+        assert client.post(url, json=body).status_code == 422
+        draft = (
+            HistoricalExperiment if historical else WorkspaceExperiment
+        ).model_validate(experiment)
+        if not historical:
+            runtime_calls = []
+            binding = SimpleNamespace(
+                snapshot_id=draft.snapshot_id,
+                corpus_id=draft.corpus_id,
+                chunk_set_id=draft.chunk_set_id,
+                dense_index_id=draft.dense_index_id,
+                lexical_index_id=draft.lexical_index_id,
+                embedding_config_hash="embedding",
+                lexical_config_hash="lexical",
+                fusion_config_hash="fusion",
+                reranker_config_hash="reranker",
+                context_config_hash="context",
+                source_name_by_document_id=lambda: {DOC_ID: "fixture.pdf"},
+            )
+
+            def assemble(query, *, document_ids):
+                runtime_calls.append((query, document_ids))
+                return SimpleNamespace(
+                    query=query,
+                    dense_index_id=binding.dense_index_id,
+                    lexical_index_id=binding.lexical_index_id,
+                    context_config_hash="context",
+                    assembled_text="Fixture context",
+                    metadata={
+                        "chunk_set_id": binding.chunk_set_id,
+                        "corpus_id": binding.corpus_id,
+                        "latency_ms": {"total": 12},
+                        "reranked_candidate_scores": [
+                            {"chunk_id": CHUNK_B, "score": 0.4}
+                        ],
+                    },
+                )
+
+            handle = SimpleNamespace(
+                settings=settings, binding=binding, assemble_scoped_context=assemble
+            )
+            native = draft.model_dump()
+            native["arms"][0].update(
+                method="hybrid-rerank",
+                configuration_sha256=native_arm_fingerprint(handle),
+                requested_depth=settings.context.anchor_k,
+            )
+            for entry in native["queries"]:
+                entry["rankings"]["A"] = {
+                    "state": "missing",
+                    "requested_depth": settings.context.anchor_k,
+                }
+            native_package = WorkspaceExperiment.model_validate(native)
+            with pytest.raises(ValueError, match="binding or configuration"):
+                execute_native_context_arms(
+                    native_package.model_copy(update={"snapshot_id": "different"}),
+                    {"A": handle},
+                )
+            assert runtime_calls == []
+            executed = execute_native_context_arms(native_package, {"A": handle})
+            assert runtime_calls == [
+                (entry.literal_query, frozenset({DOC_ID})) for entry in draft.queries
+            ]
+            assert executed.queries[0].rankings["A"].scores == (0.4,)
+            assert executed.queries[0].rankings["A"].packed_context_sha256 == (
+                hashlib.sha256(b"Fixture context").hexdigest()
+            )
+            execute_native_context_arms(executed, {"A": handle})
+            assert len(runtime_calls) == 2
+
+            def fail(query, *, document_ids):
+                if query == draft.queries[1].literal_query:
+                    raise HybridRerankContextError("fixture retrieval failure")
+                upstream = SimpleNamespace(
+                    query=query,
+                    dense_index_id=binding.dense_index_id,
+                    lexical_index_id=binding.lexical_index_id,
+                    metadata={
+                        "corpus_id": binding.corpus_id,
+                        "chunk_set_id": binding.chunk_set_id,
+                    },
+                    candidates=[SimpleNamespace(chunk_id=CHUNK_B, score=0.4)],
+                )
+                raise ContextExpansionFailed(upstream, 7)
+
+            handle.assemble_scoped_context = fail
+            failed = execute_native_context_arms(native_package, {"A": handle})
+            packed_failure, retrieval_failure = (
+                q.rankings["A"] for q in failed.queries
+            )
+            assert packed_failure.state == "completed"
+            assert packed_failure.assembly_state == "failed"
+            assert packed_failure.chunk_ids == (CHUNK_B,)
+            assert packed_failure.component_ms == {"hybrid_rerank": 7}
+            assert retrieval_failure.state == "failed"
+            assert retrieval_failure.assembly_state == "missing"
+
+        if not historical:
+            authority_record = {
+                "query": draft.queries[0].literal_query,
+                "chunk_set_id": draft.chunk_set_id,
+                "arms": {},
+                "failures": {"A": "fixture search failure"},
+            }
+            raw_record = json.dumps(authority_record).encode()
+            record_digest = hashlib.sha256(raw_record).hexdigest()
+            execution_root = paths.gold_lab / "execution-authority"
+            execution_root.mkdir()
+            (execution_root / f"{record_digest}.json").write_bytes(raw_record)
+            audit = draft.model_dump()
+            audit_query = audit["queries"][0]
+            audit_query["source_record_sha256"] = record_digest
+            audit_query["rankings"] = {
+                "A": {"state": "failed", "requested_depth": 1},
+                "B": {"state": "missing", "requested_depth": 1},
+            }
+            WorkspaceExperiment.model_validate(audit).verify_saved_records(settings)
+            audit_query["rankings"]["A"]["state"] = "missing"
+            with pytest.raises(ValueError, match="status mismatch"):
+                WorkspaceExperiment.model_validate(audit).verify_saved_records(settings)
+
+        receipt = {
+            "schema_version": "gold-lab-equivalence-v1",
+            "reviewer": "Fixture expert",
+            "decision_id": "fixture-review-1",
+            "scope_sha256": draft.scope_digest(),
+            "review_group_id": "draft_reviewable",
+            "information_need_sha256": draft.queries[0].information_need_sha256,
+            "query_sha256_by_id": {q.query_id: q.query_sha256 for q in draft.queries},
+        }
+        authority = paths.gold_lab / "equivalence-authority"
+        authority.mkdir()
+        raw = json.dumps(receipt).encode()
+        receipt_id = hashlib.sha256(raw).hexdigest()
+        for q in experiment["queries"]:
+            q["equivalence_receipt_sha256"] = receipt_id
+        if historical:
+
+            def receipt_file(directory, raw, suffix):
+                digest = hashlib.sha256(raw).hexdigest()
+                root = paths.gold_lab / directory
+                root.mkdir(exist_ok=True)
+                (root / f"{digest}.{suffix}").write_bytes(raw)
+                return digest
+
+            def span(value):
+                return {
+                    "start": 0,
+                    "end": len(value),
+                    "sha256": hashlib.sha256(value).hexdigest(),
+                }
+
+            alpha = b"alpha candidate text for gold lab"
+            beta = b"beta candidate text for gold lab"
+            for query in experiment["queries"]:
+                query["requirement_ids"] = ["R1", "R2"]
+                for arm, value in (("A", beta), ("B", alpha)):
+                    query["rankings"][arm].update(
+                        assembly_state="completed",
+                        packed_context_sha256=receipt_file(
+                            "packed-authority", value, "txt"
+                        ),
+                    )
+                evidence = {
+                    "schema_version": "gold-lab-requirement-evidence-v1",
+                    "query_id": query["query_id"],
+                    "query_sha256": query["query_sha256"],
+                    "information_need_sha256": query["information_need_sha256"],
+                    "scope_sha256": draft.scope_digest(),
+                    "reviewer": "Fixture requirements reviewer",
+                    "decision_id": "fixture requirement review",
+                    "spans": [
+                        {
+                            "requirement_id": "R1",
+                            "child_id": CHUNK_A,
+                            "document_id": DOC_ID,
+                            "source": span(alpha),
+                        }
+                    ],
+                    "arms": {
+                        "A": {
+                            "clipping_uncertain": query["query_id"] == "q2",
+                            "reviewed_units": [
+                                {
+                                    "requirement_id": "R2",
+                                    "child_id": CHUNK_B,
+                                    "document_id": DOC_ID,
+                                    "source": span(beta),
+                                    "packed": span(beta),
+                                    "reviewer": "Fixture unit reviewer",
+                                    "decision_id": "fixture unit review",
+                                }
+                            ],
+                        },
+                        "B": {
+                            "clipping_uncertain": False,
+                            "occurrences": [{"support_index": 0, "span": span(alpha)}],
+                        },
+                    },
+                }
+                if query["query_id"] == "q2":
+                    combined = alpha + b"\n" + beta
+                    query["rankings"]["B"]["packed_context_sha256"] = receipt_file(
+                        "packed-authority", combined, "txt"
+                    )
+                    unit = evidence["arms"]["A"]["reviewed_units"][0]
+                    evidence["arms"]["B"]["reviewed_units"] = [
+                        {
+                            **unit,
+                            "packed": {
+                                **span(beta),
+                                "start": len(alpha) + 1,
+                                "end": len(combined),
+                            },
+                        }
+                    ]
+                query["requirement_evidence_sha256"] = receipt_file(
+                    "requirement-authority", json.dumps(evidence).encode(), "json"
+                )
+        assert (
+            client.post(url, json=body).status_code == 422
+        )  # client named an unprovisioned receipt
+        (authority / f"{receipt_id}.json").write_bytes(raw)
+        experiment["queries"][1]["information_need_sha256"] = "b" * 64
+        assert client.post(url, json=body).status_code == 422
+        experiment["queries"][1]["information_need_sha256"] = draft.queries[
+            0
+        ].information_need_sha256
+
+        service = ctx["runtime"].gold_lab.campaigns
+        original_create = service.create_campaign
+        manifest_path = paths.index_manifests / "denseindex_16fd.json"
+        original = manifest_path.read_bytes()
+
+        def create_during_drift(**kwargs):
+            return original_create(
+                **kwargs,
+                after_stage=lambda: manifest_path.write_bytes(original + b"\n"),
+            )
+
+        with monkeypatch.context() as patch:
+            patch.setattr(service, "create_campaign", create_during_drift)
+            assert client.post(url, json=body).status_code == 422
+        manifest_path.write_bytes(original)
+        assert (
+            client.get(f"/v1/gold-lab/projects/{pid}/campaigns").json()["campaigns"]
+            == []
+        )
+        admission = client.post(url, json=body)
+        assert admission.status_code == 201, admission.text
+        cid = admission.json()["campaign_id"]
+        if historical:
+            assert admission.json()["workspace_id"] is None
+            assert admission.json()["snapshot_id"] is None
+        assert client.post(url, json=body).json()["campaign_id"] == cid
+        endpoint = f"/v1/gold-lab/campaigns/{cid}"
+        assert client.post(f"{endpoint}/export").status_code == 409
+        task, *_ = client.get(f"{endpoint}/tasks").json()["tasks"]
+        decision = client.post(
+            f"{endpoint}/tasks/{task['task_id']}/question-check",
+            headers={"Idempotency-Key": "accept"},
+            json={"decision": "accept"},
+        )
+        assert decision.status_code == 200, decision.text
+        tasks = {
+            task["candidate_chunk_id"]: task["task_id"]
+            for task in client.get(f"{endpoint}/tasks").json()["tasks"]
+            if task["task_kind"] == "absolute_relevance"
+        }
+        zero = client.post(
+            f"{endpoint}/tasks/{tasks[CHUNK_B]}/relevance",
+            json={"relevance": 0},
+            headers={"Idempotency-Key": "grade-zero"},
+        )
+        assert zero.status_code == 200, zero.text
+        partial = client.post(
+            f"{endpoint}/scientific-seals", json={"expected_watermark": 2}
+        )
+        assert partial.status_code == 201, partial.text
+        seal_id = partial.json()["seal_id"]
+        assert not partial.json()["completed"]
+        assert partial.json()["dataset_id"] is None
+        seal_dir = settings.paths.gold_lab / "campaigns" / cid / "scientific-seals"
+        companion = json.loads((seal_dir / seal_id / "companion.json").read_text())
+        assert set(companion["group_children"]["draft_reviewable"]) == {
+            CHUNK_A,
+            CHUNK_B,
+        }
+        assert [
+            (item["child_id"], item["grade"])
+            for item in companion["grades"]["draft_reviewable"]
+        ] == [(CHUNK_B, 0)]
+        assert (
+            client.get(
+                f"{endpoint}/scientific-seals/{seal_id}/results?baseline_arm=A&candidate_arm=B"
+            ).status_code
+            == 409
+        )
+
+    qdrant = _FakeQdrant()
+    qdrant.counts["col_16fd"] = 2
+    runtime = _runtime(settings, qdrant=qdrant)
+    with TestClient(create_app(runtime=runtime)) as resumed:
+        task_rows = resumed.get(f"{endpoint}/tasks").json()["tasks"]
+        assert (
+            next(t for t in task_rows if t["task_id"] == tasks[CHUNK_A])["state"]
+            == "pending"
+        )
+        assert (
+            next(t for t in task_rows if t["task_id"] == tasks[CHUNK_B])["state"]
+            == "completed"
+        )
+        grade = resumed.post(
+            f"{endpoint}/tasks/{tasks[CHUNK_A]}/relevance",
+            json={"relevance": last_grade},
+            headers={"Idempotency-Key": "final-grade"},
+        )
+        assert grade.status_code == 200, grade.text
+        assert resumed.post(f"{endpoint}/close").status_code == 200
+        sealed = resumed.post(
+            f"{endpoint}/scientific-seals", json={"expected_watermark": 3}
+        )
+        assert sealed.status_code == 201, sealed.text
+        completed = sealed.json()
+        assert completed["completed"]
+        assert bool(completed["dataset_id"]) == bool(last_grade)
+        result = resumed.get(
+            f"{endpoint}/scientific-seals/{completed['seal_id']}/results?baseline_arm=A&candidate_arm=B"
+        )
+        assert result.status_code == 200, result.text
+        successful = result.json()["ndcg_at_1"]["successful"]
+        if not last_grade:
+            assert successful["count"] == 0
+            assert successful["delta"] is None
+            assert result.json()["ndcg_at_1"]["metric_ineligible_pairs"] == 2
+            assert not (seal_dir / completed["seal_id"] / "dataset").exists()
+            return
+        assert successful == {
+            "baseline_mean": 0,
+            "candidate_mean": 0.5,
+            "delta": 0.5,
+            "count": 2,
+        }
+
+        if historical:
+            first, second = result.json()["queries"]
+            left = first["arms"]["A"]["requirements"]
+            right = first["arms"]["B"]["requirements"]
+            assert left[0]["packed_support"] == "omitted_known_support"
+            assert left[1]["packed_support"] == "supported"
+            assert (
+                right[0]["retrieved_support"]
+                == right[0]["packed_support"]
+                == "supported"
+            )
+            assert right[1]["packed_support"] == "unknown"
+            assert not first["arms"]["B"]["all_requirements_packed"]
+            assert second["arms"]["B"]["all_requirements_packed"]
+            assert not second["arms"]["B"]["all_requirements_retrieved"]
+            assert right[0]["packed_matches"][0]["child_id"] == CHUNK_A
+            assert left[1]["packed_matches"][0]["authority"] == "separate_unit_review"
+            assert second["arms"]["A"]["requirements"][0]["packed_support"] == "unknown"
+            packed_file = (
+                paths.gold_lab
+                / "packed-authority"
+                / f"{hashlib.sha256(alpha).hexdigest()}.txt"
+            )
+            packed_file.write_bytes(alpha + b"!")
+            assert resumed.get(str(result.request.url)).status_code != 200
+            packed_file.write_bytes(alpha)
+            assert resumed.get(str(result.request.url)).json() == result.json()
+        assert "ndcg@5" not in result.json()["metrics"]
+        assert result.json()["family_effect"]["successful"]["delta"] == 0.5
+        disposition_url = (
+            f"{endpoint}/scientific-seals/{completed['seal_id']}/dispositions"
+        )
+        disposition = {
+            "baseline_arm": "A",
+            "candidate_arm": "B",
+            "result_id": result.json()["result_id"],
+            "reviewer": "Fixture scientist",
+            "recommendation": "inconclusive",
+            "rationale": "Two synthetic queries",
+            "compatibility_and_rollback": "Keep the existing policy",
+        }
+        assert (
+            resumed.post(
+                disposition_url,
+                json={**disposition, "result_id": "goldresult_" + "0" * 64},
+            ).status_code
+            == 409
+        )
+        recorded = resumed.post(disposition_url, json=disposition)
+        assert recorded.status_code == 201, recorded.text
+        assert resumed.post(disposition_url, json=disposition).json() == recorded.json()
+
+        result_file = (
+            seal_dir.parent
+            / "scientific-results"
+            / f"{result.json()['result_id']}.json"
+        )
+        assert json.loads(result_file.read_bytes()) == result.json()
+        stored = result_file.read_bytes()
+        result_file.write_bytes(stored + b" ")
+        assert resumed.get(str(result.request.url)).status_code != 200
+        result_file.write_bytes(stored)
+
+        positive_file = seal_dir / completed["seal_id"] / "dataset" / "cases.jsonl"
+        content = positive_file.read_bytes()
+        positive_file.unlink()
+        result_url = f"{endpoint}/scientific-seals/{completed['seal_id']}/results?baseline_arm=A&candidate_arm=B"
+        assert resumed.get(result_url).status_code != 200
+        positive_file.write_bytes(content + b"\n")
+        assert resumed.get(result_url).status_code != 200
+        positive_file.write_bytes(content)
+        assert resumed.get(result_url).status_code == 200
+
+        # The ranking adapter cannot consume a redirected or changed dependency.
+        idx = settings.paths.index_manifests / "denseindex_16fd.json"
+        idx.write_bytes(idx.read_bytes() + b"\n")
+        denied = resumed.get(
+            f"{endpoint}/scientific-seals/{completed['seal_id']}/results?baseline_arm=A&candidate_arm=B"
+        )
+        assert denied.status_code != 200
+        assert "ndcg_at_1" not in denied.json()
+
+
+def test_evidence_sweep_allows_exact_production_pair_and_blinds_tasks(
+    tmp_path: Path,
+) -> None:
+    with _ready_client(tmp_path) as (client, ctx):
+        campaign = client.post(
+            f"/v1/gold-lab/projects/{ctx['project_id']}/campaigns",
+            json={
+                "baseline_authoring_run_id": ctx["authoring_run_id"],
+                "selection_policy_id": "default",
+            },
+        )
+        assert campaign.status_code == 201
+        cid = campaign.json()["campaign_id"]
+        url = f"/v1/gold-lab/campaigns/{cid}/tasks"
+        qc = next(
+            row
+            for row in client.get(url).json()["tasks"]
+            if row["task_kind"] == "question_check"
+        )
+        assert (
+            client.post(
+                f"{url}/{qc['task_id']}/question-check",
+                json={"decision": "accept"},
+                headers={"Idempotency-Key": "fixture-question"},
+            ).status_code
+            == 200
+        )
+        candidates = [
+            row
+            for row in client.get(url).json()["tasks"]
+            if row["task_kind"] == "absolute_relevance"
+        ]
+        path = f"{url}/{candidates[0]['task_id']}"
+        detail = client.get(path)
+        assert detail.status_code == 200
+        for forbidden in (
+            '"rank"',
+            '"score"',
+            '"retriever"',
+            '"retrieval_hits"',
+            '"arm_id"',
+        ):
+            assert forbidden not in detail.text
+        body = {
+            "relevance": 0,
+            "game_id": "goldgame_evidence_sweep_v1",
+            "presentation_id": "goldpres_evidence_sweep_spatial_grid_5_v1",
+        }
+        for invalid in (
+            {**body, "presentation_id": "goldpres_evidence_sweep_linear_list_5_v1"},
+            {
+                **body,
+                "game_id": "goldgame_chunk_duel_v1",
+                "presentation_id": "goldpres_chunk_duel_side_by_side_v1",
+            },
+        ):
+            denied = client.post(
+                f"{path}/relevance",
+                json=invalid,
+                headers={"Idempotency-Key": "invalid-presentation"},
+            )
+            assert denied.status_code == 409
+            assert denied.json()["details"]["reason"] == "presentation_unapproved"
+        headers = {"Idempotency-Key": "fixture-sweep"}
+        saved = client.post(f"{path}/relevance", json=body, headers=headers)
+        replay = client.post(f"{path}/relevance", json=body, headers=headers)
+        assert saved.status_code == replay.status_code == 200
+        assert replay.json()["replayed"]
+        ledger = ctx["runtime"].gold_lab.mutations.ledger.list_records(cid)
+        grades = [
+            row for row in ledger if row.record_type.value == "absolute_relevance"
+        ]
+        assert len(grades) == 1
+        assert grades[0].payload["relevance"] == 0
+        assert grades[0].presentation_id == body["presentation_id"]

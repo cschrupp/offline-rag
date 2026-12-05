@@ -6,7 +6,7 @@ export type GoldTaskState = "pending" | "completed";
 
 export type GoldProject = {
   project_id: string;
-  workspace_id: string;
+  workspace_id: string | null;
   title: string;
   description: string;
   project_type: GoldProjectType;
@@ -36,14 +36,15 @@ export type GoldBaselineListResponse = {
 export type GoldCampaign = {
   campaign_id: string;
   project_id: string;
-  workspace_id: string;
+  workspace_id: string | null;
   project_type: GoldProjectType;
-  snapshot_id: string;
+  snapshot_id: string | null;
   chunk_set_id: string;
   corpus_id: string;
   corpus_name: string;
   baseline_authoring_run_id: string;
-  workspace_revision_at_creation: number;
+  workspace_revision_at_creation: number | null;
+  is_experiment?: boolean;
   status: GoldCampaignStatus;
   created_at: string;
 };

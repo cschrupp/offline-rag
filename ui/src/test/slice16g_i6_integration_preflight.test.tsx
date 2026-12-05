@@ -1026,7 +1026,7 @@ describe("16G-I6 D/E — Calibration and Training Gold non-mutation", () => {
 });
 
 describe("16G-I6 F — presentation-policy gate (integrated route)", () => {
-  it("ALLOW_PRODUCTION is QC+RF; ES/CD fail closed on work routes", async () => {
+  it("ALLOW_PRODUCTION includes spatial Sweep; Chunk Duel fails closed on work routes", async () => {
     expect([...APPROVED_PRESENTATIONS_V1]).toEqual([
       {
         game_id: "goldgame_question_check_v1",
@@ -1038,6 +1038,11 @@ describe("16G-I6 F — presentation-policy gate (integrated route)", () => {
         presentation_id: "goldpres_rapid_fire_single_card_v1",
         disposition: "ALLOW_PRODUCTION",
       },
+      {
+        game_id: "goldgame_evidence_sweep_v1",
+        presentation_id: "goldpres_evidence_sweep_spatial_grid_5_v1",
+        disposition: "ALLOW_PRODUCTION",
+      },
     ]);
     expect(
       isAllowProduction(QUESTION_CHECK_GAME_ID, QUESTION_CHECK_PRESENTATION_ID),
@@ -1047,14 +1052,13 @@ describe("16G-I6 F — presentation-policy gate (integrated route)", () => {
     ).toBe(true);
     expect(
       isAllowProduction(EVIDENCE_SWEEP_GAME_ID, EVIDENCE_SWEEP_PRESENTATION_ID),
-    ).toBe(false);
+    ).toBe(true);
     expect(
       isAllowProduction(CHUNK_DUEL_GAME_ID, CHUNK_DUEL_PRESENTATION_ID),
     ).toBe(false);
 
     const campaign = goldCampaign({ campaign_id: "camp_1" });
     for (const game of [
-      "evidence_sweep",
       "chunk_duel",
     ] as const) {
       const mock = installFetchMock(async (call) => {
@@ -1293,6 +1297,11 @@ describe("16G-I6 I — GAP-16G-02 baseline bootstrap product path", () => {
       {
         game_id: "goldgame_rapid_fire_v1",
         presentation_id: "goldpres_rapid_fire_single_card_v1",
+        disposition: "ALLOW_PRODUCTION",
+      },
+      {
+        game_id: "goldgame_evidence_sweep_v1",
+        presentation_id: "goldpres_evidence_sweep_spatial_grid_5_v1",
         disposition: "ALLOW_PRODUCTION",
       },
     ]);

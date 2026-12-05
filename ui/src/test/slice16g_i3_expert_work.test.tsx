@@ -95,9 +95,9 @@ function preferenceReceipt(partial: Record<string, unknown> = {}) {
 }
 
 describe("16G-I3 production work route policy gate", () => {
-  it("denies Evidence Sweep and Chunk Duel before task/detail/mutation calls", async () => {
+  it("denies Chunk Duel before task/detail/mutation calls", async () => {
     const campaign = goldCampaign({ campaign_id: "camp_1" });
-    for (const game of ["evidence_sweep", "chunk_duel"] as const) {
+    for (const game of ["chunk_duel"] as const) {
       const mock = installFetchMock(async (call) => {
         if (call.url === "/health/ready") {
           return jsonResponse({ status: "ready" });

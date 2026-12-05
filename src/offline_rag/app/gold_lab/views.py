@@ -33,6 +33,7 @@ def project_view(project: GoldProject) -> dict[str, Any]:
 
 def campaign_view(campaign: GoldCampaign, *, project_type: str) -> dict[str, Any]:
     return {
+        **({"is_experiment": True} if campaign.experiment_sha256 is not None else {}),
         "campaign_id": campaign.campaign_id,
         "project_id": campaign.project_id,
         "workspace_id": campaign.workspace_id,

@@ -228,7 +228,7 @@ describe("16N-B expert-first campaign", () => {
     mock.restore();
   });
 
-  it("B-CAM-05 / B-CAM-06: four cards in frozen order; ES/CD locked", async () => {
+  it("B-CAM-05 / B-CAM-06: four cards in frozen order; Chunk Duel locked", async () => {
     const mock = installCampaignTasks([
       goldTask({
         task_id: "qc_1",
@@ -247,7 +247,7 @@ describe("16N-B expert-first campaign", () => {
       "gold-work-card-evidence_sweep",
       "gold-work-card-chunk_duel",
     ]);
-    expect(screen.getByTestId("gold-work-card-evidence_sweep-locked")).toBeInTheDocument();
+    expect(screen.queryByTestId("gold-work-card-evidence_sweep-locked")).toBeNull();
     expect(screen.getByTestId("gold-work-card-chunk_duel-locked")).toBeInTheDocument();
     expect(
       within(screen.getByTestId("gold-work-card-evidence_sweep")).queryByRole(
@@ -418,7 +418,7 @@ describe("16N-B expert-first campaign", () => {
     mock.restore();
   });
 
-  it("B-POL-01/02: APPROVED_PRESENTATIONS_V1 remains exact QC+RF", () => {
+  it("B-POL-01/02: APPROVED_PRESENTATIONS_V1 contains exact authorized presentations", () => {
     expect([...APPROVED_PRESENTATIONS_V1]).toEqual([
       {
         game_id: "goldgame_question_check_v1",
@@ -430,6 +430,11 @@ describe("16N-B expert-first campaign", () => {
         presentation_id: "goldpres_rapid_fire_single_card_v1",
         disposition: "ALLOW_PRODUCTION",
       },
+      {
+        game_id: "goldgame_evidence_sweep_v1",
+        presentation_id: "goldpres_evidence_sweep_spatial_grid_5_v1",
+        disposition: "ALLOW_PRODUCTION",
+      },
     ]);
     const here = dirname(fileURLToPath(import.meta.url));
     const text = readFileSync(
@@ -437,7 +442,7 @@ describe("16N-B expert-first campaign", () => {
       "utf8",
     );
     expect(text).toContain("ALLOW_PRODUCTION");
-    expect(text).not.toMatch(/evidence_sweep[\s\S]*ALLOW_PRODUCTION/);
+    expect(text).toContain("goldpres_evidence_sweep_spatial_grid_5_v1");
     expect(text).not.toMatch(/chunk_duel[\s\S]*ALLOW_PRODUCTION/);
   });
 });

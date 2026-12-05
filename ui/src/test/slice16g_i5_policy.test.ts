@@ -23,6 +23,11 @@ const QC_RF = [
     presentation_id: "goldpres_rapid_fire_single_card_v1",
     disposition: "ALLOW_PRODUCTION",
   },
+  {
+    game_id: "goldgame_evidence_sweep_v1",
+    presentation_id: "goldpres_evidence_sweep_spatial_grid_5_v1",
+    disposition: "ALLOW_PRODUCTION",
+  },
 ] as const;
 
 describe("16G-I5 approved-presentations policy", () => {
@@ -37,11 +42,7 @@ describe("16G-I5 approved-presentations policy", () => {
     expect(
       isAllowProduction(RAPID_FIRE_GAME_ID, RAPID_FIRE_PRESENTATION_ID),
     ).toBe(true);
-    for (const [gameId, presentationId] of [
-      [EVIDENCE_SWEEP_GAME_ID, EVIDENCE_SWEEP_PRESENTATION_ID],
-      [CHUNK_DUEL_GAME_ID, CHUNK_DUEL_PRESENTATION_ID],
-    ] as const) {
-      expect(isAllowProduction(gameId, presentationId)).toBe(false);
-    }
+    expect(isAllowProduction(EVIDENCE_SWEEP_GAME_ID, EVIDENCE_SWEEP_PRESENTATION_ID)).toBe(true);
+    expect(isAllowProduction(CHUNK_DUEL_GAME_ID, CHUNK_DUEL_PRESENTATION_ID)).toBe(false);
   });
 });

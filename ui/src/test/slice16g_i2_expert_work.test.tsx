@@ -203,7 +203,7 @@ describe("16G-I2 production work route policy gate", () => {
     mock.restore();
   });
 
-  it("refuses unapproved Evidence Sweep without task or mutation calls", async () => {
+  it("refuses unapproved Chunk Duel without task or mutation calls", async () => {
     const campaign = goldCampaign({ campaign_id: "camp_1" });
     const mock = installFetchMock(async (call) => {
       if (call.url === "/health/ready") return jsonResponse({ status: "ready" });
@@ -219,7 +219,7 @@ describe("16G-I2 production work route policy gate", () => {
         { status: 404 },
       );
     });
-    renderApp("/gold-lab/campaigns/camp_1/work?game=evidence_sweep");
+    renderApp("/gold-lab/campaigns/camp_1/work?game=chunk_duel");
     expect(
       await screen.findByText(
         /This presentation is not approved for production Gold Mode/,

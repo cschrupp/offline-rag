@@ -20,6 +20,7 @@ from offline_rag.context.store import (
 )
 from offline_rag.dense.retrieve import DenseRetriever
 from offline_rag.domain.generation import GroundedAnswerResult
+from offline_rag.domain.indexing import HybridRerankContextResult
 from offline_rag.generation.orchestrate import GroundedAnswerOrchestrator
 from offline_rag.hybrid.retrieve import HybridRetriever
 from offline_rag.lexical.retrieve import LexicalRetriever
@@ -120,6 +121,29 @@ class SnapshotQueryRuntimeHandle:
     @property
     def orchestrator(self) -> GroundedAnswerOrchestrator:
         return self._entry.orchestrator
+
+    @property
+    def settings(self) -> AppSettings:
+        return self._entry.assembler.settings
+
+    def assemble_scoped_context(
+        self, query: str, *, document_ids: frozenset[str]
+    ) -> HybridRerankContextResult:
+        """Run only the canonical scoped retrieval and context assembler."""
+        if self._entry.closed or not document_ids:
+            raise AppError(ErrorCode.RUNTIME_NOT_READY)
+        binding = self.binding
+        return self._entry.assembler.assemble(
+            query=query,
+            corpus_name=binding.corpus_name,
+            check_ready=False,
+            dense_index_id=binding.dense_index_id,
+            dense_collection_name=binding.dense_collection_name,
+            lexical_index_id=binding.lexical_index_id,
+            chunk_set_id=binding.chunk_set_id,
+            corpus_id=binding.corpus_id,
+            document_ids=document_ids,
+        )
 
     def answer(
         self,

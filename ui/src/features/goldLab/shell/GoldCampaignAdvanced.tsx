@@ -144,7 +144,7 @@ export function GoldCampaignAdvanced({
             <div>
               <dt>Snapshot</dt>
               <dd>
-                <code>{campaign.snapshot_id}</code>
+                <code>{campaign.snapshot_id ?? "Historical artifacts"}</code>
               </dd>
             </div>
             <div>
@@ -166,7 +166,7 @@ export function GoldCampaignAdvanced({
             <div>
               <dt>Workspace</dt>
               <dd>
-                <code>{campaign.workspace_id}</code>
+                <code>{campaign.workspace_id ?? "Historical experiment"}</code>
               </dd>
             </div>
           </dl>

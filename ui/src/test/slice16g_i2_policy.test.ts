@@ -20,6 +20,11 @@ const QC_RF = [
     presentation_id: "goldpres_rapid_fire_single_card_v1",
     disposition: "ALLOW_PRODUCTION",
   },
+  {
+    game_id: "goldgame_evidence_sweep_v1",
+    presentation_id: "goldpres_evidence_sweep_spatial_grid_5_v1",
+    disposition: "ALLOW_PRODUCTION",
+  },
 ] as const;
 
 describe("16G-I2 approved-presentations policy", () => {

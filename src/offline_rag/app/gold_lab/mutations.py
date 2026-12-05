@@ -83,6 +83,28 @@ def _validate_optional_provenance(value: object, *, field_name: str) -> str | No
     return value
 
 
+_SWEEP_GAME = "goldgame_evidence_sweep_v1"
+_SWEEP_PRESENTATION = "goldpres_evidence_sweep_spatial_grid_5_v1"
+
+
+def _require_presentation_eligibility(
+    game_id: str | None, presentation_id: str | None, *, absolute: bool
+) -> None:
+    # Legacy provenance may be absent or client-defined. Reserved Games identities
+    # are authoritative and cannot be used with an unapproved presentation.
+    restricted = (game_id or "").startswith(
+        ("goldgame_evidence_sweep", "goldgame_chunk_duel")
+    ) or (presentation_id or "").startswith(
+        ("goldpres_evidence_sweep", "goldpres_chunk_duel")
+    )
+    if restricted and (
+        not absolute or (game_id, presentation_id) != (_SWEEP_GAME, _SWEEP_PRESENTATION)
+    ):
+        raise GoldLabError(
+            "presentation_unapproved", "presentation is not eligible for production"
+        )
+
+
 class GoldLabMutationService:
     """Durable idempotent mutation commands under project+campaign leases."""
 
@@ -111,9 +133,7 @@ class GoldLabMutationService:
             baseline_sha256=campaign.baseline_sha256,
         )
         records = self.ledger.list_records(cid)
-        return fold_effective_state(
-            campaign_id=cid, baseline=baseline, records=records
-        )
+        return fold_effective_state(campaign_id=cid, baseline=baseline, records=records)
 
     def load_hard_calls(self, campaign_id: str) -> HardCallsArtifact:
         cid = validate_campaign_id(campaign_id)
@@ -180,13 +200,19 @@ class GoldLabMutationService:
         presentation_id = _validate_optional_provenance(
             presentation_id, field_name="presentation_id"
         )
+        _require_presentation_eligibility(game_id, presentation_id, absolute=False)
 
         def prepare(campaign: GoldCampaign, state: EffectiveCampaignState, reserved):
             baseline = self._load_baseline(campaign)
             case = self._require_reviewable_case(baseline, case_id)
-            canonical_payload = canonicalize_question_check_payload(
-                payload, case=case
-            )
+            if (
+                campaign.experiment_sha256 is not None
+                and payload.get("decision") == "edit"
+            ):
+                raise GoldLabError(
+                    "experiment_frozen_question", "experiment questions are frozen"
+                )
+            canonical_payload = canonicalize_question_check_payload(payload, case=case)
             return {
                 "record_type": GoldLedgerRecordType.QUESTION_CHECK,
                 "case_id": case_id,
@@ -248,6 +274,7 @@ class GoldLabMutationService:
         presentation_id = _validate_optional_provenance(
             presentation_id, field_name="presentation_id"
         )
+        _require_presentation_eligibility(game_id, presentation_id, absolute=True)
         try:
             abs_payload = AbsoluteRelevancePayload.model_validate(
                 {"relevance": relevance}
@@ -330,6 +357,7 @@ class GoldLabMutationService:
         presentation_id = _validate_optional_provenance(
             presentation_id, field_name="presentation_id"
         )
+        _require_presentation_eligibility(game_id, presentation_id, absolute=False)
         if preferred_chunk_id == other_chunk_id:
             raise GoldLabError(
                 "auxiliary_pair_not_distinct",
@@ -447,6 +475,10 @@ class GoldLabMutationService:
             if self._under_lease_hook is not None:
                 self._under_lease_hook()
 
+            if campaign.experiment_review_hold:
+                raise GoldLabError(
+                    "experiment_review_held", "expert review is held for qualification"
+                )
             request_fingerprint = request_fingerprint_factory(campaign)
             records = self.ledger.list_records(cid)
             # Duplicate-key fail-closed on every supported mutation path.
@@ -525,9 +557,7 @@ class GoldLabMutationService:
             self.catalog.mark_committed(campaign_id=cid, idempotency_key=key)
             return MutationResult(record=record, replayed=False)
 
-    def _qc_supersedes(
-        self, state: EffectiveCampaignState, case_id: str
-    ) -> str | None:
+    def _qc_supersedes(self, state: EffectiveCampaignState, case_id: str) -> str | None:
         current = state.current_question_for_case(case_id)
         if current is None:
             return None

@@ -43,6 +43,11 @@ const QC_RF_POLICY = [
     presentation_id: "goldpres_rapid_fire_single_card_v1",
     disposition: "ALLOW_PRODUCTION",
   },
+  {
+    game_id: "goldgame_evidence_sweep_v1",
+    presentation_id: "goldpres_evidence_sweep_spatial_grid_5_v1",
+    disposition: "ALLOW_PRODUCTION",
+  },
 ] as const;
 
 const source = {
@@ -81,9 +86,9 @@ function questionDetail(taskId: string) {
 }
 
 describe("16N-A QC ALLOW_PRODUCTION policy", () => {
-  it("QC-POL: QC entry preserved; RF also approved; ES/CD remain false", () => {
+  it("QC-POL: QC entry preserved; RF also approved; spatial Sweep allowed; Chunk Duel denied", () => {
     expect([...APPROVED_PRESENTATIONS_V1]).toEqual([...QC_RF_POLICY]);
-    expect(APPROVED_PRESENTATIONS_V1).toHaveLength(2);
+    expect(APPROVED_PRESENTATIONS_V1).toHaveLength(3);
     expect(Object.isFrozen(APPROVED_PRESENTATIONS_V1)).toBe(true);
     expect(Object.isFrozen(APPROVED_PRESENTATIONS_V1[0])).toBe(true);
     expect(Object.isFrozen(APPROVED_PRESENTATIONS_V1[1])).toBe(true);
@@ -96,7 +101,7 @@ describe("16N-A QC ALLOW_PRODUCTION policy", () => {
     ).toBe(true);
     expect(
       isAllowProduction(EVIDENCE_SWEEP_GAME_ID, EVIDENCE_SWEEP_PRESENTATION_ID),
-    ).toBe(false);
+    ).toBe(true);
     expect(
       isAllowProduction(CHUNK_DUEL_GAME_ID, CHUNK_DUEL_PRESENTATION_ID),
     ).toBe(false);
@@ -111,7 +116,7 @@ describe("16N-A QC ALLOW_PRODUCTION policy", () => {
     );
     expect(
       isAllowProduction(EVIDENCE_SWEEP_GAME_ID, EVIDENCE_SWEEP_PRESENTATION_ID),
-    ).toBe(false);
+    ).toBe(true);
     expect(
       isAllowProduction(CHUNK_DUEL_GAME_ID, CHUNK_DUEL_PRESENTATION_ID),
     ).toBe(false);
@@ -152,7 +157,7 @@ describe("16N-A QC ALLOW_PRODUCTION policy", () => {
     ).toBe(true);
     expect(
       isAllowProduction(EVIDENCE_SWEEP_GAME_ID, EVIDENCE_SWEEP_PRESENTATION_ID),
-    ).toBe(false);
+    ).toBe(true);
     expect(
       isAllowProduction(CHUNK_DUEL_GAME_ID, CHUNK_DUEL_PRESENTATION_ID),
     ).toBe(false);

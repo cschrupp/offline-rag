@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import re
 from typing import Any
 
@@ -9,9 +10,15 @@ from offline_rag.app.errors import AppError, ErrorCode, SafeErrorDetails
 from offline_rag.app.gold_lab.baseline import assert_pristine_baseline
 from offline_rag.app.gold_lab.campaigns import GoldCampaignService
 from offline_rag.app.gold_lab.errors import GoldLabError
+from offline_rag.app.gold_lab.experiment import (
+    HistoricalExperiment,
+    WorkspaceExperiment,
+)
+from offline_rag.app.gold_lab.experiment_seals import ExperimentSealService
 from offline_rag.app.gold_lab.historical_source import (
     gold_source_context,
     resolve_historical_chunk,
+    resolve_historical_experiment_chunk,
 )
 from offline_rag.app.gold_lab.ids import (
     absolute_relevance_task_id,
@@ -23,6 +30,7 @@ from offline_rag.app.gold_lab.ids import (
     validate_task_id,
 )
 from offline_rag.app.gold_lab.models import (
+    GoldProjectType,
     GoldRegistration,
     HardCallDesignation,
     build_selection_policy,
@@ -140,6 +148,16 @@ GOLD_LAB_REASON_TO_ERROR_CODE: dict[str, ErrorCode] = {
     "hard_calls_corrupt": ErrorCode.GOLD_STATE_UNAVAILABLE,
     "hard_calls_missing": ErrorCode.GOLD_STATE_UNAVAILABLE,
     "hard_calls_schema_invalid": ErrorCode.GOLD_STATE_UNAVAILABLE,
+    "experiment_arm_invalid": ErrorCode.REQUEST_INVALID,
+    "experiment_binding_mismatch": ErrorCode.GOLD_CONFLICT,
+    "experiment_custody_failed": ErrorCode.GOLD_STATE_UNAVAILABLE,
+    "experiment_frozen_question": ErrorCode.GOLD_CONFLICT,
+    "experiment_missing": ErrorCode.GOLD_CONFLICT,
+    "experiment_package_invalid": ErrorCode.REQUEST_INVALID,
+    "experiment_review_incomplete": ErrorCode.GOLD_CONFLICT,
+    "experiment_review_held": ErrorCode.GOLD_CONFLICT,
+    "experiment_seal_invalid": ErrorCode.GOLD_STATE_UNAVAILABLE,
+    "experiment_stale_review": ErrorCode.GOLD_CONFLICT,
     "historical_chunk_unavailable": ErrorCode.GOLD_STATE_UNAVAILABLE,
     "idempotency_campaign_mismatch": ErrorCode.GOLD_STATE_UNAVAILABLE,
     "idempotency_catalog_corrupt": ErrorCode.GOLD_STATE_UNAVAILABLE,
@@ -201,6 +219,7 @@ GOLD_LAB_REASON_TO_ERROR_CODE: dict[str, ErrorCode] = {
     "projection_export_mismatch": ErrorCode.GOLD_STATE_UNAVAILABLE,
     "projection_invalid": ErrorCode.GOLD_STATE_UNAVAILABLE,
     "projection_sha256_mismatch": ErrorCode.GOLD_STATE_UNAVAILABLE,
+    "presentation_unapproved": ErrorCode.GOLD_CONFLICT,
     "provenance_type_invalid": ErrorCode.REQUEST_INVALID,
     "question_check_case_not_reviewable": ErrorCode.GOLD_STATE_UNAVAILABLE,
     "question_check_edit_not_semantic": ErrorCode.REQUEST_INVALID,
@@ -273,6 +292,7 @@ class GoldLabApplicationService:
             qdrant=None if runtime.resources is None else runtime.resources.qdrant,
         )
         self.mutations = GoldLabMutationService(self.settings, store=self.store)
+        self.experiment_seals = ExperimentSealService(self.mutations)
         self.exports = GoldLabScientificExportService(self.settings, store=self.store)
         self.training_packages = GoldLabTrainingPackageService(
             self.settings, store=self.store
@@ -345,6 +365,12 @@ class GoldLabApplicationService:
     ) -> GoldAuthoringRun:
         """Shared A/B/C/D baseline eligibility resolver."""
         project = self._call(self.store.get_project, project_id)
+        if project.workspace_id is None:
+            raise _app_error(
+                ErrorCode.GOLD_CONFLICT,
+                "experiment_binding_mismatch",
+                project_id=project_id,
+            )
         workspace = self._call(self.workspace_store.get, project.workspace_id)
         run_id = self._safe_authoring_run_id(baseline_authoring_run_id)
         path = default_authoring_run_path(
@@ -476,6 +502,8 @@ class GoldLabApplicationService:
     def list_baselines(self, project_id: str) -> dict[str, Any]:
         pid = self._transport_project_id(project_id)
         project = self._call(self.store.get_project, pid)
+        if project.workspace_id is None:
+            return {"project_id": pid, "baselines": []}
         workspace = self._call(self.workspace_store.get, project.workspace_id)
         root = default_authoring_runs_dir(
             self.settings, corpus_name=workspace.backing_corpus_name
@@ -586,6 +614,108 @@ class GoldLabApplicationService:
         except GoldLabError as exc:
             raise translate_gold_lab_error(exc) from exc
         return campaign_view(campaign, project_type=project.project_type.value)
+
+    def admit_workspace_experiment(
+        self,
+        project_id: str,
+        baseline_authoring_run_id: str,
+        experiment: WorkspaceExperiment,
+    ) -> dict[str, Any]:
+        pid = self._transport_project_id(project_id)
+        project = self._call(self.store.get_project, pid)
+        baseline = self.resolve_eligible_baseline(
+            project_id=pid,
+            baseline_authoring_run_id=baseline_authoring_run_id,
+            for_discovery=False,
+        )
+        return self._admit_saved_experiment(project, baseline, experiment)
+
+    def create_historical_project(self, title: str) -> dict[str, Any]:
+        return project_view(
+            self._call(
+                self.store.create_project,
+                workspace_id=None,
+                title=title,
+                project_type=GoldProjectType.BENCHMARK,
+            )
+        )
+
+    def admit_historical_experiment(
+        self,
+        project_id: str,
+        baseline: GoldAuthoringRun,
+        experiment: HistoricalExperiment,
+    ) -> dict[str, Any]:
+        project = self._call(
+            self.store.get_project, self._transport_project_id(project_id)
+        )
+        return self._admit_saved_experiment(project, baseline, experiment)
+
+    def _admit_saved_experiment(
+        self,
+        project,
+        baseline: GoldAuthoringRun,
+        experiment: WorkspaceExperiment | HistoricalExperiment,
+    ) -> dict[str, Any]:
+        pid = project.project_id
+        digest = hashlib.sha256()
+        digest.update(pid.encode())
+        digest.update(b"\0")
+        digest.update(baseline.model_dump_json().encode())
+        digest.update(b"\0")
+        digest.update(experiment.custody_bytes())
+        cid = f"goldcamp_{digest.hexdigest()[:32]}"
+        policy = build_selection_policy(
+            selection_policy_id="default", project_type=project.project_type
+        )
+        try:
+            campaign = self.campaigns.create_campaign(
+                project_id=pid,
+                baseline=baseline,
+                selection_policy=policy,
+                campaign_id=cid,
+                experiment=experiment,
+            )
+        except GoldLabError as exc:
+            if exc.reason == "campaign_already_exists":
+                campaign = self._call(self.store.get_campaign, cid)
+                self._call(self.experiment_seals._experiment, campaign)
+            else:
+                raise translate_gold_lab_error(exc) from exc
+        return campaign_view(campaign, project_type=project.project_type.value)
+
+    def experiment_readiness(self, campaign_id: str) -> dict[str, Any]:
+        return self._call(
+            self.experiment_seals.readiness, self._transport_campaign_id(campaign_id)
+        )
+
+    def seal_experiment(self, campaign_id: str, watermark: int) -> dict[str, Any]:
+        return self._call(
+            self.experiment_seals.seal,
+            self._transport_campaign_id(campaign_id),
+            expected_watermark=watermark,
+        )
+
+    def compare_experiment(
+        self, campaign_id: str, seal_id: str, baseline_arm: str, candidate_arm: str
+    ) -> dict[str, Any]:
+        return self._call(
+            self.experiment_seals.compare,
+            self._transport_campaign_id(campaign_id),
+            seal_id,
+            baseline_arm=baseline_arm,
+            candidate_arm=candidate_arm,
+        )
+
+    def record_experiment_disposition(
+        self, campaign_id: str, seal_id: str, **details: Any
+    ) -> dict[str, Any]:
+        return self._call(
+            self.experiment_seals.record_disposition,
+            self._transport_campaign_id(campaign_id),
+            seal_id,
+            **details,
+        )
 
     def get_campaign(self, campaign_id: str) -> dict[str, Any]:
         cid = self._transport_campaign_id(campaign_id)
@@ -716,13 +846,20 @@ class GoldLabApplicationService:
                 campaign_id=campaign.campaign_id,
                 task_id=summary.task_id,
             )
-        chunk, _corpus, source_name = resolve_historical_chunk(
-            self.settings,
-            campaign,
-            chunk_id=candidate.chunk_id,
-            expected_document_id=candidate.document_id,
-            expected_section_path=list(candidate.section_path or []),
-        )
+        evidence_args = {
+            "chunk_id": candidate.chunk_id,
+            "expected_document_id": candidate.document_id,
+            "expected_section_path": list(candidate.section_path or []),
+        }
+        if campaign.experiment_sha256 is None:
+            chunk, _corpus, source_name = resolve_historical_chunk(
+                self.settings, campaign, **evidence_args
+            )
+        else:
+            experiment = self._call(self.experiment_seals._experiment, campaign)
+            chunk, _corpus, source_name = resolve_historical_experiment_chunk(
+                self.settings, experiment.evidence_binding(), **evidence_args
+            )
         title = getattr(candidate, "document_title", None)
         presentation = {
             "kind": "absolute_relevance",
@@ -843,6 +980,10 @@ class GoldLabApplicationService:
 
     def export_campaign(self, campaign_id: str) -> tuple[dict[str, Any], int]:
         cid = self._transport_campaign_id(campaign_id)
+        if self._call(self.store.get_campaign, cid).experiment_sha256 is not None:
+            raise _app_error(
+                ErrorCode.GOLD_CONFLICT, "experiment_seal_required", campaign_id=cid
+            )
         result = self._call(self.exports.export_and_register, cid)
         status = 200 if result.registration_replayed else 201
         return export_view(result), status

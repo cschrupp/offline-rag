@@ -70,7 +70,7 @@ export function GoldProjectList({ projects, loading, errorMessage }: Props) {
               <div>
                 <dt>Workspace</dt>
                 <dd>
-                  <code>{project.workspace_id}</code>
+                  <code>{project.workspace_id ?? "Historical experiment"}</code>
                 </dd>
               </div>
               <div>

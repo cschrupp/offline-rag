@@ -1,0 +1,52 @@
+{
+  "campaigns": {
+    "sweep": "goldcamp_f9595c1be0984fdb95b2377f955dab5b",
+    "rapid": "goldcamp_2f9e74211be647ea80d161d33a7222ef"
+  },
+  "five_card_batch": 5,
+  "after_restart": 2,
+  "replayed": true,
+  "denied": 2,
+  "absolute_records": [
+    [
+      "sweep_case_0",
+      "chunk_a_16fd",
+      0
+    ],
+    [
+      "sweep_case_0",
+      "chunk_b_16fd",
+      1
+    ],
+    [
+      "sweep_case_1",
+      "chunk_a_16fd",
+      2
+    ],
+    [
+      "sweep_case_1",
+      "chunk_b_16fd",
+      0
+    ],
+    [
+      "sweep_case_2",
+      "chunk_a_16fd",
+      1
+    ],
+    [
+      "sweep_case_2",
+      "chunk_b_16fd",
+      2
+    ],
+    [
+      "sweep_case_3",
+      "chunk_a_16fd",
+      0
+    ],
+    [
+      "sweep_case_3",
+      "chunk_b_16fd",
+      1
+    ]
+  ]
+}

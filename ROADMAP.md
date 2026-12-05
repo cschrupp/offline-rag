@@ -55,9 +55,11 @@ should not override the current disposition here.
 - [x] **BETA-GAME-02B — Game identity, visual polish, and contribution rail** —
   Human accepted and promoted to canonical `main` at
   `76b168c7ffc1258cd744bc3b095759d7b059d175`.
-- Additional Gold Lab games, including Evidence Sweep and Chunk Duel, are
-  deferred beyond the current beta. Question Check and Rapid Fire remain the
-  only production-approved games.
+- [ ] **seneca-pp4 Increment 1 — Gold Lab scientific experiments** — independently
+  accepted at `da1c85e398fcd87ed860a45d5d2ebb2b50d2b673`. Human integration
+  authorization is pending. Evidence Sweep spatial-grid eligibility is qualified
+  in the candidate. Chunk Duel and the alternate Sweep presentation remain
+  unapproved. Find the Evidence remains held.
 - [x] **BETA-CONV-01 — Intent-aware Conversation Operations** — design
   independently accepted, Human accepted, and promoted to canonical `main` at
   `b61570f0815aaaa44d632d82c1fc50f63c673884`. The deterministic implementation
