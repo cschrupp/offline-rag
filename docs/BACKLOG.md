@@ -50,7 +50,8 @@ Slice 18E — Storage Location & Data Root Selection — PLANNED / NOT AUTHORIZE
 Slice 18F — Canonical Documentation & Portfolio Narrative — PLANNED / NOT AUTHORIZED
 Slice 18G — Public Release & Demo Assembly — PLANNED / NOT AUTHORIZED
 Milestone 7 closeout — NOT AUTHORIZED
-Additional Gold Lab games — DEFERRED BEYOND CURRENT BETA
+seneca-pp4 Increment 1 — INDEPENDENTLY ACCEPTED / HUMAN INTEGRATION AUTHORIZATION PENDING
+Chunk Duel and alternate Evidence Sweep — UNAPPROVED
 ```
 
 See [`docs/slice18_release_plan.md`](slice18_release_plan.md) for the canonical
@@ -146,9 +147,17 @@ available under Advanced Gold Lab. Do not change Gold scientific semantics,
 publication authority, relevance scale, or ledger guarantees. Slice 17 remains
 NOT AUTHORIZED.
 
-Additional Gold Lab games, including Evidence Sweep and Chunk Duel, are deferred
-beyond the current beta and are not production-approved. Question Check and
-Rapid Fire remain the only production-approved games.
+### seneca-pp4 — Gold Lab scientific workflow
+
+Increment 1 is independently accepted at
+`da1c85e398fcd87ed860a45d5d2ebb2b50d2b673`. The accepted candidate qualifies
+native and historical admission, canonical Games adjudication, versioned
+scientific seals, and experiment-specific Results. Human approved the exact
+Evidence Sweep spatial grid. Canonical integration and release of the held
+Find the Evidence campaign remain separate decisions. See the
+[qualification record](evidence/gold-lab-increment-1/QUALIFICATION.md) and
+[operator handoff](evidence/gold-lab-increment-1/EXPERT_HANDOFF.md).
+Increment 2 remains outside scope.
 
 ### BETA-GOLD-POOL-01 — Qualified query-prompt support for Gold pooling
 

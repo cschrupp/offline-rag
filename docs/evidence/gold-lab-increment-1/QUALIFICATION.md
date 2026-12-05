@@ -96,3 +96,12 @@ The disposable Playwright run opened the new campaign action, completed [one fiv
 | D08 / R02 | Exact source span, omission, uncertain clipping, compound coverage, separately reviewed exact units and drift denial verified using controlled records. [Operator workflow](REQUIREMENT_RECEIPTS.md). |
 
 Proposed disposition is **accept Increment 1 within the demonstrated scope**. Live native qualification covers the two compatible representation arms of the single supported hybrid-rerank/context method. It establishes neither retrieval superiority nor a timing gain. Unverifiable historical packed support remains unknown. Find the Evidence remains held with 36 families, 70 exact queries, 350 saved arm records, 43 review groups and 1,995 pending judgments. Its ledger is empty. No scope change, merge, deployment, activation or Increment 2 work was performed.
+
+
+## Final independent disposition
+
+SOL accepted D01–D08, F01–F05, and R01–R03 within their qualified scope at
+`da1c85e398fcd87ed860a45d5d2ebb2b50d2b673`. HA-A and HA-B qualification
+requirements are satisfied. This commit is the accepted implementation and
+evidence identity. Integration preparation is documentation-only. See the
+[expert handoff](EXPERT_HANDOFF.md) for held-campaign custody and prerequisites.
