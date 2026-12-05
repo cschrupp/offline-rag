@@ -1,0 +1,143 @@
+{
+  "batching": "length_sorted_8",
+  "context_config_hash": "ctxcfg_b1742f41ecc03defbcf7c4e270fe22b4aa72db4a1af2c02a70d5560cd2ac8876",
+  "embedding_config_hash": "embcfg_e7861b5986785eba0fb6725a3d1e40f2d461f33e2dcd66d2c75ad3875f9a5d3f",
+  "index_config_hash": "idxcfg_45b7b17026e085b4f721de7031819b3b72d99db3966e1b77fc9dcc8203d41862",
+  "model": "BAAI/bge-reranker-v2-m3",
+  "package": {
+    "arms": [
+      {
+        "arm_id": "raw",
+        "configuration_sha256": "f033f2617facf03bc9a8c8e142a1f7ca8b89805823a353877ab7f4e2dfdedbd3",
+        "method": "hybrid-rerank",
+        "requested_depth": 5
+      },
+      {
+        "arm_id": "prompted",
+        "configuration_sha256": "054f59805abef0d9bd5873ebd22aa1e6bcec6391b2dd44cec9e1ede497342d5b",
+        "method": "hybrid-rerank",
+        "requested_depth": 5
+      }
+    ],
+    "chunk_manifest_sha256": "989ab13c1dccd8476a71dc42fb2dedac7a0e2caa7493ab7f7e2ea7c35b115983",
+    "chunk_set_id": "chunkset_a2c6ba4b75cb959527893d7a599983c9a4c454e620efdc650e7833766a1e77fc",
+    "corpus_id": "corpus_e32e4e7684b7fd234138d2f8f39fcf08539bbfecf0e01b0f5667ebf1f597a2ce",
+    "corpus_manifest_sha256": "d127c373ae8508baaad26661d8f796ea6c3145d71c1b1e0ceeb71e9ad0ce78ac",
+    "dense_index_id": "denseindex_94b4fedff7bbdf0df2bf2b5c64507175a828686bda2176f8775a01b76b344aea",
+    "dense_manifest_sha256": "c4dbce08cedd907a8d4d5a043f4dd732980d410c429ae1564a39edebe50ae66c",
+    "document_ids": [
+      "doc_c3084e336e87f2bbcc915a3c12b0e9bbd6128d8c34298637abbfb0ea6ac390cc"
+    ],
+    "lexical_index_id": "lexical_d747a7401ca1df82764867e00154b3bb7bad000a7129135484471f5fe85a851e",
+    "lexical_manifest_sha256": "2b73be83fe8e5e13c9b31db2e67ee4a6ec976720878ba0259dc15d4f44bfc5f3",
+    "queries": [
+      {
+        "answerable": true,
+        "equivalence_receipt_sha256": null,
+        "family_id": "native-q1",
+        "information_need_sha256": "7899eaca35cd948691ff82370b9f745e0d4ec8cb7affee2a2b3515119cde5e86",
+        "linked_cluster_id": null,
+        "literal_query": "Describe the naturalistic decision method.",
+        "query_id": "native-q1",
+        "query_sha256": "7899eaca35cd948691ff82370b9f745e0d4ec8cb7affee2a2b3515119cde5e86",
+        "rankings": {
+          "prompted": {
+            "assembly_state": "missing",
+            "chunk_ids": [],
+            "component_ms": null,
+            "cost_basis": null,
+            "cost_ms": null,
+            "cost_provenance": null,
+            "failure_stage": null,
+            "packed_context_sha256": null,
+            "requested_depth": 5,
+            "scores": null,
+            "state": "missing",
+            "timing_temperature": "unknown"
+          },
+          "raw": {
+            "assembly_state": "missing",
+            "chunk_ids": [],
+            "component_ms": null,
+            "cost_basis": null,
+            "cost_ms": null,
+            "cost_provenance": null,
+            "failure_stage": null,
+            "packed_context_sha256": null,
+            "requested_depth": 5,
+            "scores": null,
+            "state": "missing",
+            "timing_temperature": "unknown"
+          }
+        },
+        "requirement_evidence_sha256": null,
+        "requirement_ids": [],
+        "review_group_id": "native-q1",
+        "source_record_sha256": null
+      },
+      {
+        "answerable": true,
+        "equivalence_receipt_sha256": null,
+        "family_id": "native-q2",
+        "information_need_sha256": "d6f92a3100e50237f2d31ed93845152471c3916ada3837d6017a0e0e660f192e",
+        "linked_cluster_id": null,
+        "literal_query": "What cues does a decision maker use in naturalistic decision-making?",
+        "query_id": "native-q2",
+        "query_sha256": "d6f92a3100e50237f2d31ed93845152471c3916ada3837d6017a0e0e660f192e",
+        "rankings": {
+          "prompted": {
+            "assembly_state": "missing",
+            "chunk_ids": [],
+            "component_ms": null,
+            "cost_basis": null,
+            "cost_ms": null,
+            "cost_provenance": null,
+            "failure_stage": null,
+            "packed_context_sha256": null,
+            "requested_depth": 5,
+            "scores": null,
+            "state": "missing",
+            "timing_temperature": "unknown"
+          },
+          "raw": {
+            "assembly_state": "missing",
+            "chunk_ids": [],
+            "component_ms": null,
+            "cost_basis": null,
+            "cost_ms": null,
+            "cost_provenance": null,
+            "failure_stage": null,
+            "packed_context_sha256": null,
+            "requested_depth": 5,
+            "scores": null,
+            "state": "missing",
+            "timing_temperature": "unknown"
+          }
+        },
+        "requirement_evidence_sha256": null,
+        "requirement_ids": [],
+        "review_group_id": "native-q2",
+        "source_record_sha256": null
+      }
+    ],
+    "review_hold": false,
+    "schema_version": "gold-lab-workspace-experiment-v1",
+    "snapshot_id": "snap_f5d0615e5eb6f56ea7e2223a8c628a0b86415b82a7875572bec01256e3b12f7e",
+    "workspace_id": "ws_3b4824f56b164b87a8067d8241bed968",
+    "workspace_revision": 2
+  },
+  "platform": "Linux-6.18.33.2-microsoft-standard-WSL2-x86_64-with-glibc2.39",
+  "profiles": {
+    "prompted": {
+      "embedding_profile": "cuda_fp16_v1",
+      "query_contract": "model-query-prompt-v1"
+    },
+    "raw": {
+      "embedding_profile": "cuda_fp16_v1",
+      "query_contract": "raw-query-v1"
+    }
+  },
+  "reranker_config_hash": "rrkcfg_68c77803ed7dc09ef0b5df50b3c09b6ee1c388bdccd0b8c29ca4c2161d57bb3e",
+  "setup_seconds": 25.12748509395169,
+  "source_code": "4d4b38a08d55aa9f41642a570759ca6c3190b1ff"
+}

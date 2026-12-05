@@ -1272,3 +1272,80 @@ def test_saved_experiment_can_resume_and_score_its_completed_seal(
         )
         assert denied.status_code != 200
         assert "ndcg_at_1" not in denied.json()
+
+
+def test_evidence_sweep_allows_exact_production_pair_and_blinds_tasks(
+    tmp_path: Path,
+) -> None:
+    with _ready_client(tmp_path) as (client, ctx):
+        campaign = client.post(
+            f"/v1/gold-lab/projects/{ctx['project_id']}/campaigns",
+            json={
+                "baseline_authoring_run_id": ctx["authoring_run_id"],
+                "selection_policy_id": "default",
+            },
+        )
+        assert campaign.status_code == 201
+        cid = campaign.json()["campaign_id"]
+        url = f"/v1/gold-lab/campaigns/{cid}/tasks"
+        qc = next(
+            row
+            for row in client.get(url).json()["tasks"]
+            if row["task_kind"] == "question_check"
+        )
+        assert (
+            client.post(
+                f"{url}/{qc['task_id']}/question-check",
+                json={"decision": "accept"},
+                headers={"Idempotency-Key": "fixture-question"},
+            ).status_code
+            == 200
+        )
+        candidates = [
+            row
+            for row in client.get(url).json()["tasks"]
+            if row["task_kind"] == "absolute_relevance"
+        ]
+        path = f"{url}/{candidates[0]['task_id']}"
+        detail = client.get(path)
+        assert detail.status_code == 200
+        for forbidden in (
+            '"rank"',
+            '"score"',
+            '"retriever"',
+            '"retrieval_hits"',
+            '"arm_id"',
+        ):
+            assert forbidden not in detail.text
+        body = {
+            "relevance": 0,
+            "game_id": "goldgame_evidence_sweep_v1",
+            "presentation_id": "goldpres_evidence_sweep_spatial_grid_5_v1",
+        }
+        for invalid in (
+            {**body, "presentation_id": "goldpres_evidence_sweep_linear_list_5_v1"},
+            {
+                **body,
+                "game_id": "goldgame_chunk_duel_v1",
+                "presentation_id": "goldpres_chunk_duel_side_by_side_v1",
+            },
+        ):
+            denied = client.post(
+                f"{path}/relevance",
+                json=invalid,
+                headers={"Idempotency-Key": "invalid-presentation"},
+            )
+            assert denied.status_code == 409
+            assert denied.json()["details"]["reason"] == "presentation_unapproved"
+        headers = {"Idempotency-Key": "fixture-sweep"}
+        saved = client.post(f"{path}/relevance", json=body, headers=headers)
+        replay = client.post(f"{path}/relevance", json=body, headers=headers)
+        assert saved.status_code == replay.status_code == 200
+        assert replay.json()["replayed"]
+        ledger = ctx["runtime"].gold_lab.mutations.ledger.list_records(cid)
+        grades = [
+            row for row in ledger if row.record_type.value == "absolute_relevance"
+        ]
+        assert len(grades) == 1
+        assert grades[0].payload["relevance"] == 0
+        assert grades[0].presentation_id == body["presentation_id"]

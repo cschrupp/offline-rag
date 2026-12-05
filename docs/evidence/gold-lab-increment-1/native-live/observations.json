@@ -1,0 +1,182 @@
+{
+  "arms": [
+    {
+      "arm_id": "raw",
+      "configuration_sha256": "f033f2617facf03bc9a8c8e142a1f7ca8b89805823a353877ab7f4e2dfdedbd3",
+      "method": "hybrid-rerank",
+      "requested_depth": 5
+    },
+    {
+      "arm_id": "prompted",
+      "configuration_sha256": "054f59805abef0d9bd5873ebd22aa1e6bcec6391b2dd44cec9e1ede497342d5b",
+      "method": "hybrid-rerank",
+      "requested_depth": 5
+    }
+  ],
+  "chunk_manifest_sha256": "989ab13c1dccd8476a71dc42fb2dedac7a0e2caa7493ab7f7e2ea7c35b115983",
+  "chunk_set_id": "chunkset_a2c6ba4b75cb959527893d7a599983c9a4c454e620efdc650e7833766a1e77fc",
+  "corpus_id": "corpus_e32e4e7684b7fd234138d2f8f39fcf08539bbfecf0e01b0f5667ebf1f597a2ce",
+  "corpus_manifest_sha256": "d127c373ae8508baaad26661d8f796ea6c3145d71c1b1e0ceeb71e9ad0ce78ac",
+  "dense_index_id": "denseindex_94b4fedff7bbdf0df2bf2b5c64507175a828686bda2176f8775a01b76b344aea",
+  "dense_manifest_sha256": "c4dbce08cedd907a8d4d5a043f4dd732980d410c429ae1564a39edebe50ae66c",
+  "document_ids": [
+    "doc_c3084e336e87f2bbcc915a3c12b0e9bbd6128d8c34298637abbfb0ea6ac390cc"
+  ],
+  "lexical_index_id": "lexical_d747a7401ca1df82764867e00154b3bb7bad000a7129135484471f5fe85a851e",
+  "lexical_manifest_sha256": "2b73be83fe8e5e13c9b31db2e67ee4a6ec976720878ba0259dc15d4f44bfc5f3",
+  "queries": [
+    {
+      "answerable": true,
+      "equivalence_receipt_sha256": null,
+      "family_id": "native-q1",
+      "information_need_sha256": "7899eaca35cd948691ff82370b9f745e0d4ec8cb7affee2a2b3515119cde5e86",
+      "linked_cluster_id": null,
+      "literal_query": "Describe the naturalistic decision method.",
+      "query_id": "native-q1",
+      "query_sha256": "7899eaca35cd948691ff82370b9f745e0d4ec8cb7affee2a2b3515119cde5e86",
+      "rankings": {
+        "prompted": {
+          "assembly_state": "completed",
+          "chunk_ids": [
+            "chunk_ecb678a345830ce27f0a65c06538b4909e5a632fe94992b43677d5b63d4b0c6f",
+            "chunk_e277505403c1064ed5f1ddfa994a92056dec67898faa1a11759fc63d58f34f7a",
+            "chunk_776093babaa970ec4cc7fe1c9b0ac8cd68638cdd3df90df7b5c9c166a7cb840c",
+            "chunk_17d1a749b83424e464102e6cecec6e94b7a5849e9157e60892523cd25f967e33",
+            "chunk_ae546a21c24ecf628d835364b6dd2bc7eec9c337a08912f144ebcfc606b447a6"
+          ],
+          "component_ms": {
+            "context_expand": 2.0,
+            "hybrid_rerank": 6480.0
+          },
+          "cost_basis": "canonical hybrid reranking and context assembly wall time",
+          "cost_ms": 6483.0,
+          "cost_provenance": "measured",
+          "failure_stage": null,
+          "packed_context_sha256": "09941bb6dd71e9b034b462c70ebfbbb398e02e585655acd7e183ae88d1066c7b",
+          "requested_depth": 5,
+          "scores": [
+            4.348876476287842,
+            2.0466792583465576,
+            1.242372989654541,
+            0.7422860264778137,
+            -1.5553710460662842
+          ],
+          "state": "completed",
+          "timing_temperature": "unknown"
+        },
+        "raw": {
+          "assembly_state": "completed",
+          "chunk_ids": [
+            "chunk_ecb678a345830ce27f0a65c06538b4909e5a632fe94992b43677d5b63d4b0c6f",
+            "chunk_e277505403c1064ed5f1ddfa994a92056dec67898faa1a11759fc63d58f34f7a",
+            "chunk_776093babaa970ec4cc7fe1c9b0ac8cd68638cdd3df90df7b5c9c166a7cb840c",
+            "chunk_17d1a749b83424e464102e6cecec6e94b7a5849e9157e60892523cd25f967e33",
+            "chunk_ae546a21c24ecf628d835364b6dd2bc7eec9c337a08912f144ebcfc606b447a6"
+          ],
+          "component_ms": {
+            "context_expand": 185.0,
+            "hybrid_rerank": 20407.0
+          },
+          "cost_basis": "canonical hybrid reranking and context assembly wall time",
+          "cost_ms": 20593.0,
+          "cost_provenance": "measured",
+          "failure_stage": null,
+          "packed_context_sha256": "09941bb6dd71e9b034b462c70ebfbbb398e02e585655acd7e183ae88d1066c7b",
+          "requested_depth": 5,
+          "scores": [
+            4.348876476287842,
+            2.0466792583465576,
+            1.242372989654541,
+            0.7422860264778137,
+            -1.5553710460662842
+          ],
+          "state": "completed",
+          "timing_temperature": "unknown"
+        }
+      },
+      "requirement_evidence_sha256": null,
+      "requirement_ids": [],
+      "review_group_id": "native-q1",
+      "source_record_sha256": null
+    },
+    {
+      "answerable": true,
+      "equivalence_receipt_sha256": null,
+      "family_id": "native-q2",
+      "information_need_sha256": "d6f92a3100e50237f2d31ed93845152471c3916ada3837d6017a0e0e660f192e",
+      "linked_cluster_id": null,
+      "literal_query": "What cues does a decision maker use in naturalistic decision-making?",
+      "query_id": "native-q2",
+      "query_sha256": "d6f92a3100e50237f2d31ed93845152471c3916ada3837d6017a0e0e660f192e",
+      "rankings": {
+        "prompted": {
+          "assembly_state": "completed",
+          "chunk_ids": [
+            "chunk_ecb678a345830ce27f0a65c06538b4909e5a632fe94992b43677d5b63d4b0c6f",
+            "chunk_776093babaa970ec4cc7fe1c9b0ac8cd68638cdd3df90df7b5c9c166a7cb840c",
+            "chunk_e277505403c1064ed5f1ddfa994a92056dec67898faa1a11759fc63d58f34f7a",
+            "chunk_17d1a749b83424e464102e6cecec6e94b7a5849e9157e60892523cd25f967e33",
+            "chunk_ae546a21c24ecf628d835364b6dd2bc7eec9c337a08912f144ebcfc606b447a6"
+          ],
+          "component_ms": {
+            "context_expand": 4.0,
+            "hybrid_rerank": 1639.0
+          },
+          "cost_basis": "canonical hybrid reranking and context assembly wall time",
+          "cost_ms": 1643.0,
+          "cost_provenance": "measured",
+          "failure_stage": null,
+          "packed_context_sha256": "09941bb6dd71e9b034b462c70ebfbbb398e02e585655acd7e183ae88d1066c7b",
+          "requested_depth": 5,
+          "scores": [
+            6.150492191314697,
+            4.593899726867676,
+            3.2918620109558105,
+            2.9601259231567383,
+            -2.864011287689209
+          ],
+          "state": "completed",
+          "timing_temperature": "unknown"
+        },
+        "raw": {
+          "assembly_state": "completed",
+          "chunk_ids": [
+            "chunk_ecb678a345830ce27f0a65c06538b4909e5a632fe94992b43677d5b63d4b0c6f",
+            "chunk_776093babaa970ec4cc7fe1c9b0ac8cd68638cdd3df90df7b5c9c166a7cb840c",
+            "chunk_e277505403c1064ed5f1ddfa994a92056dec67898faa1a11759fc63d58f34f7a",
+            "chunk_17d1a749b83424e464102e6cecec6e94b7a5849e9157e60892523cd25f967e33",
+            "chunk_ae546a21c24ecf628d835364b6dd2bc7eec9c337a08912f144ebcfc606b447a6"
+          ],
+          "component_ms": {
+            "context_expand": 3.0,
+            "hybrid_rerank": 1573.0
+          },
+          "cost_basis": "canonical hybrid reranking and context assembly wall time",
+          "cost_ms": 1577.0,
+          "cost_provenance": "measured",
+          "failure_stage": null,
+          "packed_context_sha256": "09941bb6dd71e9b034b462c70ebfbbb398e02e585655acd7e183ae88d1066c7b",
+          "requested_depth": 5,
+          "scores": [
+            6.150492191314697,
+            4.593899726867676,
+            3.2918620109558105,
+            2.9601259231567383,
+            -2.864011287689209
+          ],
+          "state": "completed",
+          "timing_temperature": "unknown"
+        }
+      },
+      "requirement_evidence_sha256": null,
+      "requirement_ids": [],
+      "review_group_id": "native-q2",
+      "source_record_sha256": null
+    }
+  ],
+  "review_hold": false,
+  "schema_version": "gold-lab-workspace-experiment-v1",
+  "snapshot_id": "snap_f5d0615e5eb6f56ea7e2223a8c628a0b86415b82a7875572bec01256e3b12f7e",
+  "workspace_id": "ws_3b4824f56b164b87a8067d8241bed968",
+  "workspace_revision": 2
+}

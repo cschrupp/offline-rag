@@ -1,0 +1,1208 @@
+{
+  "campaign": {
+    "baseline_authoring_run_id": "authorrun_pp4_final_native",
+    "campaign_id": "goldcamp_09e67242650b57824672bad26b620031",
+    "chunk_set_id": "chunkset_a2c6ba4b75cb959527893d7a599983c9a4c454e620efdc650e7833766a1e77fc",
+    "corpus_id": "corpus_e32e4e7684b7fd234138d2f8f39fcf08539bbfecf0e01b0f5667ebf1f597a2ce",
+    "corpus_name": "wsc_3b4824f56b164b87a8067d8241bed968",
+    "created_at": "2026-12-05T17:24:26.721293Z",
+    "is_experiment": true,
+    "project_id": "goldproj_f7506d0e122b4c5c8dddd04e155c4c9e",
+    "project_type": "benchmark",
+    "snapshot_id": "snap_f5d0615e5eb6f56ea7e2223a8c628a0b86415b82a7875572bec01256e3b12f7e",
+    "status": "open",
+    "workspace_id": "ws_3b4824f56b164b87a8067d8241bed968",
+    "workspace_revision_at_creation": 2
+  },
+  "fixture_expected_ndcg_at_1": {
+    "native-q1": {
+      "prompted": 0,
+      "raw": 0
+    },
+    "native-q2": {
+      "prompted": 0,
+      "raw": 0
+    }
+  },
+  "result": {
+    "baseline_arm": "raw",
+    "candidate_arm": "prompted",
+    "completeness": {
+      "prompted": {
+        "assembly": {
+          "completed": 2,
+          "failed": 0,
+          "missing": 0
+        },
+        "execution": {
+          "completed": 2,
+          "failed": 0,
+          "missing": 0
+        }
+      },
+      "raw": {
+        "assembly": {
+          "completed": 2,
+          "failed": 0,
+          "missing": 0
+        },
+        "execution": {
+          "completed": 2,
+          "failed": 0,
+          "missing": 0
+        }
+      }
+    },
+    "cost_comparisons": [
+      {
+        "baseline_ms": 11085.0,
+        "basis": "canonical hybrid reranking and context assembly wall time",
+        "candidate_ms": 4063.0,
+        "pairs": 2,
+        "provenance": "measured",
+        "temperature": "unknown"
+      }
+    ],
+    "delta_direction": "candidate_minus_baseline",
+    "family_effect": {
+      "failure_adjusted": {
+        "delta": 0.0,
+        "units": 2
+      },
+      "successful": {
+        "delta": 0.0,
+        "units": 2
+      }
+    },
+    "family_metrics": {
+      "hit_rate@1": {
+        "equal_weight_family": {
+          "failure_adjusted": {
+            "delta": 0.0,
+            "units": 2
+          },
+          "successful": {
+            "delta": 0.0,
+            "units": 2
+          }
+        },
+        "families": {
+          "native-q1": {
+            "failed_pairs": 0,
+            "failure_adjusted": {
+              "baseline_mean": 0.0,
+              "candidate_mean": 0.0,
+              "count": 1,
+              "delta": 0.0
+            },
+            "metric_ineligible_pairs": 0,
+            "missing_pairs": 0,
+            "population": 1,
+            "successful": {
+              "baseline_mean": 0.0,
+              "candidate_mean": 0.0,
+              "count": 1,
+              "delta": 0.0
+            }
+          },
+          "native-q2": {
+            "failed_pairs": 0,
+            "failure_adjusted": {
+              "baseline_mean": 0.0,
+              "candidate_mean": 0.0,
+              "count": 1,
+              "delta": 0.0
+            },
+            "metric_ineligible_pairs": 0,
+            "missing_pairs": 0,
+            "population": 1,
+            "successful": {
+              "baseline_mean": 0.0,
+              "candidate_mean": 0.0,
+              "count": 1,
+              "delta": 0.0
+            }
+          }
+        },
+        "linked_cluster": {
+          "failure_adjusted": {
+            "delta": 0.0,
+            "units": 2
+          },
+          "successful": {
+            "delta": 0.0,
+            "units": 2
+          }
+        }
+      },
+      "hit_rate@5": {
+        "equal_weight_family": {
+          "failure_adjusted": {
+            "delta": 0.0,
+            "units": 2
+          },
+          "successful": {
+            "delta": 0.0,
+            "units": 2
+          }
+        },
+        "families": {
+          "native-q1": {
+            "failed_pairs": 0,
+            "failure_adjusted": {
+              "baseline_mean": 1.0,
+              "candidate_mean": 1.0,
+              "count": 1,
+              "delta": 0.0
+            },
+            "metric_ineligible_pairs": 0,
+            "missing_pairs": 0,
+            "population": 1,
+            "successful": {
+              "baseline_mean": 1.0,
+              "candidate_mean": 1.0,
+              "count": 1,
+              "delta": 0.0
+            }
+          },
+          "native-q2": {
+            "failed_pairs": 0,
+            "failure_adjusted": {
+              "baseline_mean": 1.0,
+              "candidate_mean": 1.0,
+              "count": 1,
+              "delta": 0.0
+            },
+            "metric_ineligible_pairs": 0,
+            "missing_pairs": 0,
+            "population": 1,
+            "successful": {
+              "baseline_mean": 1.0,
+              "candidate_mean": 1.0,
+              "count": 1,
+              "delta": 0.0
+            }
+          }
+        },
+        "linked_cluster": {
+          "failure_adjusted": {
+            "delta": 0.0,
+            "units": 2
+          },
+          "successful": {
+            "delta": 0.0,
+            "units": 2
+          }
+        }
+      },
+      "mrr": {
+        "equal_weight_family": {
+          "failure_adjusted": {
+            "delta": 0.0,
+            "units": 2
+          },
+          "successful": {
+            "delta": 0.0,
+            "units": 2
+          }
+        },
+        "families": {
+          "native-q1": {
+            "failed_pairs": 0,
+            "failure_adjusted": {
+              "baseline_mean": 0.25,
+              "candidate_mean": 0.25,
+              "count": 1,
+              "delta": 0.0
+            },
+            "metric_ineligible_pairs": 0,
+            "missing_pairs": 0,
+            "population": 1,
+            "successful": {
+              "baseline_mean": 0.25,
+              "candidate_mean": 0.25,
+              "count": 1,
+              "delta": 0.0
+            }
+          },
+          "native-q2": {
+            "failed_pairs": 0,
+            "failure_adjusted": {
+              "baseline_mean": 0.25,
+              "candidate_mean": 0.25,
+              "count": 1,
+              "delta": 0.0
+            },
+            "metric_ineligible_pairs": 0,
+            "missing_pairs": 0,
+            "population": 1,
+            "successful": {
+              "baseline_mean": 0.25,
+              "candidate_mean": 0.25,
+              "count": 1,
+              "delta": 0.0
+            }
+          }
+        },
+        "linked_cluster": {
+          "failure_adjusted": {
+            "delta": 0.0,
+            "units": 2
+          },
+          "successful": {
+            "delta": 0.0,
+            "units": 2
+          }
+        }
+      },
+      "ndcg@1": {
+        "equal_weight_family": {
+          "failure_adjusted": {
+            "delta": 0.0,
+            "units": 2
+          },
+          "successful": {
+            "delta": 0.0,
+            "units": 2
+          }
+        },
+        "families": {
+          "native-q1": {
+            "failed_pairs": 0,
+            "failure_adjusted": {
+              "baseline_mean": 0.0,
+              "candidate_mean": 0.0,
+              "count": 1,
+              "delta": 0.0
+            },
+            "metric_ineligible_pairs": 0,
+            "missing_pairs": 0,
+            "population": 1,
+            "successful": {
+              "baseline_mean": 0.0,
+              "candidate_mean": 0.0,
+              "count": 1,
+              "delta": 0.0
+            }
+          },
+          "native-q2": {
+            "failed_pairs": 0,
+            "failure_adjusted": {
+              "baseline_mean": 0.0,
+              "candidate_mean": 0.0,
+              "count": 1,
+              "delta": 0.0
+            },
+            "metric_ineligible_pairs": 0,
+            "missing_pairs": 0,
+            "population": 1,
+            "successful": {
+              "baseline_mean": 0.0,
+              "candidate_mean": 0.0,
+              "count": 1,
+              "delta": 0.0
+            }
+          }
+        },
+        "linked_cluster": {
+          "failure_adjusted": {
+            "delta": 0.0,
+            "units": 2
+          },
+          "successful": {
+            "delta": 0.0,
+            "units": 2
+          }
+        }
+      },
+      "ndcg@5": {
+        "equal_weight_family": {
+          "failure_adjusted": {
+            "delta": 0.0,
+            "units": 2
+          },
+          "successful": {
+            "delta": 0.0,
+            "units": 2
+          }
+        },
+        "families": {
+          "native-q1": {
+            "failed_pairs": 0,
+            "failure_adjusted": {
+              "baseline_mean": 0.4306765580733931,
+              "candidate_mean": 0.4306765580733931,
+              "count": 1,
+              "delta": 0.0
+            },
+            "metric_ineligible_pairs": 0,
+            "missing_pairs": 0,
+            "population": 1,
+            "successful": {
+              "baseline_mean": 0.4306765580733931,
+              "candidate_mean": 0.4306765580733931,
+              "count": 1,
+              "delta": 0.0
+            }
+          },
+          "native-q2": {
+            "failed_pairs": 0,
+            "failure_adjusted": {
+              "baseline_mean": 0.4306765580733931,
+              "candidate_mean": 0.4306765580733931,
+              "count": 1,
+              "delta": 0.0
+            },
+            "metric_ineligible_pairs": 0,
+            "missing_pairs": 0,
+            "population": 1,
+            "successful": {
+              "baseline_mean": 0.4306765580733931,
+              "candidate_mean": 0.4306765580733931,
+              "count": 1,
+              "delta": 0.0
+            }
+          }
+        },
+        "linked_cluster": {
+          "failure_adjusted": {
+            "delta": 0.0,
+            "units": 2
+          },
+          "successful": {
+            "delta": 0.0,
+            "units": 2
+          }
+        }
+      },
+      "precision@1": {
+        "equal_weight_family": {
+          "failure_adjusted": {
+            "delta": 0.0,
+            "units": 2
+          },
+          "successful": {
+            "delta": 0.0,
+            "units": 2
+          }
+        },
+        "families": {
+          "native-q1": {
+            "failed_pairs": 0,
+            "failure_adjusted": {
+              "baseline_mean": 0.0,
+              "candidate_mean": 0.0,
+              "count": 1,
+              "delta": 0.0
+            },
+            "metric_ineligible_pairs": 0,
+            "missing_pairs": 0,
+            "population": 1,
+            "successful": {
+              "baseline_mean": 0.0,
+              "candidate_mean": 0.0,
+              "count": 1,
+              "delta": 0.0
+            }
+          },
+          "native-q2": {
+            "failed_pairs": 0,
+            "failure_adjusted": {
+              "baseline_mean": 0.0,
+              "candidate_mean": 0.0,
+              "count": 1,
+              "delta": 0.0
+            },
+            "metric_ineligible_pairs": 0,
+            "missing_pairs": 0,
+            "population": 1,
+            "successful": {
+              "baseline_mean": 0.0,
+              "candidate_mean": 0.0,
+              "count": 1,
+              "delta": 0.0
+            }
+          }
+        },
+        "linked_cluster": {
+          "failure_adjusted": {
+            "delta": 0.0,
+            "units": 2
+          },
+          "successful": {
+            "delta": 0.0,
+            "units": 2
+          }
+        }
+      },
+      "precision@5": {
+        "equal_weight_family": {
+          "failure_adjusted": {
+            "delta": 0.0,
+            "units": 2
+          },
+          "successful": {
+            "delta": 0.0,
+            "units": 2
+          }
+        },
+        "families": {
+          "native-q1": {
+            "failed_pairs": 0,
+            "failure_adjusted": {
+              "baseline_mean": 0.2,
+              "candidate_mean": 0.2,
+              "count": 1,
+              "delta": 0.0
+            },
+            "metric_ineligible_pairs": 0,
+            "missing_pairs": 0,
+            "population": 1,
+            "successful": {
+              "baseline_mean": 0.2,
+              "candidate_mean": 0.2,
+              "count": 1,
+              "delta": 0.0
+            }
+          },
+          "native-q2": {
+            "failed_pairs": 0,
+            "failure_adjusted": {
+              "baseline_mean": 0.2,
+              "candidate_mean": 0.2,
+              "count": 1,
+              "delta": 0.0
+            },
+            "metric_ineligible_pairs": 0,
+            "missing_pairs": 0,
+            "population": 1,
+            "successful": {
+              "baseline_mean": 0.2,
+              "candidate_mean": 0.2,
+              "count": 1,
+              "delta": 0.0
+            }
+          }
+        },
+        "linked_cluster": {
+          "failure_adjusted": {
+            "delta": 0.0,
+            "units": 2
+          },
+          "successful": {
+            "delta": 0.0,
+            "units": 2
+          }
+        }
+      },
+      "recall@1": {
+        "equal_weight_family": {
+          "failure_adjusted": {
+            "delta": 0.0,
+            "units": 2
+          },
+          "successful": {
+            "delta": 0.0,
+            "units": 2
+          }
+        },
+        "families": {
+          "native-q1": {
+            "failed_pairs": 0,
+            "failure_adjusted": {
+              "baseline_mean": 0.0,
+              "candidate_mean": 0.0,
+              "count": 1,
+              "delta": 0.0
+            },
+            "metric_ineligible_pairs": 0,
+            "missing_pairs": 0,
+            "population": 1,
+            "successful": {
+              "baseline_mean": 0.0,
+              "candidate_mean": 0.0,
+              "count": 1,
+              "delta": 0.0
+            }
+          },
+          "native-q2": {
+            "failed_pairs": 0,
+            "failure_adjusted": {
+              "baseline_mean": 0.0,
+              "candidate_mean": 0.0,
+              "count": 1,
+              "delta": 0.0
+            },
+            "metric_ineligible_pairs": 0,
+            "missing_pairs": 0,
+            "population": 1,
+            "successful": {
+              "baseline_mean": 0.0,
+              "candidate_mean": 0.0,
+              "count": 1,
+              "delta": 0.0
+            }
+          }
+        },
+        "linked_cluster": {
+          "failure_adjusted": {
+            "delta": 0.0,
+            "units": 2
+          },
+          "successful": {
+            "delta": 0.0,
+            "units": 2
+          }
+        }
+      },
+      "recall@5": {
+        "equal_weight_family": {
+          "failure_adjusted": {
+            "delta": 0.0,
+            "units": 2
+          },
+          "successful": {
+            "delta": 0.0,
+            "units": 2
+          }
+        },
+        "families": {
+          "native-q1": {
+            "failed_pairs": 0,
+            "failure_adjusted": {
+              "baseline_mean": 1.0,
+              "candidate_mean": 1.0,
+              "count": 1,
+              "delta": 0.0
+            },
+            "metric_ineligible_pairs": 0,
+            "missing_pairs": 0,
+            "population": 1,
+            "successful": {
+              "baseline_mean": 1.0,
+              "candidate_mean": 1.0,
+              "count": 1,
+              "delta": 0.0
+            }
+          },
+          "native-q2": {
+            "failed_pairs": 0,
+            "failure_adjusted": {
+              "baseline_mean": 1.0,
+              "candidate_mean": 1.0,
+              "count": 1,
+              "delta": 0.0
+            },
+            "metric_ineligible_pairs": 0,
+            "missing_pairs": 0,
+            "population": 1,
+            "successful": {
+              "baseline_mean": 1.0,
+              "candidate_mean": 1.0,
+              "count": 1,
+              "delta": 0.0
+            }
+          }
+        },
+        "linked_cluster": {
+          "failure_adjusted": {
+            "delta": 0.0,
+            "units": 2
+          },
+          "successful": {
+            "delta": 0.0,
+            "units": 2
+          }
+        }
+      }
+    },
+    "linked_cluster_effect": {
+      "failure_adjusted": {
+        "delta": 0.0,
+        "units": 2
+      },
+      "successful": {
+        "delta": 0.0,
+        "units": 2
+      }
+    },
+    "metrics": {
+      "hit_rate@1": {
+        "failed_pairs": 0,
+        "failure_adjusted": {
+          "baseline_mean": 0.0,
+          "candidate_mean": 0.0,
+          "count": 2,
+          "delta": 0.0
+        },
+        "metric_ineligible_pairs": 0,
+        "missing_pairs": 0,
+        "population": 2,
+        "successful": {
+          "baseline_mean": 0.0,
+          "candidate_mean": 0.0,
+          "count": 2,
+          "delta": 0.0
+        }
+      },
+      "hit_rate@5": {
+        "failed_pairs": 0,
+        "failure_adjusted": {
+          "baseline_mean": 1.0,
+          "candidate_mean": 1.0,
+          "count": 2,
+          "delta": 0.0
+        },
+        "metric_ineligible_pairs": 0,
+        "missing_pairs": 0,
+        "population": 2,
+        "successful": {
+          "baseline_mean": 1.0,
+          "candidate_mean": 1.0,
+          "count": 2,
+          "delta": 0.0
+        }
+      },
+      "ndcg@1": {
+        "failed_pairs": 0,
+        "failure_adjusted": {
+          "baseline_mean": 0.0,
+          "candidate_mean": 0.0,
+          "count": 2,
+          "delta": 0.0
+        },
+        "metric_ineligible_pairs": 0,
+        "missing_pairs": 0,
+        "population": 2,
+        "successful": {
+          "baseline_mean": 0.0,
+          "candidate_mean": 0.0,
+          "count": 2,
+          "delta": 0.0
+        }
+      },
+      "ndcg@5": {
+        "failed_pairs": 0,
+        "failure_adjusted": {
+          "baseline_mean": 0.4306765580733931,
+          "candidate_mean": 0.4306765580733931,
+          "count": 2,
+          "delta": 0.0
+        },
+        "metric_ineligible_pairs": 0,
+        "missing_pairs": 0,
+        "population": 2,
+        "successful": {
+          "baseline_mean": 0.4306765580733931,
+          "candidate_mean": 0.4306765580733931,
+          "count": 2,
+          "delta": 0.0
+        }
+      },
+      "precision@1": {
+        "failed_pairs": 0,
+        "failure_adjusted": {
+          "baseline_mean": 0.0,
+          "candidate_mean": 0.0,
+          "count": 2,
+          "delta": 0.0
+        },
+        "metric_ineligible_pairs": 0,
+        "missing_pairs": 0,
+        "population": 2,
+        "successful": {
+          "baseline_mean": 0.0,
+          "candidate_mean": 0.0,
+          "count": 2,
+          "delta": 0.0
+        }
+      },
+      "precision@5": {
+        "failed_pairs": 0,
+        "failure_adjusted": {
+          "baseline_mean": 0.2,
+          "candidate_mean": 0.2,
+          "count": 2,
+          "delta": 0.0
+        },
+        "metric_ineligible_pairs": 0,
+        "missing_pairs": 0,
+        "population": 2,
+        "successful": {
+          "baseline_mean": 0.2,
+          "candidate_mean": 0.2,
+          "count": 2,
+          "delta": 0.0
+        }
+      },
+      "recall@1": {
+        "failed_pairs": 0,
+        "failure_adjusted": {
+          "baseline_mean": 0.0,
+          "candidate_mean": 0.0,
+          "count": 2,
+          "delta": 0.0
+        },
+        "metric_ineligible_pairs": 0,
+        "missing_pairs": 0,
+        "population": 2,
+        "successful": {
+          "baseline_mean": 0.0,
+          "candidate_mean": 0.0,
+          "count": 2,
+          "delta": 0.0
+        }
+      },
+      "recall@5": {
+        "failed_pairs": 0,
+        "failure_adjusted": {
+          "baseline_mean": 1.0,
+          "candidate_mean": 1.0,
+          "count": 2,
+          "delta": 0.0
+        },
+        "metric_ineligible_pairs": 0,
+        "missing_pairs": 0,
+        "population": 2,
+        "successful": {
+          "baseline_mean": 1.0,
+          "candidate_mean": 1.0,
+          "count": 2,
+          "delta": 0.0
+        }
+      }
+    },
+    "mrr": {
+      "failed_pairs": 0,
+      "failure_adjusted": {
+        "baseline_mean": 0.25,
+        "candidate_mean": 0.25,
+        "count": 2,
+        "delta": 0.0
+      },
+      "metric_ineligible_pairs": 0,
+      "missing_pairs": 0,
+      "population": 2,
+      "successful": {
+        "baseline_mean": 0.25,
+        "candidate_mean": 0.25,
+        "count": 2,
+        "delta": 0.0
+      }
+    },
+    "ndcg_at_1": {
+      "failed_pairs": 0,
+      "failure_adjusted": {
+        "baseline_mean": 0.0,
+        "candidate_mean": 0.0,
+        "count": 2,
+        "delta": 0.0
+      },
+      "metric_ineligible_pairs": 0,
+      "missing_pairs": 0,
+      "population": 2,
+      "successful": {
+        "baseline_mean": 0.0,
+        "candidate_mean": 0.0,
+        "count": 2,
+        "delta": 0.0
+      }
+    },
+    "ndcg_at_1_by_family": {
+      "native-q1": {
+        "failed_pairs": 0,
+        "failure_adjusted": {
+          "baseline_mean": 0.0,
+          "candidate_mean": 0.0,
+          "count": 1,
+          "delta": 0.0
+        },
+        "metric_ineligible_pairs": 0,
+        "missing_pairs": 0,
+        "population": 1,
+        "successful": {
+          "baseline_mean": 0.0,
+          "candidate_mean": 0.0,
+          "count": 1,
+          "delta": 0.0
+        }
+      },
+      "native-q2": {
+        "failed_pairs": 0,
+        "failure_adjusted": {
+          "baseline_mean": 0.0,
+          "candidate_mean": 0.0,
+          "count": 1,
+          "delta": 0.0
+        },
+        "metric_ineligible_pairs": 0,
+        "missing_pairs": 0,
+        "population": 1,
+        "successful": {
+          "baseline_mean": 0.0,
+          "candidate_mean": 0.0,
+          "count": 1,
+          "delta": 0.0
+        }
+      }
+    },
+    "population": {
+      "excluded": 0,
+      "queries": 2,
+      "unsupported": 0
+    },
+    "queries": [
+      {
+        "arms": {
+          "prompted": {
+            "all_requirements_packed": false,
+            "all_requirements_retrieved": false,
+            "assembly": "completed",
+            "cost_basis": "canonical hybrid reranking and context assembly wall time",
+            "cost_ms": 6483.0,
+            "cost_provenance": "measured",
+            "execution": "completed",
+            "failure_stage": null,
+            "judged": 5,
+            "native_component_ms": {
+              "context_expand": 2.0,
+              "hybrid_rerank": 6480.0
+            },
+            "recorded_component_ms": {
+              "assembly": null,
+              "retrieval": null
+            },
+            "relevance_counts": {
+              "direct": 1,
+              "supporting": 0,
+              "unjudged": 0,
+              "zero": 4
+            },
+            "requirements": [],
+            "returned": 5,
+            "timing_temperature": "unknown"
+          },
+          "raw": {
+            "all_requirements_packed": false,
+            "all_requirements_retrieved": false,
+            "assembly": "completed",
+            "cost_basis": "canonical hybrid reranking and context assembly wall time",
+            "cost_ms": 20593.0,
+            "cost_provenance": "measured",
+            "execution": "completed",
+            "failure_stage": null,
+            "judged": 5,
+            "native_component_ms": {
+              "context_expand": 185.0,
+              "hybrid_rerank": 20407.0
+            },
+            "recorded_component_ms": {
+              "assembly": null,
+              "retrieval": null
+            },
+            "relevance_counts": {
+              "direct": 1,
+              "supporting": 0,
+              "unjudged": 0,
+              "zero": 4
+            },
+            "requirements": [],
+            "returned": 5,
+            "timing_temperature": "unknown"
+          }
+        },
+        "excluded": false,
+        "family_id": "native-q1",
+        "query_id": "native-q1",
+        "ranking_metrics": {
+          "arms": {
+            "prompted": {
+              "failure_adjusted": {
+                "first_relevant_rank": 4,
+                "hit_rate": {
+                  "1": 0.0,
+                  "5": 1.0
+                },
+                "hit_rate_30": null,
+                "mrr": 0.25,
+                "ndcg": {
+                  "1": 0.0,
+                  "5": 0.4306765580733931
+                },
+                "precision": {
+                  "1": 0.0,
+                  "5": 0.2
+                },
+                "quality_eligible": true,
+                "recall": {
+                  "1": 0.0,
+                  "5": 1.0
+                },
+                "requested_depth": 5,
+                "returned_count": 5
+              },
+              "score": {
+                "first_relevant_rank": 4,
+                "hit_rate": {
+                  "1": 0.0,
+                  "5": 1.0
+                },
+                "hit_rate_30": null,
+                "mrr": 0.25,
+                "ndcg": {
+                  "1": 0.0,
+                  "5": 0.4306765580733931
+                },
+                "precision": {
+                  "1": 0.0,
+                  "5": 0.2
+                },
+                "quality_eligible": true,
+                "recall": {
+                  "1": 0.0,
+                  "5": 1.0
+                },
+                "requested_depth": 5,
+                "returned_count": 5
+              },
+              "state": "completed"
+            },
+            "raw": {
+              "failure_adjusted": {
+                "first_relevant_rank": 4,
+                "hit_rate": {
+                  "1": 0.0,
+                  "5": 1.0
+                },
+                "hit_rate_30": null,
+                "mrr": 0.25,
+                "ndcg": {
+                  "1": 0.0,
+                  "5": 0.4306765580733931
+                },
+                "precision": {
+                  "1": 0.0,
+                  "5": 0.2
+                },
+                "quality_eligible": true,
+                "recall": {
+                  "1": 0.0,
+                  "5": 1.0
+                },
+                "requested_depth": 5,
+                "returned_count": 5
+              },
+              "score": {
+                "first_relevant_rank": 4,
+                "hit_rate": {
+                  "1": 0.0,
+                  "5": 1.0
+                },
+                "hit_rate_30": null,
+                "mrr": 0.25,
+                "ndcg": {
+                  "1": 0.0,
+                  "5": 0.4306765580733931
+                },
+                "precision": {
+                  "1": 0.0,
+                  "5": 0.2
+                },
+                "quality_eligible": true,
+                "recall": {
+                  "1": 0.0,
+                  "5": 1.0
+                },
+                "requested_depth": 5,
+                "returned_count": 5
+              },
+              "state": "completed"
+            }
+          },
+          "effective_depth": 5
+        },
+        "unsupported": false
+      },
+      {
+        "arms": {
+          "prompted": {
+            "all_requirements_packed": false,
+            "all_requirements_retrieved": false,
+            "assembly": "completed",
+            "cost_basis": "canonical hybrid reranking and context assembly wall time",
+            "cost_ms": 1643.0,
+            "cost_provenance": "measured",
+            "execution": "completed",
+            "failure_stage": null,
+            "judged": 5,
+            "native_component_ms": {
+              "context_expand": 4.0,
+              "hybrid_rerank": 1639.0
+            },
+            "recorded_component_ms": {
+              "assembly": null,
+              "retrieval": null
+            },
+            "relevance_counts": {
+              "direct": 1,
+              "supporting": 0,
+              "unjudged": 0,
+              "zero": 4
+            },
+            "requirements": [],
+            "returned": 5,
+            "timing_temperature": "unknown"
+          },
+          "raw": {
+            "all_requirements_packed": false,
+            "all_requirements_retrieved": false,
+            "assembly": "completed",
+            "cost_basis": "canonical hybrid reranking and context assembly wall time",
+            "cost_ms": 1577.0,
+            "cost_provenance": "measured",
+            "execution": "completed",
+            "failure_stage": null,
+            "judged": 5,
+            "native_component_ms": {
+              "context_expand": 3.0,
+              "hybrid_rerank": 1573.0
+            },
+            "recorded_component_ms": {
+              "assembly": null,
+              "retrieval": null
+            },
+            "relevance_counts": {
+              "direct": 1,
+              "supporting": 0,
+              "unjudged": 0,
+              "zero": 4
+            },
+            "requirements": [],
+            "returned": 5,
+            "timing_temperature": "unknown"
+          }
+        },
+        "excluded": false,
+        "family_id": "native-q2",
+        "query_id": "native-q2",
+        "ranking_metrics": {
+          "arms": {
+            "prompted": {
+              "failure_adjusted": {
+                "first_relevant_rank": 4,
+                "hit_rate": {
+                  "1": 0.0,
+                  "5": 1.0
+                },
+                "hit_rate_30": null,
+                "mrr": 0.25,
+                "ndcg": {
+                  "1": 0.0,
+                  "5": 0.4306765580733931
+                },
+                "precision": {
+                  "1": 0.0,
+                  "5": 0.2
+                },
+                "quality_eligible": true,
+                "recall": {
+                  "1": 0.0,
+                  "5": 1.0
+                },
+                "requested_depth": 5,
+                "returned_count": 5
+              },
+              "score": {
+                "first_relevant_rank": 4,
+                "hit_rate": {
+                  "1": 0.0,
+                  "5": 1.0
+                },
+                "hit_rate_30": null,
+                "mrr": 0.25,
+                "ndcg": {
+                  "1": 0.0,
+                  "5": 0.4306765580733931
+                },
+                "precision": {
+                  "1": 0.0,
+                  "5": 0.2
+                },
+                "quality_eligible": true,
+                "recall": {
+                  "1": 0.0,
+                  "5": 1.0
+                },
+                "requested_depth": 5,
+                "returned_count": 5
+              },
+              "state": "completed"
+            },
+            "raw": {
+              "failure_adjusted": {
+                "first_relevant_rank": 4,
+                "hit_rate": {
+                  "1": 0.0,
+                  "5": 1.0
+                },
+                "hit_rate_30": null,
+                "mrr": 0.25,
+                "ndcg": {
+                  "1": 0.0,
+                  "5": 0.4306765580733931
+                },
+                "precision": {
+                  "1": 0.0,
+                  "5": 0.2
+                },
+                "quality_eligible": true,
+                "recall": {
+                  "1": 0.0,
+                  "5": 1.0
+                },
+                "requested_depth": 5,
+                "returned_count": 5
+              },
+              "score": {
+                "first_relevant_rank": 4,
+                "hit_rate": {
+                  "1": 0.0,
+                  "5": 1.0
+                },
+                "hit_rate_30": null,
+                "mrr": 0.25,
+                "ndcg": {
+                  "1": 0.0,
+                  "5": 0.4306765580733931
+                },
+                "precision": {
+                  "1": 0.0,
+                  "5": 0.2
+                },
+                "quality_eligible": true,
+                "recall": {
+                  "1": 0.0,
+                  "5": 1.0
+                },
+                "requested_depth": 5,
+                "returned_count": 5
+              },
+              "state": "completed"
+            }
+          },
+          "effective_depth": 5
+        },
+        "unsupported": false
+      }
+    ],
+    "result_id": "goldresult_8b76936a5ce794259f3f81246b375aad2f7ae901e6b0e57980fc558b347de01d",
+    "schema_version": "gold-lab-experiment-comparison-v2",
+    "seal_id": "goldseal_899451a115a2f2d654abb1bb2476b7257239f3e56552c751e11e4de7babd7958"
+  },
+  "seal": {
+    "completed": true,
+    "dataset_id": "gold_2ed3534340107e4781ac3e7c435ab429c462163faab16a7da1d0c34140dfaf7e",
+    "ledger_watermark": 12,
+    "seal_id": "goldseal_899451a115a2f2d654abb1bb2476b7257239f3e56552c751e11e4de7babd7958"
+  }
+}

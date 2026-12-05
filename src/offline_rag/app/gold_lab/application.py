@@ -219,6 +219,7 @@ GOLD_LAB_REASON_TO_ERROR_CODE: dict[str, ErrorCode] = {
     "projection_export_mismatch": ErrorCode.GOLD_STATE_UNAVAILABLE,
     "projection_invalid": ErrorCode.GOLD_STATE_UNAVAILABLE,
     "projection_sha256_mismatch": ErrorCode.GOLD_STATE_UNAVAILABLE,
+    "presentation_unapproved": ErrorCode.GOLD_CONFLICT,
     "provenance_type_invalid": ErrorCode.REQUEST_INVALID,
     "question_check_case_not_reviewable": ErrorCode.GOLD_STATE_UNAVAILABLE,
     "question_check_edit_not_semantic": ErrorCode.REQUEST_INVALID,

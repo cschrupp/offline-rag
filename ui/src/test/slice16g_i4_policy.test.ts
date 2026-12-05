@@ -23,10 +23,15 @@ const QC_RF = [
     presentation_id: "goldpres_rapid_fire_single_card_v1",
     disposition: "ALLOW_PRODUCTION",
   },
+  {
+    game_id: "goldgame_evidence_sweep_v1",
+    presentation_id: "goldpres_evidence_sweep_spatial_grid_5_v1",
+    disposition: "ALLOW_PRODUCTION",
+  },
 ] as const;
 
 describe("16G-I4 approved-presentations policy", () => {
-  it("keeps ES/CD unapproved; QC and RF are ALLOW_PRODUCTION", () => {
+  it("allows spatial Evidence Sweep and denies Chunk Duel; QC and RF are ALLOW_PRODUCTION", () => {
     expect([...APPROVED_PRESENTATIONS_V1]).toEqual([...QC_RF]);
     expect(Object.isFrozen(APPROVED_PRESENTATIONS_V1)).toBe(true);
     expect(Object.isFrozen(APPROVED_PRESENTATIONS_V1[0])).toBe(true);
@@ -38,11 +43,7 @@ describe("16G-I4 approved-presentations policy", () => {
     expect(
       isAllowProduction(RAPID_FIRE_GAME_ID, RAPID_FIRE_PRESENTATION_ID),
     ).toBe(true);
-    for (const [gameId, presentationId] of [
-      [EVIDENCE_SWEEP_GAME_ID, EVIDENCE_SWEEP_PRESENTATION_ID],
-      [CHUNK_DUEL_GAME_ID, CHUNK_DUEL_PRESENTATION_ID],
-    ] as const) {
-      expect(isAllowProduction(gameId, presentationId)).toBe(false);
-    }
+    expect(isAllowProduction(EVIDENCE_SWEEP_GAME_ID, EVIDENCE_SWEEP_PRESENTATION_ID)).toBe(true);
+    expect(isAllowProduction(CHUNK_DUEL_GAME_ID, CHUNK_DUEL_PRESENTATION_ID)).toBe(false);
   });
 });

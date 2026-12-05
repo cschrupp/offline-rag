@@ -41,6 +41,11 @@ const QC_RF_POLICY = [
     presentation_id: "goldpres_rapid_fire_single_card_v1",
     disposition: "ALLOW_PRODUCTION",
   },
+  {
+    game_id: "goldgame_evidence_sweep_v1",
+    presentation_id: "goldpres_evidence_sweep_spatial_grid_5_v1",
+    disposition: "ALLOW_PRODUCTION",
+  },
 ] as const;
 
 const source = {
@@ -100,9 +105,9 @@ function questionDetail(taskId: string) {
 }
 
 describe("16N-A RF ALLOW_PRODUCTION policy", () => {
-  it("RF-POL: exact QC+RF entries; ES/CD false; deep freeze; storage cannot grant", () => {
+  it("RF-POL: exact authorized entries; deep freeze; storage cannot grant", () => {
     expect([...APPROVED_PRESENTATIONS_V1]).toEqual([...QC_RF_POLICY]);
-    expect(APPROVED_PRESENTATIONS_V1).toHaveLength(2);
+    expect(APPROVED_PRESENTATIONS_V1).toHaveLength(3);
     expect(Object.isFrozen(APPROVED_PRESENTATIONS_V1)).toBe(true);
     expect(Object.isFrozen(APPROVED_PRESENTATIONS_V1[0])).toBe(true);
     expect(Object.isFrozen(APPROVED_PRESENTATIONS_V1[1])).toBe(true);
@@ -115,7 +120,7 @@ describe("16N-A RF ALLOW_PRODUCTION policy", () => {
     ).toBe(true);
     expect(
       isAllowProduction(EVIDENCE_SWEEP_GAME_ID, EVIDENCE_SWEEP_PRESENTATION_ID),
-    ).toBe(false);
+    ).toBe(true);
     expect(
       isAllowProduction(CHUNK_DUEL_GAME_ID, CHUNK_DUEL_PRESENTATION_ID),
     ).toBe(false);
@@ -139,7 +144,7 @@ describe("16N-A RF ALLOW_PRODUCTION policy", () => {
     );
     expect(
       isAllowProduction(EVIDENCE_SWEEP_GAME_ID, EVIDENCE_SWEEP_PRESENTATION_ID),
-    ).toBe(false);
+    ).toBe(true);
     expect(
       isAllowProduction(CHUNK_DUEL_GAME_ID, CHUNK_DUEL_PRESENTATION_ID),
     ).toBe(false);
@@ -168,7 +173,7 @@ describe("16N-A RF ALLOW_PRODUCTION policy", () => {
     expect(APPROVED_PRESENTATIONS_V1[1]?.game_id).toBe(RAPID_FIRE_GAME_ID);
     expect(
       isAllowProduction(EVIDENCE_SWEEP_GAME_ID, EVIDENCE_SWEEP_PRESENTATION_ID),
-    ).toBe(false);
+    ).toBe(true);
     expect(
       isAllowProduction(CHUNK_DUEL_GAME_ID, CHUNK_DUEL_PRESENTATION_ID),
     ).toBe(false);
@@ -282,9 +287,9 @@ describe("16N-A RF ALLOW_PRODUCTION policy", () => {
     mock.restore();
   });
 
-  it("RF-WORK-04/05: Evidence Sweep and Chunk Duel remain blocked", async () => {
+  it("RF-WORK-04/05: Chunk Duel remains blocked", async () => {
     const campaign = goldCampaign({ campaign_id: "camp_1" });
-    for (const game of ["evidence_sweep", "chunk_duel"] as const) {
+    for (const game of ["chunk_duel"] as const) {
       const mock = installFetchMock(async (call) => {
         if (call.url === "/health/ready") return jsonResponse({ status: "ready" });
         if (call.url === "/v1/workspaces") return jsonResponse([]);

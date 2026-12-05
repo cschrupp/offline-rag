@@ -83,6 +83,28 @@ def _validate_optional_provenance(value: object, *, field_name: str) -> str | No
     return value
 
 
+_SWEEP_GAME = "goldgame_evidence_sweep_v1"
+_SWEEP_PRESENTATION = "goldpres_evidence_sweep_spatial_grid_5_v1"
+
+
+def _require_presentation_eligibility(
+    game_id: str | None, presentation_id: str | None, *, absolute: bool
+) -> None:
+    # Legacy provenance may be absent or client-defined. Reserved Games identities
+    # are authoritative and cannot be used with an unapproved presentation.
+    restricted = (game_id or "").startswith(
+        ("goldgame_evidence_sweep", "goldgame_chunk_duel")
+    ) or (presentation_id or "").startswith(
+        ("goldpres_evidence_sweep", "goldpres_chunk_duel")
+    )
+    if restricted and (
+        not absolute or (game_id, presentation_id) != (_SWEEP_GAME, _SWEEP_PRESENTATION)
+    ):
+        raise GoldLabError(
+            "presentation_unapproved", "presentation is not eligible for production"
+        )
+
+
 class GoldLabMutationService:
     """Durable idempotent mutation commands under project+campaign leases."""
 
@@ -178,6 +200,7 @@ class GoldLabMutationService:
         presentation_id = _validate_optional_provenance(
             presentation_id, field_name="presentation_id"
         )
+        _require_presentation_eligibility(game_id, presentation_id, absolute=False)
 
         def prepare(campaign: GoldCampaign, state: EffectiveCampaignState, reserved):
             baseline = self._load_baseline(campaign)
@@ -251,6 +274,7 @@ class GoldLabMutationService:
         presentation_id = _validate_optional_provenance(
             presentation_id, field_name="presentation_id"
         )
+        _require_presentation_eligibility(game_id, presentation_id, absolute=True)
         try:
             abs_payload = AbsoluteRelevancePayload.model_validate(
                 {"relevance": relevance}
@@ -333,6 +357,7 @@ class GoldLabMutationService:
         presentation_id = _validate_optional_provenance(
             presentation_id, field_name="presentation_id"
         )
+        _require_presentation_eligibility(game_id, presentation_id, absolute=False)
         if preferred_chunk_id == other_chunk_id:
             raise GoldLabError(
                 "auxiliary_pair_not_distinct",

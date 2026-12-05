@@ -66,3 +66,33 @@ If separately approved, the production spatial grid is expected to submit the sa
 ### Remaining acceptance boundary
 
 The native adapter requires a prepared product snapshot handle and executes only missing declared hybrid-rerank/context arms. For live qualification, bind a small predeclared roster to an existing compatible publication and its allowed documents, obtain native execution authority, acquire the prepared handle, compare the declared fingerprint with `native_arm_fingerprint`, run `execute_native_context_arms`, and pass the resulting package through normal workspace experiment admission. Record the observed costs and ranked and packed identities without broadening execution to other native methods. No live workspace retrieval ran in this continuation. Evidence Sweep still requires explicit Human ALLOW_PRODUCTION before any frozen expert handoff.
+
+## December 5 Human Authority final qualification
+
+Human HA-A authorized a bounded real native experiment. HA-B granted ALLOW_PRODUCTION for game `goldgame_evidence_sweep_v1` and presentation `goldpres_evidence_sweep_spatial_grid_5_v1` only. The feature-branch policy and canonical mutation validation admit that pair. The alternate Evidence Sweep presentation and Chunk Duel are denied. This decision does not release the frozen expert campaign.
+
+### Native experiment
+
+The run used the existing Module 1 workspace, revision 2, in the established isolated workstation data root. The source was the single active Module 1 PDF. The immutable snapshot, exact source and query identities, arm fingerprints, effective embedding profile, model/configuration hashes and pre-execution budget are in [preflight.json](native-live/preflight.json). An initial preflight rejected its assumed CPU profile before any retrieval. The compatible effective profile was CUDA FP16 in both arms. The existing publication binding and artifact files passed canonical validation. The arm-specific query representation was configured within the transient experiment only. The application default stayed raw-query-v1.
+
+The scoped adapter executed two predeclared queries in raw then prompted order, four retrieval/assembly calls total. It made no generation call. Each ranking held five scored candidates. Raw and prompted returned identical orders and scores on both questions. All four assemblies completed with the same packed-context SHA-256 `09941bb6dd71e9b034b462c70ebfbbb398e02e585655acd7e183ae88d1066c7b`. The [observations](native-live/observations.json) retain exact ranks, scores, state and timings. Raw/prompted wall times were 20,593/6,483 ms on the first query, and 1,577/1,643 ms on the second. Cold initialization and fixed order prevent a latency comparison. There was no repeat or warm-up run.
+
+Canonical workspace experiment admission created `goldcamp_09e67242650b57824672bad26b620031`. The actual Question Check, absolute judgment, closure, registration and comparison services used disposable predetermined fixture grades. Marking the lexicographically first pooled candidate positive gave independently calculated nDCG@1 means of 0 and 0 over two pairs, matching Results. This qualifies the workflow and makes no model-quality claim. Seal `goldseal_899451a115a2f2d654abb1bb2476b7257239f3e56552c751e11e4de7babd7958` and result `goldresult_8b76936a5ce794259f3f81246b375aad2f7ae901e6b0e57980fc558b347de01d` are retained in the [integrated result](native-live/integrated-result.json). The private harness and initial preflight log are retained in the existing audit directory under `ha-native-final/`.
+
+### Evidence Sweep production workflow
+
+The disposable Playwright run opened the new campaign action, completed [one five-card batch](sweep-production/five-card.png) with grades 0, 1 and 2, committed one card in the [next batch](sweep-production/partial.png), restarted FastAPI and [resumed the two pending cards](sweep-production/resumed.png). The browser posted to the actual task-relevance endpoint. An identical idempotency key replayed its receipt without a duplicate. Eight absolute ledger records exactly matched the case/candidate/grade projection of a second campaign using the Rapid Fire provenance and endpoint. The alternate Evidence Sweep presentation and Chunk Duel POSTs returned 409, and the direct Chunk Duel UI refused work. The task API regression verifies blind presentation data. See the [normalized ledger comparison](sweep-production/ledger-result.json). These are disposable fixture judgments. The earlier calibration packet remains the separate presentation evidence.
+
+### Consolidated disposition
+
+| Decision | Final qualification |
+| --- | --- |
+| D01 / F02 / F04 / R01 | Both bindings passed fixture admission and restart. Confined reads and final-publication artifact drift rejection passed. Live native hybrid-rerank/context passed on the pinned Module 1 publication. |
+| D02 / F03 | Shared relevance derives from exact scope, information need and query authority and is independent of retrieval occurrences. |
+| D03 | Frozen Question Check and explicit exclusions remain enforced. The frozen campaign still has no decisions. |
+| D04 | Exact spatial Sweep authorized, calibrated and qualified on the canonical ledger. Unapproved presentation denial verified. |
+| D05 / F05 | Completed and partial seals, deliberate absence of positives, explicit zeros and dataset corruption denial qualified. |
+| D06–D07 / F01 / R03 | Paired results enforce common supported depth, preserve failed/empty/missing distinctions, persist scientific result bytes, and report family effects, linked sensitivity, denominators and measured cost provenance. No policy mutation follows from a recommendation. |
+| D08 / R02 | Exact source span, omission, uncertain clipping, compound coverage, separately reviewed exact units and drift denial verified using controlled records. [Operator workflow](REQUIREMENT_RECEIPTS.md). |
+
+Proposed disposition is **accept Increment 1 within the demonstrated scope**. Live native qualification covers the two compatible representation arms of the single supported hybrid-rerank/context method. It establishes neither retrieval superiority nor a timing gain. Unverifiable historical packed support remains unknown. Find the Evidence remains held with 36 families, 70 exact queries, 350 saved arm records, 43 review groups and 1,995 pending judgments. Its ledger is empty. No scope change, merge, deployment, activation or Increment 2 work was performed.
