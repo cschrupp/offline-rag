@@ -42,6 +42,7 @@ class ExperimentQuery(FrozenModel):
     information_need_sha256: Digest
     equivalence_receipt_sha256: Digest | None = None
     source_record_sha256: Digest | None = None
+    requirement_evidence_sha256: Digest | None = None
     rankings: dict[str, RecordedRanking]
 
     @model_validator(mode="after")
@@ -202,8 +203,10 @@ class SavedExperiment(FrozenModel):
             ):
                 raise ValueError("equivalence receipt does not authorize this group")
 
-    def verify_saved_records(self, settings: AppSettings) -> None:
+    def verify_saved_records(self, settings: AppSettings) -> dict[str, dict]:
         """Compare a normalized study package with content-addressed original runs."""
+        verified = {}
+        methods = {arm.arm_id: arm.method for arm in self.arms}
         for query in self.queries:
             digest = query.source_record_sha256
             if digest is None:
@@ -220,9 +223,18 @@ class SavedExperiment(FrozenModel):
                 or any(arm not in query.rankings for arm in record["arms"])
             ):
                 raise ValueError("saved execution binding mismatch")
+            failures = record.get("failures", {})
+            timings = record.get("timings", {})
             for arm, ranking in query.rankings.items():
                 hits = record["arms"].get(arm)
-                if (hits is not None) != (ranking.state == "completed"):
+                expected = (
+                    "completed"
+                    if hits is not None
+                    else "failed"
+                    if arm in failures
+                    else "missing"
+                )
+                if expected != ranking.state or (hits is not None and arm in failures):
                     raise ValueError("saved execution status mismatch")
                 if hits is not None and (
                     any(
@@ -236,7 +248,16 @@ class SavedExperiment(FrozenModel):
                         "saved ranking does not match the original occurrences"
                     )
                 context = record.get("contexts", {}).get(arm)
-                if (context is not None) != (ranking.assembly_state == "completed"):
+                assembly_expected = (
+                    "completed"
+                    if context is not None
+                    else "failed"
+                    if f"{arm}_assembly" in failures
+                    else "missing"
+                )
+                if assembly_expected != ranking.assembly_state or (
+                    context is not None and f"{arm}_assembly" in failures
+                ):
                     raise ValueError("saved assembly status mismatch")
                 if (
                     context is not None
@@ -245,6 +266,26 @@ class SavedExperiment(FrozenModel):
                     raise ValueError(
                         "packed context digest does not match original execution"
                     )
+                if (
+                    ranking.component_ms is not None
+                    or ranking.timing_temperature != "unknown"
+                    or ranking.failure_stage is not None
+                ):
+                    raise ValueError(
+                        "legacy execution does not attest extended timing or failure fields"
+                    )
+                if ranking.cost_ms is not None and (
+                    ranking.cost_provenance != "measured"
+                    or ranking.cost_basis != "recorded dense branch wall time"
+                    or methods[arm] != "dense"
+                    or timings.get(arm, {}).get("latency_ms", {}).get("total")
+                    != ranking.cost_ms
+                ):
+                    raise ValueError(
+                        "saved cost does not match its recorded measurement"
+                    )
+            verified[query.query_id] = record
+        return verified
 
     def validate_baseline(
         self, baseline: GoldAuthoringRun, children: dict[str, str]

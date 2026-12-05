@@ -34,6 +34,8 @@ type MetricSummary = {
 };
 
 type ArmObservation = {
+    requirements: { requirement_id: string; retrieved_support: string; packed_support: string }[];
+
   execution: string;
   assembly: string;
   returned: number;
@@ -41,6 +43,12 @@ type ArmObservation = {
   cost_ms: number | null;
   cost_provenance: string | null;
   cost_basis: string | null;
+  timing_temperature: string;
+  failure_stage: string | null;
+  native_component_ms: Record<string, number> | null;
+  recorded_component_ms: { retrieval: Record<string, unknown> | null; assembly: number | null };
+  all_requirements_retrieved: boolean;
+  all_requirements_packed: boolean;
 };
 
 type Result = {
@@ -55,9 +63,11 @@ type Result = {
   family_effect: Record<"successful" | "failure_adjusted", { delta: number | null; units: number }>;
   linked_cluster_effect: Result["family_effect"];
   population: { queries: number; unsupported: number; excluded: number };
+  completeness: Record<string, Record<string, { completed: number; failed: number; missing: number }>>;
   cost_comparisons: {
     provenance: string;
     basis: string;
+    temperature: string;
     pairs: number;
     baseline_ms: number;
     candidate_ms: number;
@@ -67,7 +77,6 @@ type Result = {
     family_id: string;
     unsupported: boolean;
     excluded: boolean;
-    requirements: { requirement_id: string; retrieved_support: string; packed_support: string }[];
     arms: Record<string, ArmObservation>;
   }[];
 };
@@ -169,8 +178,8 @@ export function GoldExperimentResults({ campaignId }: { campaignId: string }) {
           <p>Linked-evidence sensitivity {result.linked_cluster_effect.successful.delta ?? "Unavailable"} across {result.linked_cluster_effect.successful.units} units.</p>
           <h3>Comparable retrieval cost</h3>
           {result.cost_comparisons.length ? result.cost_comparisons.map((cost) => (
-            <p key={`${cost.provenance}-${cost.basis}`}>
-              {cost.basis} ({cost.provenance}, {cost.pairs} pairs) · {result.baseline_arm} {cost.baseline_ms.toFixed(1)} ms · {result.candidate_arm} {cost.candidate_ms.toFixed(1)} ms
+            <p key={`${cost.provenance}-${cost.basis}-${cost.temperature}`}>
+              {cost.basis} ({cost.provenance}, {cost.temperature === "unknown" ? "temperature unrecorded" : cost.temperature}, {cost.pairs} pairs) · {result.baseline_arm} {cost.baseline_ms.toFixed(1)} ms · {result.candidate_arm} {cost.candidate_ms.toFixed(1)} ms
             </p>
           )) : <p>No comparable paired costs were recorded.</p>}
           <details>
@@ -190,15 +199,29 @@ export function GoldExperimentResults({ campaignId }: { campaignId: string }) {
           </details>
           <details>
             <summary>Query completeness, evidence and cost</summary>
+            <ul>{Object.entries(result.completeness).flatMap(([arm, phases]) =>
+              Object.entries(phases).map(([phase, counts]) => (
+                <li key={`${arm}-${phase}`}>{arm} {phase} · {counts.completed} completed · {counts.failed} failed · {counts.missing} missing</li>
+              ))
+            )}</ul>
             <ul>{result.queries.map((query) => (
               <li key={query.query_id}>
                 {query.query_id} · {query.family_id}{query.unsupported ? " · unsupported control" : ""}{query.excluded ? " · excluded" : ""}
                 <ul>{Object.entries(query.arms).map(([arm, observation]) => (
-                  <li key={arm}>{arm} · execution {observation.execution} · assembly {observation.assembly} · {observation.judged} / {observation.returned} returned passages judged · {observation.cost_ms === null ? "cost unavailable" : `${observation.cost_ms.toFixed(1)} ms (${observation.cost_provenance}, ${observation.cost_basis})`}</li>
+                  <li key={arm}>{arm} · execution {observation.execution} · assembly {observation.assembly} · {observation.judged} / {observation.returned} returned passages judged · {observation.cost_ms === null ? "cost unavailable" : `${observation.cost_ms.toFixed(1)} ms (${observation.cost_provenance}, ${observation.cost_basis})`}
+                    {observation.failure_stage ? <p>Failure stage {observation.failure_stage}</p> : null}
+                    {observation.requirements.length > 1 ? <p>All requirements confirmed {observation.all_requirements_retrieved ? "in retrieval" : "retrieval coverage unconfirmed"} · {observation.all_requirements_packed ? "in packed evidence" : "packing coverage unconfirmed"}</p> : null}
+                    {observation.native_component_ms || observation.recorded_component_ms.retrieval || observation.recorded_component_ms.assembly !== null ? (
+                      <details>
+                        <summary>Recorded component timings</summary>
+                        <pre>{JSON.stringify(observation.native_component_ms ?? observation.recorded_component_ms, null, 2)}</pre>
+                      </details>
+                    ) : null}
+                    {observation.requirements.map((requirement) => (
+                      <p key={requirement.requirement_id}>{requirement.requirement_id} · retrieved support {requirement.retrieved_support.replaceAll("_", " ")} · packed support {requirement.packed_support.replaceAll("_", " ")}</p>
+                    ))}
+                  </li>
                 ))}</ul>
-                {query.requirements.map((requirement) => (
-                  <p key={requirement.requirement_id}>{requirement.requirement_id} · retrieved support {requirement.retrieved_support} · packed support {requirement.packed_support}</p>
-                ))}
               </li>
             ))}</ul>
           </details>

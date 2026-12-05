@@ -56,6 +56,10 @@ from offline_rag.app.workspace.models import (
 )
 from offline_rag.app.workspace.store import WorkspaceStore
 from offline_rag.config.models import AppSettings
+from offline_rag.context.assemble import (
+    ContextExpansionFailed,
+    HybridRerankContextError,
+)
 from offline_rag.dense.embedder import FakeEmbedder
 from offline_rag.gold_authoring.models import GoldAuthoringRun, SilverCase, SourceSeed
 from offline_rag.gold_authoring.persist import (
@@ -913,6 +917,57 @@ def test_saved_experiment_can_resume_and_score_its_completed_seal(
             execute_native_context_arms(executed, {"A": handle})
             assert len(runtime_calls) == 2
 
+            def fail(query, *, document_ids):
+                if query == draft.queries[1].literal_query:
+                    raise HybridRerankContextError("fixture retrieval failure")
+                upstream = SimpleNamespace(
+                    query=query,
+                    dense_index_id=binding.dense_index_id,
+                    lexical_index_id=binding.lexical_index_id,
+                    metadata={
+                        "corpus_id": binding.corpus_id,
+                        "chunk_set_id": binding.chunk_set_id,
+                    },
+                    candidates=[SimpleNamespace(chunk_id=CHUNK_B, score=0.4)],
+                )
+                raise ContextExpansionFailed(upstream, 7)
+
+            handle.assemble_scoped_context = fail
+            failed = execute_native_context_arms(native_package, {"A": handle})
+            packed_failure, retrieval_failure = (
+                q.rankings["A"] for q in failed.queries
+            )
+            assert packed_failure.state == "completed"
+            assert packed_failure.assembly_state == "failed"
+            assert packed_failure.chunk_ids == (CHUNK_B,)
+            assert packed_failure.component_ms == {"hybrid_rerank": 7}
+            assert retrieval_failure.state == "failed"
+            assert retrieval_failure.assembly_state == "missing"
+
+        if not historical:
+            authority_record = {
+                "query": draft.queries[0].literal_query,
+                "chunk_set_id": draft.chunk_set_id,
+                "arms": {},
+                "failures": {"A": "fixture search failure"},
+            }
+            raw_record = json.dumps(authority_record).encode()
+            record_digest = hashlib.sha256(raw_record).hexdigest()
+            execution_root = paths.gold_lab / "execution-authority"
+            execution_root.mkdir()
+            (execution_root / f"{record_digest}.json").write_bytes(raw_record)
+            audit = draft.model_dump()
+            audit_query = audit["queries"][0]
+            audit_query["source_record_sha256"] = record_digest
+            audit_query["rankings"] = {
+                "A": {"state": "failed", "requested_depth": 1},
+                "B": {"state": "missing", "requested_depth": 1},
+            }
+            WorkspaceExperiment.model_validate(audit).verify_saved_records(settings)
+            audit_query["rankings"]["A"]["state"] = "missing"
+            with pytest.raises(ValueError, match="status mismatch"):
+                WorkspaceExperiment.model_validate(audit).verify_saved_records(settings)
+
         receipt = {
             "schema_version": "gold-lab-equivalence-v1",
             "reviewer": "Fixture expert",
@@ -928,6 +983,89 @@ def test_saved_experiment_can_resume_and_score_its_completed_seal(
         receipt_id = hashlib.sha256(raw).hexdigest()
         for q in experiment["queries"]:
             q["equivalence_receipt_sha256"] = receipt_id
+        if historical:
+
+            def receipt_file(directory, raw, suffix):
+                digest = hashlib.sha256(raw).hexdigest()
+                root = paths.gold_lab / directory
+                root.mkdir(exist_ok=True)
+                (root / f"{digest}.{suffix}").write_bytes(raw)
+                return digest
+
+            def span(value):
+                return {
+                    "start": 0,
+                    "end": len(value),
+                    "sha256": hashlib.sha256(value).hexdigest(),
+                }
+
+            alpha = b"alpha candidate text for gold lab"
+            beta = b"beta candidate text for gold lab"
+            for query in experiment["queries"]:
+                query["requirement_ids"] = ["R1", "R2"]
+                for arm, value in (("A", beta), ("B", alpha)):
+                    query["rankings"][arm].update(
+                        assembly_state="completed",
+                        packed_context_sha256=receipt_file(
+                            "packed-authority", value, "txt"
+                        ),
+                    )
+                evidence = {
+                    "schema_version": "gold-lab-requirement-evidence-v1",
+                    "query_id": query["query_id"],
+                    "query_sha256": query["query_sha256"],
+                    "information_need_sha256": query["information_need_sha256"],
+                    "scope_sha256": draft.scope_digest(),
+                    "reviewer": "Fixture requirements reviewer",
+                    "decision_id": "fixture requirement review",
+                    "spans": [
+                        {
+                            "requirement_id": "R1",
+                            "child_id": CHUNK_A,
+                            "document_id": DOC_ID,
+                            "source": span(alpha),
+                        }
+                    ],
+                    "arms": {
+                        "A": {
+                            "clipping_uncertain": query["query_id"] == "q2",
+                            "reviewed_units": [
+                                {
+                                    "requirement_id": "R2",
+                                    "child_id": CHUNK_B,
+                                    "document_id": DOC_ID,
+                                    "source": span(beta),
+                                    "packed": span(beta),
+                                    "reviewer": "Fixture unit reviewer",
+                                    "decision_id": "fixture unit review",
+                                }
+                            ],
+                        },
+                        "B": {
+                            "clipping_uncertain": False,
+                            "occurrences": [{"support_index": 0, "span": span(alpha)}],
+                        },
+                    },
+                }
+                if query["query_id"] == "q2":
+                    combined = alpha + b"\n" + beta
+                    query["rankings"]["B"]["packed_context_sha256"] = receipt_file(
+                        "packed-authority", combined, "txt"
+                    )
+                    unit = evidence["arms"]["A"]["reviewed_units"][0]
+                    evidence["arms"]["B"]["reviewed_units"] = [
+                        {
+                            **unit,
+                            "packed": {
+                                **span(beta),
+                                "start": len(alpha) + 1,
+                                "end": len(combined),
+                            },
+                        }
+                    ]
+                query["requirement_evidence_sha256"] = receipt_file(
+                    "requirement-authority", json.dumps(evidence).encode(), "json"
+                )
         assert (
             client.post(url, json=body).status_code == 422
         )  # client named an unprovisioned receipt
@@ -1053,6 +1191,33 @@ def test_saved_experiment_can_resume_and_score_its_completed_seal(
             "count": 2,
         }
 
+        if historical:
+            first, second = result.json()["queries"]
+            left = first["arms"]["A"]["requirements"]
+            right = first["arms"]["B"]["requirements"]
+            assert left[0]["packed_support"] == "omitted_known_support"
+            assert left[1]["packed_support"] == "supported"
+            assert (
+                right[0]["retrieved_support"]
+                == right[0]["packed_support"]
+                == "supported"
+            )
+            assert right[1]["packed_support"] == "unknown"
+            assert not first["arms"]["B"]["all_requirements_packed"]
+            assert second["arms"]["B"]["all_requirements_packed"]
+            assert not second["arms"]["B"]["all_requirements_retrieved"]
+            assert right[0]["packed_matches"][0]["child_id"] == CHUNK_A
+            assert left[1]["packed_matches"][0]["authority"] == "separate_unit_review"
+            assert second["arms"]["A"]["requirements"][0]["packed_support"] == "unknown"
+            packed_file = (
+                paths.gold_lab
+                / "packed-authority"
+                / f"{hashlib.sha256(alpha).hexdigest()}.txt"
+            )
+            packed_file.write_bytes(alpha + b"!")
+            assert resumed.get(str(result.request.url)).status_code != 200
+            packed_file.write_bytes(alpha)
+            assert resumed.get(str(result.request.url)).json() == result.json()
         assert "ndcg@5" not in result.json()["metrics"]
         assert result.json()["family_effect"]["successful"]["delta"] == 0.5
         disposition_url = (
@@ -1077,6 +1242,17 @@ def test_saved_experiment_can_resume_and_score_its_completed_seal(
         recorded = resumed.post(disposition_url, json=disposition)
         assert recorded.status_code == 201, recorded.text
         assert resumed.post(disposition_url, json=disposition).json() == recorded.json()
+
+        result_file = (
+            seal_dir.parent
+            / "scientific-results"
+            / f"{result.json()['result_id']}.json"
+        )
+        assert json.loads(result_file.read_bytes()) == result.json()
+        stored = result_file.read_bytes()
+        result_file.write_bytes(stored + b" ")
+        assert resumed.get(str(result.request.url)).status_code != 200
+        result_file.write_bytes(stored)
 
         positive_file = seal_dir / completed["seal_id"] / "dataset" / "cases.jsonl"
         content = positive_file.read_bytes()

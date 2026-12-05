@@ -25,6 +25,9 @@ class RecordedRanking(BaseModel):
     requested_depth: int = Field(strict=True, ge=1)
     chunk_ids: tuple[str, ...] = ()
     scores: tuple[float, ...] | None = None
+    failure_stage: Literal["retrieval", "assembly"] | None = None
+    component_ms: dict[str, float] | None = None
+    timing_temperature: Literal["cold", "warm", "unknown"] = "unknown"
     cost_ms: float | None = Field(default=None, ge=0, allow_inf_nan=False)
     cost_provenance: Literal["measured", "derived"] | None = None
     cost_basis: str | None = Field(default=None, max_length=1024)
@@ -47,6 +50,14 @@ class RecordedRanking(BaseModel):
             or not all(isfinite(score) for score in self.scores)
         ):
             raise ValueError("scores must align with completed ranking identities")
+        if self.failure_stage == "retrieval" and self.state != "failed":
+            raise ValueError("retrieval failure requires a failed ranking")
+        if self.failure_stage == "assembly" and self.assembly_state != "failed":
+            raise ValueError("assembly failure requires failed assembly")
+        if self.component_ms is not None and any(
+            not isfinite(value) or value < 0 for value in self.component_ms.values()
+        ):
+            raise ValueError("component timings must be finite and nonnegative")
         if self.cost_ms is None:
             if self.cost_provenance is not None or self.cost_basis is not None:
                 raise ValueError("missing cost cannot have measurement provenance")

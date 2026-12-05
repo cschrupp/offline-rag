@@ -5,10 +5,15 @@ from __future__ import annotations
 import hashlib
 import json
 from collections.abc import Mapping
+from time import perf_counter
 
 from offline_rag.app.gold_lab.experiment import WorkspaceExperiment
 from offline_rag.app.gold_lab.experiment_scoring import RecordedRanking
 from offline_rag.app.query_runtime import SnapshotQueryRuntimeHandle
+from offline_rag.context.assemble import (
+    ContextExpansionFailed,
+    HybridRerankContextError,
+)
 from offline_rag.dense.config_hash import build_dense_retrieval_config_hash
 
 
@@ -78,9 +83,46 @@ def execute_native_context_arms(
                 raise ValueError(
                     "cannot execute a query with pinned saved observations"
                 )
-            result = handle.assemble_scoped_context(
-                query.literal_query, document_ids=docs
-            )
+            started = perf_counter()
+            try:
+                result = handle.assemble_scoped_context(
+                    query.literal_query, document_ids=docs
+                )
+            except ContextExpansionFailed as exc:
+                upstream = exc.ranking
+                if (
+                    upstream.query != query.literal_query
+                    or upstream.dense_index_id != experiment.dense_index_id
+                    or upstream.lexical_index_id != experiment.lexical_index_id
+                    or upstream.metadata.get("chunk_set_id") != experiment.chunk_set_id
+                    or upstream.metadata.get("corpus_id") != experiment.corpus_id
+                ):
+                    raise ValueError(
+                        "native partial observation escaped its frozen binding"
+                    ) from exc
+                rankings[arm_id] = RecordedRanking(
+                    state="completed",
+                    requested_depth=arms[arm_id].requested_depth,
+                    failure_stage="assembly",
+                    assembly_state="failed",
+                    chunk_ids=tuple(hit.chunk_id for hit in upstream.candidates),
+                    scores=tuple(hit.score for hit in upstream.candidates),
+                    component_ms={"hybrid_rerank": exc.ranking_ms},
+                    cost_ms=(perf_counter() - started) * 1000,
+                    cost_provenance="measured",
+                    cost_basis="native assembler invocation through failure",
+                )
+                continue
+            except HybridRerankContextError:
+                rankings[arm_id] = RecordedRanking(
+                    state="failed",
+                    requested_depth=arms[arm_id].requested_depth,
+                    failure_stage="retrieval",
+                    cost_ms=(perf_counter() - started) * 1000,
+                    cost_provenance="measured",
+                    cost_basis="native assembler invocation through failure",
+                )
+                continue
             if (
                 result.query != query.literal_query
                 or result.dense_index_id != experiment.dense_index_id
@@ -96,6 +138,11 @@ def execute_native_context_arms(
                 requested_depth=arms[arm_id].requested_depth,
                 chunk_ids=tuple(hit["chunk_id"] for hit in hits),
                 scores=tuple(hit["score"] for hit in hits),
+                component_ms={
+                    part: result.metadata["latency_ms"][part]
+                    for part in ("hybrid_rerank", "context_expand")
+                    if part in result.metadata["latency_ms"]
+                },
                 cost_ms=result.metadata["latency_ms"]["total"],
                 cost_provenance="measured",
                 cost_basis="canonical hybrid reranking and context assembly wall time",

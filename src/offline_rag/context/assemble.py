@@ -21,7 +21,10 @@ from offline_rag.context.store import (
     ChunkStructureStore,
     load_structure_store_for_corpus,
 )
-from offline_rag.domain.indexing import HybridRerankContextResult
+from offline_rag.domain.indexing import (
+    HybridRerankContextResult,
+    HybridRerankRetrievalResult,
+)
 from offline_rag.ingestion.discovery import validate_corpus_name
 from offline_rag.rerank.retrieve import (
     HybridRerankRetrievalError,
@@ -31,6 +34,15 @@ from offline_rag.rerank.retrieve import (
 
 class HybridRerankContextError(RuntimeError):
     pass
+
+
+class ContextExpansionFailed(HybridRerankContextError):
+    """Expansion failed after a completed and independently usable ranking."""
+
+    def __init__(self, ranking: HybridRerankRetrievalResult, ranking_ms: int) -> None:
+        super().__init__("context expansion failed")
+        self.ranking = ranking
+        self.ranking_ms = ranking_ms
 
 
 class HybridRerankContextAssembler:
@@ -133,7 +145,7 @@ class HybridRerankContextAssembler:
         except HybridRerankContextError:
             raise
         except Exception as exc:
-            raise HybridRerankContextError("context expansion failed") from exc
+            raise ContextExpansionFailed(upstream, hybrid_ms) from exc
         if document_ids is not None:
             for unit in expanded.evidence_units:
                 if str(unit.document_id) not in document_ids:

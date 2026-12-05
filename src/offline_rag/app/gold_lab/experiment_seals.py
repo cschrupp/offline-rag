@@ -33,6 +33,10 @@ from offline_rag.app.gold_lab.mutations import GoldLabMutationService
 from offline_rag.app.gold_lab.paths import campaign_dir
 from offline_rag.app.gold_lab.projection import project_authoring_run, projection_text
 from offline_rag.app.gold_lab.publish import atomic_publish_nested_directory
+from offline_rag.app.gold_lab.requirement_evidence import (
+    requirement_coverage,
+    verify_requirement_evidence,
+)
 from offline_rag.evaluation.gold import (
     GoldCase,
     GoldDatasetMeta,
@@ -98,6 +102,8 @@ class ExperimentSealService:
             experiment.verify_index_manifests(self.settings)
             experiment.verify_equivalence(self.settings)
             experiment.verify_saved_records(self.settings)
+            for query in experiment.queries:
+                verify_requirement_evidence(self.settings, experiment, query)
         except (KeyError, TypeError, ValueError, OSError) as exc:
             raise GoldLabError(
                 "experiment_custody_failed", "execution custody failed"
@@ -369,6 +375,7 @@ class ExperimentSealService:
         clusters = {}
         rows = []
         cost_pairs = defaultdict(list)
+        saved_records = experiment.verify_saved_records(self.settings)
         for query in experiment.queries:
             group = query.review_group_id
             excluded = group in companion["excluded_groups"]
@@ -381,19 +388,32 @@ class ExperimentSealService:
                 "family_id": query.family_id,
                 "excluded": excluded,
                 "unsupported": not query.answerable,
-                "requirements": [
-                    {
-                        "requirement_id": requirement,
-                        "retrieved_support": "unknown",
-                        "packed_support": "unknown",
-                    }
-                    for requirement in query.requirement_ids
-                ],
                 "arms": {},
             }
+            evidence = verify_requirement_evidence(self.settings, experiment, query)
+            positives = {
+                judgment.child_id for judgment in judgments if judgment.grade > 0
+            }
+            source_record = saved_records.get(query.query_id, {})
             for arm in (baseline_arm, candidate_arm):
                 ranking = query.rankings[arm]
+                coverage = requirement_coverage(query, arm, evidence, positives)
+                raw_timings = source_record.get("timings", {})
                 row["arms"][arm] = {
+                    "requirements": coverage,
+                    "all_requirements_retrieved": bool(coverage)
+                    and all(
+                        item["retrieved_support"] == "supported" for item in coverage
+                    ),
+                    "all_requirements_packed": bool(coverage)
+                    and all(item["packed_support"] == "supported" for item in coverage),
+                    "failure_stage": ranking.failure_stage,
+                    "timing_temperature": ranking.timing_temperature,
+                    "native_component_ms": ranking.component_ms,
+                    "recorded_component_ms": {
+                        "retrieval": raw_timings.get(arm, {}).get("latency_ms"),
+                        "assembly": raw_timings.get(f"{arm}_assembly_ms"),
+                    },
                     "execution": ranking.state,
                     "assembly": ranking.assembly_state,
                     "returned": len(ranking.chunk_ids),
@@ -401,6 +421,23 @@ class ExperimentSealService:
                     "cost_ms": ranking.cost_ms,
                     "cost_provenance": ranking.cost_provenance,
                     "cost_basis": ranking.cost_basis,
+                    "relevance_counts": {
+                        "zero": sum(
+                            j.grade == 0 and j.child_id in ranking.chunk_ids
+                            for j in judgments
+                        ),
+                        "supporting": sum(
+                            j.grade == 1 and j.child_id in ranking.chunk_ids
+                            for j in judgments
+                        ),
+                        "direct": sum(
+                            j.grade == 2 and j.child_id in ranking.chunk_ids
+                            for j in judgments
+                        ),
+                        "unjudged": sum(
+                            child not in judged_ids for child in ranking.chunk_ids
+                        ),
+                    },
                 }
             left_cost = query.rankings[baseline_arm]
             right_cost = query.rankings[candidate_arm]
@@ -409,10 +446,15 @@ class ExperimentSealService:
                 and left_cost.state == right_cost.state == "completed"
                 and left_cost.cost_ms is not None
                 and right_cost.cost_ms is not None
+                and left_cost.timing_temperature == right_cost.timing_temperature
                 and left_cost.cost_provenance == right_cost.cost_provenance
                 and left_cost.cost_basis == right_cost.cost_basis
             ):
-                key = (left_cost.cost_provenance, left_cost.cost_basis)
+                key = (
+                    left_cost.cost_provenance,
+                    left_cost.cost_basis,
+                    left_cost.timing_temperature,
+                )
                 cost_pairs[key].append((left_cost.cost_ms, right_cost.cost_ms))
             rows.append(row)
             if not query.answerable or excluded:
@@ -447,9 +489,11 @@ class ExperimentSealService:
             for family, population in sorted(families.items())
         }
 
-        def sensitivity(field: str, *, collapse: bool) -> dict[str, Any]:
+        def sensitivity(
+            metric_families, field: str, *, collapse: bool
+        ) -> dict[str, Any]:
             values = defaultdict(list)
-            for family, summary in summaries.items():
+            for family, summary in metric_families.items():
                 delta = summary[field]["delta"]
                 if delta is not None:
                     cluster = clusters[family] if collapse else None
@@ -470,8 +514,47 @@ class ExperimentSealService:
                     summarize_paired_metric(pairs, metric=metric, cutoff=cutoff)
                 )
 
+        by_metric = {}
+        metric_specs = [
+            (metric, cutoff)
+            for metric in ("ndcg", "recall", "precision", "hit_rate")
+            for cutoff in common_cutoffs
+        ] + [("mrr", None)]
+        for metric, cutoff in metric_specs:
+            name = metric if cutoff is None else f"{metric}@{cutoff}"
+            by_family = {
+                family: asdict(
+                    summarize_paired_metric(population, metric=metric, cutoff=cutoff)
+                )
+                for family, population in sorted(families.items())
+            }
+            by_metric[name] = {
+                "families": by_family,
+                "equal_weight_family": {
+                    key: sensitivity(by_family, key, collapse=False)
+                    for key in ("successful", "failure_adjusted")
+                },
+                "linked_cluster": {
+                    key: sensitivity(by_family, key, collapse=True)
+                    for key in ("successful", "failure_adjusted")
+                },
+            }
+
+        completeness = {}
+        for arm in (baseline_arm, candidate_arm):
+            observations = [row["arms"][arm] for row in rows if not row["excluded"]]
+            completeness[arm] = {
+                field: {
+                    state: sum(
+                        observation[field] == state for observation in observations
+                    )
+                    for state in ("completed", "failed", "missing")
+                }
+                for field in ("execution", "assembly")
+            }
+
         payload = {
-            "schema_version": "gold-lab-experiment-comparison-v1",
+            "schema_version": "gold-lab-experiment-comparison-v2",
             "seal_id": seal_id,
             "baseline_arm": baseline_arm,
             "candidate_arm": candidate_arm,
@@ -482,12 +565,13 @@ class ExperimentSealService:
             "mrr": asdict(summarize_paired_metric(pairs, metric="mrr")),
             "metrics": metrics,
             "ndcg_at_1_by_family": summaries,
+            "family_metrics": by_metric,
             "family_effect": {
-                key: sensitivity(key, collapse=False)
+                key: sensitivity(summaries, key, collapse=False)
                 for key in ("successful", "failure_adjusted")
             },
             "linked_cluster_effect": {
-                key: sensitivity(key, collapse=True)
+                key: sensitivity(summaries, key, collapse=True)
                 for key in ("successful", "failure_adjusted")
             },
             "population": {
@@ -495,19 +579,38 @@ class ExperimentSealService:
                 "unsupported": sum(row["unsupported"] for row in rows),
                 "excluded": sum(row["excluded"] for row in rows),
             },
+            "completeness": completeness,
             "cost_comparisons": [
                 {
                     "provenance": provenance,
                     "basis": basis,
+                    "temperature": temperature,
                     "pairs": len(times),
                     "baseline_ms": sum(left for left, _ in times) / len(times),
                     "candidate_ms": sum(right for _, right in times) / len(times),
                 }
-                for (provenance, basis), times in sorted(cost_pairs.items())
+                for (provenance, basis, temperature), times in sorted(
+                    cost_pairs.items()
+                )
             ],
             "queries": rows,
         }
         payload["result_id"] = f"goldresult_{_digest(_json_bytes(payload))}"
+        relative = f"scientific-results/{payload['result_id']}.json"
+        root = campaign_dir(self.settings, campaign_id)
+        encoded = _json_bytes(payload)
+        try:
+            try:
+                existing = read_confined_artifact(root, relative)
+            except FileNotFoundError:
+                atomic_write_text(root / relative, encoded.decode())
+                existing = read_confined_artifact(root, relative)
+            if existing != encoded:
+                raise ValueError("persisted result differs")
+        except (OSError, ValueError) as exc:
+            raise GoldLabError(
+                "experiment_custody_failed", "scientific result custody failed"
+            ) from exc
         return payload
 
     def record_disposition(

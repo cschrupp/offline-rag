@@ -45,6 +45,7 @@ from offline_rag.app.gold_lab.publish import (
     promote_staged_directory,
     stage_nested_directory,
 )
+from offline_rag.app.gold_lab.requirement_evidence import verify_requirement_evidence
 from offline_rag.app.gold_lab.store import GoldLabStore
 from offline_rag.app.publication import ProductPublicationRegistry
 from offline_rag.app.workspace.leases import WorkspaceMutationLease
@@ -247,6 +248,8 @@ class GoldCampaignService:
                     experiment.verify_index_manifests(self.settings)
                     experiment.verify_equivalence(self.settings)
                     experiment.verify_saved_records(self.settings)
+                    for query in experiment.queries:
+                        verify_requirement_evidence(self.settings, experiment, query)
                 except (KeyError, TypeError, ValueError, OSError) as exc:
                     raise GoldLabError("experiment_package_invalid", str(exc)) from exc
                 evidence_binding = experiment.evidence_binding()

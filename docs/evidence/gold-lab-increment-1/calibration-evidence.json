@@ -1,0 +1,68 @@
+{
+  "schema_version": "offline-rag-gold-calibration-evidence-v1",
+  "generated_at": "2026-12-04T23:20:06.956Z",
+  "campaign_id": "goldcamp_50bcf0e15ef84601a0d04f08edf979f7",
+  "dataset_id": "gold_2ea206fc2353673b0aa27338d7f9c3169c50e5112aeac8837d58ad8c4938d6b1",
+  "projection_sha256": "b4ece5411f192f743d21a4c2937824779ecda71c3a1aa600c3c6f3bedd449735",
+  "baseline_sha256": "433210018b524fd46fec9912299e76e915574d32befa0e99855f71745b3d6933",
+  "snapshot_id": "snap_7cd85681f7af054ab3895c2dee2d09f828a9956dfb33278e6918da4ea1a819ee",
+  "chunk_set_id": "chunkset_77a5ddc768aa0ffc08741e821914c7b59442d42ac46b91438732f5fbccfb889f",
+  "corpus_id": "corpus_6dc26279ed63b0d30c66ea79def3e1ccdf895ed4c9818976a3a4db69634dfb88",
+  "corpus_name": "goldlab16fd",
+  "game_id": "goldgame_evidence_sweep_v1",
+  "presentation_id": "goldpres_evidence_sweep_spatial_grid_5_v1",
+  "case_ids": [
+    "draft_accept"
+  ],
+  "session": {
+    "started_at": "2026-12-04T23:20:06.606Z",
+    "ended_at": "2026-12-04T23:20:06.956Z",
+    "total_items": 2,
+    "answered_items": 2,
+    "completed": true,
+    "abandoned": false
+  },
+  "metrics": {
+    "agreement_count": 2,
+    "agreement_fraction": 1,
+    "local_revision_count": 0,
+    "local_revision_rate": 0,
+    "mean_item_time_ms": 168.5,
+    "response_distribution": {
+      "0": 1,
+      "1": 0,
+      "2": 1
+    },
+    "authority_distribution": {
+      "0": 1,
+      "1": 0,
+      "2": 1
+    },
+    "completion_time_ms": 350,
+    "completion_fraction": 1
+  },
+  "responses": [
+    {
+      "case_id": "draft_accept",
+      "candidate_chunk_id": "chunk_a_16fd",
+      "local_relevance": 2,
+      "authority_relevance": 2,
+      "matched": true,
+      "revision_count": 0,
+      "duration_ms": 152,
+      "shown_at": "2026-12-04T23:20:06.606Z",
+      "committed_at": "2026-12-04T23:20:06.758Z"
+    },
+    {
+      "case_id": "draft_accept",
+      "candidate_chunk_id": "chunk_b_16fd",
+      "local_relevance": 0,
+      "authority_relevance": 0,
+      "matched": true,
+      "revision_count": 0,
+      "duration_ms": 185,
+      "shown_at": "2026-12-04T23:20:06.606Z",
+      "committed_at": "2026-12-04T23:20:06.791Z"
+    }
+  ]
+}

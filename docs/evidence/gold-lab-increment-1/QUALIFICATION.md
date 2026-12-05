@@ -30,3 +30,39 @@ The admission reconciled 36 families, 70 exact queries, 350 saved A–E rankings
 Local browser procedures, screenshots, and raw admission and calibration receipts are under `~/.local/share/seneca/qualifications/query-planning/gold-lab-audit-20261203/`. The three updated browser directories are `increment-1-native-verification/`, `increment-1-historical-verification/`, and `increment-1-sweep-calibration/`. The frozen import script is `admit-frozen-study.py`. Its admission uses an isolated Gold Lab store and the existing immutable corpus and indexes.
 
 Focused validation ran 106 backend tests and 24 frontend tests. TypeScript checking, the Vite production build, Ruff lint/format of changed Python paths and `git diff --check` passed.
+
+## December 5, 2026 qualification continuation
+
+Starting revision `22f9831d`. The preceding section records the earlier checkpoint.
+
+| Decision | Current evidence and boundary |
+| --- | --- |
+| D01 | Native and historical saved-result Chromium workflows both passed again. The supported native execution method is scoped hybrid-rerank/context through `SnapshotQueryRuntimeHandle.assemble_scoped_context`. Its offline adapter verifies the pinned runtime and index identities, preserves existing observations, and retains completed ranks and measured ranking time on canonical expansion failure. Retrieval failure remains distinct from an unexecuted arm. The seam was exercised with deterministic observations. Live publication qualification remains pending separate execution authority. |
+| D02 | Exact grouped equivalence and arm-independent positive projection remain covered by the native and historical API/browser fixtures. |
+| D03 | Both fixtures reviewed the frozen question through Question Check and resumed canonical work after restart. No decision was inferred for the admitted historical study. |
+| D04 | The exact calibrated presentation is `goldpres_evidence_sweep_spatial_grid_5_v1`. See the exported artifact and before/after screenshots below. Approval and production ledger qualification remain separate. |
+| D05 | Replayed completed seals, a partial seal, a seal intentionally lacking a positive export, and rejected corruption. Only completed closed campaigns expose Results. |
+| D06 | Version 2 comparison bytes are persisted under their content-addressed result IDs. Equal requests produce the same identity and previously changed result bytes fail closed. Recommendation persistence remains independent of runtime. Legacy comparison restrictions are unchanged. |
+| D07 | Canonical common-depth query and paired metrics, family-level effects for every supported paired metric, linked sensitivity, separate success and failure-adjusted effects, and coverage counts are retained. Aggregated cost pairs must share basis, provenance and thermal label. Retained component measurements are shown individually. No cold-start value or unrecorded aggregate was estimated. |
+| D08 | An operator-provisioned exact-byte receipt binds the question, information need, source scope, requirement, source offsets and packed offsets. Canonical child judgment plus verified source and packed bytes can establish support. A separate review can establish authority for an exact packed unit. Missing provenance and uncertain clipping remain unknown. An omitted known span does not imply no other supporting evidence exists. |
+
+The API regression used `chunk_a_16fd` (grade two) and `chunk_b_16fd` (grade zero for the ranking question). R1 credits the exact alpha source span. Arm A packs beta, so the known alpha span is omitted in the first query and unknown where the second receipt records uncertain clipping. The first Arm B packs alpha alone, leaving R2 unknown. The second Arm B packs alpha followed by a separately reviewed exact beta unit, so packed compound coverage is complete even though retrieval of both requirements is unconfirmed. An altered packed byte fails custody. These are controlled fixtures, with a separate fixture reviewer for the exact packed-unit decision.
+
+Chromium re-executed the saved-results workflow with both bindings, carrying the same independently expected +0.5 nDCG@1. Updated screenshots and harness inputs are in the private audit directories `increment-1-native-r03/` and `increment-1-historical-r03/`. The v2 Results identities are:
+
+- Native `goldresult_e5facd5de1ff6b50c1b2d8555098008723b7136b593241c97ffc2fedd61c3618`.
+- Historical `goldresult_58315de49d5f0708be70263b84784711c974f3cfb9bc227b725127ab45238999`.
+
+Read-only reconciliation verified the same frozen experiment package SHA-256 and all 70 original authority records. All 350 rankings and 350 assemblies were recorded as completed. The 140 claimed dense wall times matched the original branch measurements. Component records were retained without assigning unsupported cold/warm or aggregate interpretations. The scope still comprises 36 families, 70 queries, 43 review groups and 1,995 pending grades. The ledger directory is empty, the hold is active, and no study results were scored or shown.
+
+### Evidence Sweep production decision packet
+
+The [exported calibration JSON](calibration-evidence.json), [pre-commit screenshot](sweep-before.png), and [post-commit screenshot](sweep-after.png) are from the canonical Calibration interface using a disposable registered synthetic dataset. The JSON SHA-256 is `3306d2cd11d86c830ef45fe705bfa22b1b172b739fed2f0d3405b767a126ea24`. The exact presentation completed 2/2 items with 2/2 authority agreement. The browser did not issue a mutation.
+
+To reproduce, start a disposable loopback fixture from `tests/unit/app/test_gap16g_01_training_package.py` using `_gap_env`, `_complete_accept`, and the canonical export. Open `/gold-lab/campaigns/{campaign_id}/calibration`. Select the immutable registration, open **Calibrate Evidence Sweep**, focus each grade via the keyboard and commit the local response. Verify registration-time authority appears only on the committed card. Finish and download calibration evidence. Fixture and browser scripts from the actual run are under the private audit directory `increment-1-sweep-calibration/`.
+
+If separately approved, the production spatial grid is expected to submit the same blinded absolute relevance task and candidate identity to the canonical judgment ledger as Rapid Fire. Grade zero is an explicit record, duplicate delivery reuses the idempotent receipt, and resumption reads outstanding work from that ledger. Calibration itself writes no ledger entries. The production allowlist and frozen campaign hold remain untouched.
+
+### Remaining acceptance boundary
+
+The native adapter requires a prepared product snapshot handle and executes only missing declared hybrid-rerank/context arms. For live qualification, bind a small predeclared roster to an existing compatible publication and its allowed documents, obtain native execution authority, acquire the prepared handle, compare the declared fingerprint with `native_arm_fingerprint`, run `execute_native_context_arms`, and pass the resulting package through normal workspace experiment admission. Record the observed costs and ranked and packed identities without broadening execution to other native methods. No live workspace retrieval ran in this continuation. Evidence Sweep still requires explicit Human ALLOW_PRODUCTION before any frozen expert handoff.
