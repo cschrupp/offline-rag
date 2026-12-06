@@ -56,6 +56,7 @@ export function GoldCampaignShell({ campaign }: Props) {
   const tasksQuery = useQuery({
     queryKey: goldLabQueryKeys.tasks(campaign.campaign_id),
     queryFn: ({ signal }) => listGoldTasks(campaign.campaign_id, undefined, signal),
+    refetchOnMount: "always",
   });
 
   const tasks = useMemo(

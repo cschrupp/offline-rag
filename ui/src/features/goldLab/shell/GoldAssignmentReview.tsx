@@ -17,6 +17,7 @@ export function GoldAssignmentReview({ campaign }: { campaign: GoldCampaign }) {
   const tasks = useQuery({
     queryKey: goldLabQueryKeys.tasks(id),
     queryFn: ({ signal }) => listGoldTasks(id, undefined, signal),
+    refetchOnMount: "always",
   });
   const finish = useMutation({
     mutationFn: () => closeGoldCampaign(id),

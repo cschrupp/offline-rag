@@ -67,6 +67,7 @@ export function GoldReviewRuns({ campaignId }: { campaignId: string }) {
   const study = useQuery({
     queryKey: [endpoint],
     queryFn: ({ signal }) => apiRequest<Study>(endpoint, { signal }),
+    refetchOnMount: "always",
   });
   const navigate = useNavigate();
   const location = useLocation();
