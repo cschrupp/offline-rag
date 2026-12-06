@@ -723,7 +723,19 @@ class GoldLabApplicationService:
         cid = self._transport_campaign_id(campaign_id)
         campaign = self._call(self.store.get_campaign, cid)
         project = self._call(self.store.get_project, campaign.project_id)
-        return campaign_view(campaign, project_type=project.project_type.value)
+        view = campaign_view(campaign, project_type=project.project_type.value)
+        if campaign.review_run is not None:
+            labels = {
+                entry["reviewer_id"]: entry["label"]
+                for entry in self._call(self.review_runs.reviewers)["reviewers"]
+            }
+            view["reviewer_label"] = labels[campaign.review_run.reviewer_id]
+            view["review_group_count"] = (
+                len(campaign.review_run.group_ids)
+                if campaign.review_run.group_ids is not None
+                else None
+            )
+        return view
 
     def close_campaign(self, campaign_id: str) -> dict[str, Any]:
         cid = self._transport_campaign_id(campaign_id)

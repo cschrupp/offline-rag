@@ -47,6 +47,8 @@ export type GoldCampaign = {
   is_experiment?: boolean;
   review_study_id?: string;
   review_run_label?: string;
+  reviewer_label?: string;
+  review_group_count?: number | null;
   review_held?: boolean;
   review_archived?: boolean;
   status: GoldCampaignStatus;

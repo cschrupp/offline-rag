@@ -274,6 +274,8 @@ export function validateGoldCampaign(
     ...(row.is_experiment === true ? { is_experiment: true } : {}),
     ...(typeof row.review_study_id === "string" && typeof row.review_run_label === "string"
       ? { review_study_id: row.review_study_id, review_run_label: row.review_run_label } : {}),
+    ...(typeof row.reviewer_label === "string" ? { reviewer_label: row.reviewer_label } : {}),
+    ...(typeof row.review_group_count === "number" ? { review_group_count: row.review_group_count } : {}),
     ...(row.review_held === true ? { review_held: true } : {}),
     ...(row.review_archived === true ? { review_archived: true } : {}),
     status: row.status,

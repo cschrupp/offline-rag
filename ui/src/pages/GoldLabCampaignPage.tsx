@@ -1,4 +1,3 @@
-import { GoldReviewRuns } from "../features/goldLab/shell/GoldReviewRuns";
 import { useQuery } from "@tanstack/react-query";
 import { Link, useParams } from "react-router-dom";
 import { Button } from "../components/Button";
@@ -56,11 +55,11 @@ export function GoldLabCampaignPage() {
   return (
     <>
       {campaignQuery.data.review_study_id ? (
-        <Link to={`/gold-lab/campaigns/${campaignQuery.data.review_study_id}`}>Back to scientific study</Link>
+        <Link to={`/gold-lab/studies/${campaignQuery.data.review_study_id}`}>Back to scientific study</Link>
       ) : null}
       <GoldCampaignShell campaign={campaignQuery.data} />
-      {campaignQuery.data.is_experiment && !campaignQuery.data.review_study_id && !campaignQuery.data.review_held
-        ? <GoldReviewRuns campaignId={campaignId} /> : null}
+      {campaignQuery.data.is_experiment && !campaignQuery.data.review_study_id
+        ? <Link to={`/gold-lab/studies/${campaignId}`}>Open scientific study management</Link> : null}
       {campaignQuery.data.is_experiment ? (
         <GoldExperimentResults campaignId={campaignId}
           reviewRunOpen={Boolean(campaignQuery.data.review_study_id) && campaignQuery.data.status === "open"} />

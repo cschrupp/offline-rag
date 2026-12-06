@@ -590,3 +590,41 @@ def approve_review_reference(
         body.seal_id,
         body.approved_by.strip(),
     )
+
+
+class ReviewerLabelRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    label: str = Field(min_length=1, max_length=128)
+
+
+@router.get("/studies")
+def list_scientific_studies(request: Request) -> dict[str, Any]:
+    service = _gold(request)
+    return service._call(service.review_runs.studies)
+
+
+@router.get("/reviewers")
+def list_reviewers(request: Request) -> dict[str, Any]:
+    service = _gold(request)
+    return service._call(service.review_runs.reviewers)
+
+
+@router.post("/reviewers", status_code=201)
+def create_reviewer(request: Request, body: ReviewerLabelRequest) -> dict[str, Any]:
+    service = _gold(request)
+    return service._call(service.review_runs.save_reviewer, body.label)
+
+
+@router.patch("/reviewers/{reviewer_id}")
+def rename_reviewer(
+    request: Request, reviewer_id: str, body: ReviewerLabelRequest
+) -> dict[str, Any]:
+    service = _gold(request)
+    return service._call(service.review_runs.save_reviewer, body.label, reviewer_id)
+
+
+@router.get("/campaigns/{campaign_id}/review-analysis")
+def list_review_analyses(request: Request, campaign_id: str) -> dict[str, Any]:
+    service = _gold(request)
+    return service._call(service.review_runs.saved_analyses, campaign_id)

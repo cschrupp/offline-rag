@@ -3,12 +3,16 @@ import { useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { apiRequest } from "../../../api/client";
 import { Button } from "../../../components/Button";
+import { GoldExperimentResults } from "./GoldExperimentResults";
 import { goldLabErrorMessage } from "../errors/goldLabErrors";
 
 type Run = {
   campaign_id: string;
   run_label: string;
   reviewer_label: string;
+  reviewer_id: string;
+  group_ids: string[] | null;
+  referenced: boolean;
   status: "open" | "closed";
   archived: boolean;
   assigned: number;
@@ -17,7 +21,12 @@ type Run = {
   excluded_candidates: number;
   unjudged_candidates: number;
 };
+type Reviewer = { reviewer_id: string; label: string };
 type Study = {
+  title: string;
+  source: string;
+  held: boolean;
+  experiment_sha256: string;
   groups: { id: string; question: string; candidates: number }[];
   runs: Run[];
 };
@@ -33,6 +42,16 @@ type Analysis = {
   jointly_judged?: number;
   exact_matches?: number;
   grade_matrix?: number[][];
+  operation?: string;
+  kind?: "intra_reviewer" | "inter_reviewer";
+  known_overlap_candidates?: number;
+  unjudged_in_overlap?: number[];
+  excluded_candidates_in_overlap?: number[];
+  excluded_groups?: string[][];
+  weighted_kappa?: { weighting: string; value: number | null; undefined_reason: string | null };
+  review_sources?: (Selection & { reviewer_id: string; ledger_watermark: number })[];
+  adjudicator?: Selection | null;
+  resolved_groups?: string[];
   assigned_overlap_groups?: string[];
   question_check_disagreements?: string[];
 };
@@ -43,6 +62,32 @@ export function GoldReviewRuns({ campaignId }: { campaignId: string }) {
   const study = useQuery({
     queryKey: [endpoint],
     queryFn: ({ signal }) => apiRequest<Study>(endpoint, { signal }),
+  });
+  const [section, setSection] = useState("Overview");
+  const [reviewer, setReviewer] = useState("");
+  const [savedAnalysis, setSavedAnalysis] = useState("");
+  const [resultRun, setResultRun] = useState("");
+  const [resultSeal, setResultSeal] = useState("");
+  const reviewers = useQuery({
+    queryKey: ["/v1/gold-lab/reviewers"],
+    queryFn: ({ signal }) => apiRequest<{ reviewers: Reviewer[] }>("/v1/gold-lab/reviewers", { signal }),
+    enabled: section === "Review Runs",
+  });
+  const analysesEndpoint = `${campaignApi}/${campaignId}/review-analysis`;
+  const analyses = useQuery({
+    queryKey: [analysesEndpoint],
+    queryFn: ({ signal }) => apiRequest<{ analyses: Analysis[] }>(analysesEndpoint, { signal }),
+    enabled: section === "Results",
+  });
+  const reviewerMutation = useMutation({
+    mutationFn: (label: string) => apiRequest<Reviewer>(
+      `/v1/gold-lab/reviewers${reviewer ? `/${encodeURIComponent(reviewer)}` : ""}`,
+      { method: reviewer ? "PATCH" : "POST", json: { label } },
+    ),
+    onSuccess: async (identity) => {
+      setReviewer(identity.reviewer_id);
+      await Promise.all([reviewers.refetch(), study.refetch()]);
+    },
   });
   const runs = study.data?.runs ?? [];
   const completed = runs.filter((run) => run.status === "closed");
@@ -56,7 +101,7 @@ export function GoldReviewRuns({ campaignId }: { campaignId: string }) {
   });
   const options = completed.flatMap((run, i) =>
     (runSeals[i].data?.seals ?? []).filter((seal) => seal.completed && !seal.consensus)
-      .map((seal) => ({ ...seal, run_id: run.campaign_id, label: run.run_label })),
+      .map((seal) => ({ ...seal, run_id: run.campaign_id, label: run.run_label, reviewer_id: run.reviewer_id })),
   );
   const [subset, setSubset] = useState(false);
   const [operation, setOperation] = useState("agreement");
@@ -66,8 +111,8 @@ export function GoldReviewRuns({ campaignId }: { campaignId: string }) {
   const create = useMutation({
     mutationFn: (data: FormData) => {
       const body = {
-        reviewer_id: data.get("reviewer_id"),
-        reviewer_label: data.get("reviewer_label"),
+        reviewer_id: reviewer,
+        reviewer_label: reviewers.data?.reviewers.find((item) => item.reviewer_id === reviewer)?.label,
         run_label: data.get("run_label"),
         group_ids: subset ? data.getAll("group_ids") : null,
       };
@@ -100,6 +145,7 @@ export function GoldReviewRuns({ campaignId }: { campaignId: string }) {
       method: "POST",
       json: { operation, runs: selected.map(choose), adjudicator: adjudication ? choose(adjudication) : null },
     }),
+    onSuccess: async () => { await analyses.refetch(); },
   });
   const approve = useMutation({
     mutationFn: (data: FormData) => apiRequest(`${campaignApi}/${campaignId}/review-reference`, {
@@ -108,17 +154,51 @@ export function GoldReviewRuns({ campaignId }: { campaignId: string }) {
     }),
   });
   const result = analyze.data;
+  const reopened = analyses.data?.analyses.find((item) => item.analysis_id === savedAnalysis);
+  function openConsensus(analysis: Analysis) {
+    if (!analysis.campaign_id || !analysis.seal_id) return;
+    setResultRun(analysis.campaign_id);
+    setResultSeal(analysis.seal_id);
+    setSection("Results");
+  }
   return (
-    <section className="card stack">
-      <h2>Review runs</h2>
-      <p>Each run has separate judgments and progress against this study’s saved evidence.</p>
-      <form className="stack" onSubmit={(event) => {
+    <div className="stack gold-lab-page">
+      <Link to="/gold-lab/studies">Back to scientific studies</Link>
+      <h1>{study.data?.title ?? "Scientific study"}</h1>
+      <nav className="row" aria-label="Scientific study sections">
+        {["Overview", "Review Runs", "Scientific Analysis", "Results"].map((name) => (
+          <Button key={name} variant={section === name ? "primary" : "secondary"}
+            aria-current={section === name ? "page" : undefined} onClick={() => setSection(name)}>{name}</Button>
+        ))}
+      </nav>
+      {section === "Overview" && study.data ? <section className="card stack">
+        <h2>Overview</h2>
+        <p>{study.data.source} · {study.data.held ? "Held" : "Open for review runs"}</p>
+        <p>{study.data.groups.length} frozen review groups · {study.data.groups.reduce((count, group) => count + group.candidates, 0)} candidate tasks · {runs.length} independent runs</p>
+        <p>Experiment <code>{study.data.experiment_sha256}</code></p>
+        <Link to={`/gold-lab/campaigns/${campaignId}`}>Open original campaign</Link>
+      </section> : null}
+      {section === "Review Runs" ? <section className="card stack">
+      <h2>Review Runs</h2>
+      {study.data?.held ? <p>This study is held for qualification.</p> : <>
+      <label htmlFor="study-reviewer">Reviewer</label><select id="study-reviewer" value={reviewer} onChange={(event) => setReviewer(event.target.value)}>
+        <option value="">New reviewer</option>
+        {reviewers.data?.reviewers.map((item) => <option key={item.reviewer_id} value={item.reviewer_id}>{item.label} · {item.reviewer_id.slice(-8)}</option>)}
+      </select>
+      <form className="row" key={reviewer} onSubmit={(event) => {
+        event.preventDefault();
+        reviewerMutation.mutate(String(new FormData(event.currentTarget).get("label")));
+      }}>
+        <label>Reviewer display name <input name="label" required maxLength={128}
+          defaultValue={reviewers.data?.reviewers.find((item) => item.reviewer_id === reviewer)?.label ?? ""} /></label>
+        <Button type="submit" disabled={reviewerMutation.isPending}>{reviewer ? "Save reviewer label" : "Create reviewer"}</Button>
+      </form>
+      </>}
+      {!study.data?.held ? <form className="stack" onSubmit={(event) => {
         event.preventDefault();
         create.mutate(new FormData(event.currentTarget));
       }}>
         <label>Run label <input name="run_label" required maxLength={128} /></label>
-        <label>Reviewer identity <input name="reviewer_id" required maxLength={128} /></label>
-        <label>Reviewer display name <input name="reviewer_label" required maxLength={128} /></label>
         <label><input type="checkbox" checked={subset} onChange={(event) => setSubset(event.target.checked)} /> Select review groups</label>
         {subset ? <fieldset><legend>Groups to assign</legend>
           {study.data?.groups.map((group) => (
@@ -127,24 +207,26 @@ export function GoldReviewRuns({ campaignId }: { campaignId: string }) {
             </label>
           ))}
         </fieldset> : null}
-        <Button type="submit" disabled={!study.data || create.isPending}>Create review run</Button>
-      </form>
+        <Button type="submit" disabled={!study.data || !reviewer || create.isPending}>Create review run</Button>
+      </form> : null}
       {runs.map((run) => <article className="card stack" key={run.campaign_id}>
         <h3>{run.run_label}</h3>
         <p>{run.reviewer_label} · {run.archived ? "Archived" : run.status} · {run.completed} / {run.assigned} assigned tasks completed</p>
+        <p>{run.referenced ? "Referenced by scientific artifacts" : "Disposable"} · {run.group_ids ? `${run.group_ids.length} assigned groups` : "Full study"}</p>
         <p>{run.unassigned_groups} unassigned groups · {run.excluded_candidates} excluded candidates · {run.unjudged_candidates} unjudged candidates</p>
         <Link to={`/gold-lab/campaigns/${run.campaign_id}`}>{run.status === "open" ? "Open or resume run" : "Open run and Results"}</Link>
         {!run.archived ? <div className="row">
-          <Button variant="secondary" disabled={retire.isPending} onClick={() => {
+          {!run.referenced ? <Button variant="secondary" disabled={retire.isPending} onClick={() => {
             if (window.confirm(`Delete the disposable run “${run.run_label}” and its judgments?`)) {
               retire.mutate({ id: run.campaign_id, archive: false });
             }
-          }}>Delete disposable run</Button>
-          {run.status === "closed" ? <Button variant="secondary" disabled={retire.isPending} onClick={() => retire.mutate({ id: run.campaign_id, archive: true })}>Archive run</Button> : null}
+          }}>Delete disposable run</Button> : null}
+          {run.referenced && run.status === "closed" ? <Button variant="secondary" disabled={retire.isPending} onClick={() => retire.mutate({ id: run.campaign_id, archive: true })}>Archive run</Button> : null}
         </div> : null}
       </article>)}
-      {options.length ? <details className="stack">
-        <summary>Compare completed review runs</summary>
+      </section> : null}
+      {section === "Scientific Analysis" ? <section className="card stack">
+        <h2>Scientific Analysis</h2>
         <label>Scientific operation <select value={operation} onChange={(event) => {
           setOperation(event.target.value); setSelected([]); setAdjudication(""); analyze.reset();
         }}>
@@ -165,7 +247,10 @@ export function GoldReviewRuns({ campaignId }: { campaignId: string }) {
         )) : options.map((option) => {
           const key = `${option.run_id}/${option.seal_id}`;
           return <label key={key} style={{ display: "block" }}>
-            <input type="checkbox" checked={selected.includes(key)} onChange={(event) => {
+            <input type="checkbox" checked={selected.includes(key)}
+              disabled={operation === "consensus" && !selected.includes(key)
+                && options.some((other) => other.reviewer_id === option.reviewer_id && selected.includes(`${other.run_id}/${other.seal_id}`))}
+              onChange={(event) => {
               setSelected(event.target.checked ? [...selected, key] : selected.filter((value) => value !== key));
               analyze.reset();
             }} /> {option.label} · {option.seal_id.slice(9, 21)}
@@ -177,17 +262,9 @@ export function GoldReviewRuns({ campaignId }: { campaignId: string }) {
         </select></label> : null}
         <Button disabled={selected.filter(Boolean).length < 2 || (operation !== "consensus" && selected.length !== 2) || analyze.isPending}
           onClick={() => analyze.mutate()}>Run selected operation</Button>
-        {result?.grade_matrix ? <>
-          <p>{result.exact_matches} exact matches across {result.jointly_judged} jointly judged passages and {result.assigned_overlap_groups?.length} overlapping groups.</p>
-          <p>{result.question_check_disagreements?.length} conflicting Question Check decisions.</p>
-          <table>
-            <caption>Grade agreement counts</caption>
-            <thead><tr><th scope="col">First run</th>{[0, 1, 2].map((grade) => <th key={grade} scope="col">Second run grade {grade}</th>)}</tr></thead>
-            <tbody>{result.grade_matrix.map((row, i) => <tr key={i}><th scope="row">Grade {i}</th>{row.map((value, j) => <td key={j}>{value}</td>)}</tr>)}</tbody>
-          </table>
-        </> : null}
+        {result ? <ReviewReport result={result} /> : null}
         {result?.unresolved_groups?.length ? <p>Adjudication required for {result.unresolved_groups.join(", ")}.</p> : null}
-        {result?.campaign_id ? <Link to={`/gold-lab/campaigns/${result.campaign_id}`}>Open run with registered consensus seal</Link> : null}
+        {result?.campaign_id ? <Button onClick={() => openConsensus(result)}>Open consensus Results</Button> : null}
         <form className="stack" onSubmit={(event) => {
           event.preventDefault();
           approve.mutate(new FormData(event.currentTarget));
@@ -200,10 +277,53 @@ export function GoldReviewRuns({ campaignId }: { campaignId: string }) {
           <Button type="submit" variant="secondary" disabled={approve.isPending}>Approve calibration reference</Button>
           {approve.isSuccess ? <p role="status">Calibration reference approved.</p> : null}
         </form>
-      </details> : null}
-      {[study.error, create.error, retire.error, analyze.error, approve.error].filter(Boolean).map((error, i) => (
+      </section> : null}
+      {section === "Results" ? <section className="stack">
+        <div className="card stack">
+          <h2>Results</h2>
+          <label>Saved scientific analysis <select value={savedAnalysis} onChange={(event) => setSavedAnalysis(event.target.value)}>
+            <option value="">Select a saved analysis</option>
+            {analyses.data?.analyses.map((item) => <option key={item.analysis_id} value={item.analysis_id}>{item.operation} · {item.analysis_id?.slice(0, 12)}</option>)}
+          </select></label>
+          {reopened ? <ReviewReport result={reopened} /> : null}
+          {reopened?.campaign_id ? <Button onClick={() => openConsensus(reopened)}>Open consensus Results</Button> : null}
+          <label>Individual or consensus run <select value={resultRun} onChange={(event) => {
+            setResultRun(event.target.value); setResultSeal("");
+          }}><option value="">Select a completed run</option>
+            {completed.map((run) => <option key={run.campaign_id} value={run.campaign_id}>{run.run_label}</option>)}
+          </select></label>
+        </div>
+        {resultRun ? <GoldExperimentResults key={`${resultRun}/${resultSeal}`} campaignId={resultRun} initialSealId={resultSeal} /> : null}
+      </section> : null}
+      {[study.error, create.error, retire.error, analyze.error, approve.error, reviewers.error, analyses.error, reviewerMutation.error].filter(Boolean).map((error, i) => (
         <p role="alert" key={i}>{goldLabErrorMessage(error)}</p>
       ))}
-    </section>
+    </div>
   );
+}
+
+function ReviewReport({ result }: { result: Analysis }) {
+  return <section className="stack" aria-label="Scientific report">
+    {result.kind ? <h3>{result.kind === "inter_reviewer" ? "Inter-reviewer agreement" : "Intra-reviewer agreement"}</h3> : null}
+    {result.review_sources?.map((source) => <p key={source.run_id}>
+      Run <code>{source.run_id}</code> · seal <code>{source.seal_id}</code> · ledger {source.ledger_watermark}
+    </p>)}
+    {result.seal_id ? <p>Consensus seal <code>{result.seal_id}</code></p> : null}
+    {result.adjudicator ? <p>Adjudication run <code>{result.adjudicator.run_id}</code> · seal <code>{result.adjudicator.seal_id}</code></p> : null}
+    {result.resolved_groups?.length ? <p>Resolved groups {result.resolved_groups.join(", ")}</p> : null}
+    {result.grade_matrix ? <>
+      <p>{result.assigned_overlap_groups?.length} assigned overlap groups · {result.known_overlap_candidates} assigned overlap passages · {result.jointly_judged} jointly judged passages</p>
+      <p>Agreement {result.agreement == null ? "undefined" : `${(result.agreement * 100).toFixed(1)}%`} · {result.exact_matches} exact matches</p>
+      <p>Overlap exclusions (first / second) {result.excluded_candidates_in_overlap?.join(" / ")} · unjudged {result.unjudged_in_overlap?.join(" / ")}</p>
+      <p>{result.question_check_disagreements?.length} conflicting Question Check decisions.</p>
+      {result.weighted_kappa ? <p>Linear weighted Cohen’s κ {result.weighted_kappa.value == null
+        ? result.weighted_kappa.undefined_reason === "no_joint_judgments" ? "undefined (no jointly judged passages)" : "undefined (zero expected disagreement)"
+        : result.weighted_kappa.value.toFixed(3)}</p> : null}
+      <table>
+        <caption>Grade confusion matrix</caption>
+        <thead><tr><th scope="col">First run</th>{[0, 1, 2].map((grade) => <th key={grade} scope="col">Second run grade {grade}</th>)}</tr></thead>
+        <tbody>{result.grade_matrix.map((row, i) => <tr key={i}><th scope="row">Grade {i}</th>{row.map((value, j) => <td key={j}>{value}</td>)}</tr>)}</tbody>
+      </table>
+    </> : null}
+  </section>;
 }

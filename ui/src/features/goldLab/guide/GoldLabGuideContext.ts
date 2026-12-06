@@ -25,6 +25,7 @@ export type GoldLabGuideKey =
   | "session_error"
   | "session_complete"
   | "session_closed"
+  | "scientific_study"
   | "advanced_home"
   | "project"
   | "campaign"

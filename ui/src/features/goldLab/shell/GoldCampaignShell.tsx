@@ -224,7 +224,7 @@ export function GoldCampaignShell({ campaign }: Props) {
           <h1 style={{ margin: 0 }}>{campaign.review_run_label ?? "Campaign"}</h1>
           <Badge
             tone={closed ? "empty" : "ready"}
-            label={closed ? "Closed" : "Open"}
+            label={campaign.review_archived ? "Archived" : closed ? "Closed" : "Open"}
           />
         </div>
         <p className="muted" style={{ margin: 0 }}>
@@ -232,6 +232,9 @@ export function GoldCampaignShell({ campaign }: Props) {
           {" · "}
           {campaign.project_type === "benchmark" ? "Benchmark" : "Improvement"}
         </p>
+        {campaign.review_run_label ? <p className="muted">
+          {campaign.reviewer_label} · {campaign.review_group_count == null ? "Full study" : `${campaign.review_group_count} assigned review groups`}
+        </p> : null}
       </header>
 
       {tasksQuery.isError ? (

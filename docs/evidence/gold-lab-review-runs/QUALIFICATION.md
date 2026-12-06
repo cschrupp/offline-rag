@@ -64,3 +64,43 @@ before external delivery. No service was exposed externally.
 Existing Find the Evidence campaigns and frozen observations are outside the
 test fixtures. No historical retrieval, real expert adjudication, model
 migration, production integration or retrieval configuration change was used.
+
+## RR-F01–RR-F06 independent-review correction
+
+The starting candidate for this correction was
+`b00e89839d8f197becce4c50925849f3e8fb6b21`.
+
+| Finding | Qualified behavior |
+| --- | --- |
+| RR-F01 | **Scientific studies** opens a study through its own route. The page has Overview, Review Runs, Scientific Analysis and Results. The original campaign and Games retain their routes; a run displays its label, reviewer, scope and progress and links back to the study. |
+| RR-F02 | The Gold Lab landing page links directly to historical and workspace-backed studies. Only original study admissions appear there. A held study remains identified as held. |
+| RR-F03 | The local scientist can create and select reusable, system-generated reviewer identities. Changing the display name leaves run attribution and sealed identities intact. Existing reviewer IDs remain usable. |
+| RR-F04 | The report shows assigned overlap, jointly judged passages, exclusions and unjudged counts, classification, percentage, and confusion matrix. Linear weighted Cohen's kappa uses disagreement weights `abs(i-j)/2`. No jointly judged observations and zero expected disagreement are distinct undefined outcomes. The independent two-passage fixture produced 50% exact agreement and κ = 0.500. |
+| RR-F05 | Consensus rejects repeated runs by the same reviewer; those runs remain usable in intra-reviewer comparison. The API fixture independently resolved conflicting Question Check decisions by acceptance and by exclusion using exact adjudicator seals. The original judgments remain independently readable. |
+| RR-F06 | Referenced runs offer archival and unreferenced runs offer deletion. The server still makes the custody decision under its existing leases. Saved agreement, calibration and consensus records can reopen from Results. The report identifies the original run IDs and seals. Consensus Results reopen against the exact consensus seal after archival. |
+
+### Human usability walkthrough
+
+Use a disposable fixture and open **Gold Lab → Scientific studies → Review fidelity fixture**.
+Check that Overview displays the frozen population without Games controls.
+Under Review Runs, create a reviewer, reuse that identity to create a rehearsal,
+and assign a group. Open the rehearsal and accept its Question Check. Restart
+the disposable app and confirm the progress appears on the same run. Return to
+the study and delete the unreferenced rehearsal.
+
+Create two independent reviewer runs with overlapping groups. Complete their
+assigned tasks and register each seal. Under Scientific Analysis, select both
+individual seals and compare. In the fixture, two commonly judged passages
+produce one exact and one adjacent-grade match. Attempt consensus, then
+select a completed adjudication run for the disputed group. Archive a
+referenced run. Reopen the saved consensus report and its sealed comparison
+from Results.
+
+The [corrected browser receipt](browser-follow-up-result.json) records the actual
+Chromium run against the canonical app and disposable data. The browser used
+canonical API calls for the remaining fixture-only absolute grades and completed
+the scientist interactions in the UI. Screenshots and the replay harness are
+under `~/.local/share/seneca/qualifications/gold-lab-review-runs/`.
+The API regressions cover both Question Check resolution outcomes, reviewer
+rename, independently calculated metric expectations, and custody. The candidate
+remains workstation-local and pending independent acceptance.

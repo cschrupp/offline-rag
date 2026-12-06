@@ -300,9 +300,10 @@ export function GoldLabQuickPlayPage() {
             Help improve Seneca by reviewing proposed questions and evidence.
           </p>
         </div>
-        <Button variant="secondary" to="/gold-lab/advanced">
-          Advanced Gold Lab
-        </Button>
+        <div className="row">
+          <Button variant="secondary" to="/gold-lab/studies">Scientific studies</Button>
+          <Button variant="secondary" to="/gold-lab/advanced">Advanced Gold Lab</Button>
+        </div>
       </header>
 
       <Card className="stack quick-play-workspace-card">

@@ -82,13 +82,14 @@ type Result = {
   }[];
 };
 
-export function GoldExperimentResults({ campaignId, reviewRunOpen = false }: {
+export function GoldExperimentResults({ campaignId, reviewRunOpen = false, initialSealId = "" }: {
   campaignId: string;
   reviewRunOpen?: boolean;
+  initialSealId?: string;
 }) {
   const endpoint = `/v1/gold-lab/campaigns/${encodeURIComponent(campaignId)}/scientific-seals`;
   const fields = useId();
-  const [sealId, setSealId] = useState("");
+  const [sealId, setSealId] = useState(initialSealId);
   const [baseline, setBaseline] = useState("");
   const [candidate, setCandidate] = useState("");
   const readiness = useQuery({

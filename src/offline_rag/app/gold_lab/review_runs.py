@@ -7,7 +7,9 @@ import json
 import re
 import shutil
 from datetime import UTC, datetime
+from uuid import uuid4
 
+from offline_rag.app.gold_lab.artifact_reads import read_confined_artifact
 from offline_rag.app.gold_lab.errors import GoldLabError
 from offline_rag.app.gold_lab.experiment_scoring import EffectiveGrade
 from offline_rag.app.gold_lab.idempotency import normalize_idempotency_key
@@ -23,6 +25,38 @@ from offline_rag.app.gold_lab.publish import atomic_publish_nested_directory
 from offline_rag.ingestion.io import atomic_write_text
 
 
+def linear_weighted_kappa(counts: list[list[int]]) -> dict:
+    """Use ordinal disagreement weights |i-j| / 2 for grades 0, 1, 2."""
+    rows = [sum(row) for row in counts]
+    columns = [sum(counts[i][j] for i in range(3)) for j in range(3)]
+    total = sum(rows)
+    observed = sum(counts[i][j] * abs(i - j) for i in range(3) for j in range(3))
+    expected = sum(
+        rows[i] * columns[j] * abs(i - j) for i in range(3) for j in range(3)
+    )
+    reason = (
+        None
+        if expected
+        else "no_joint_judgments"
+        if not total
+        else "zero_expected_disagreement"
+    )
+    return {
+        "weighting": "linear",
+        "value": 1 - observed * total / expected if expected else None,
+        "undefined_reason": reason,
+    }
+
+
+_REFERENCE_DIRECTORIES = (
+    "scientific-seals",
+    "scientific-results",
+    "configuration-dispositions",
+    "scientific-dependencies",
+    "approved-references",
+)
+
+
 class ReviewRunService:
     def __init__(self, seals) -> None:
         self.seals = seals
@@ -36,10 +70,106 @@ class ReviewRunService:
             raise GoldLabError("experiment_missing", "select an admitted experiment")
         return study
 
+    def studies(self) -> dict:
+        titles = {
+            project.project_id: project.title for project in self.store.list_projects()
+        }
+        return {
+            "studies": [
+                {
+                    "study_id": campaign.campaign_id,
+                    "title": titles[campaign.project_id],
+                    "source": campaign.corpus_name,
+                    "workspace_id": campaign.workspace_id,
+                    "held": campaign.experiment_review_hold,
+                    "created_at": campaign.created_at,
+                }
+                for campaign in self.store.list_campaigns()
+                if campaign.experiment_sha256 and campaign.review_run is None
+            ]
+        }
+
+    def reviewers(self) -> dict:
+        reviewers = {}
+        for campaign in self.store.list_campaigns():
+            if campaign.review_run is not None:
+                reviewers.setdefault(
+                    campaign.review_run.reviewer_id, campaign.review_run.reviewer_label
+                )
+        directory = self.settings.paths.gold_lab / "reviewers"
+        if directory.is_dir():
+            for path in sorted(directory.glob("*.json")):
+                item = json.loads(path.read_bytes())
+                reviewers[item["reviewer_id"]] = item["label"]
+        return {
+            "reviewers": [
+                {"reviewer_id": key, "label": label}
+                for key, label in sorted(
+                    reviewers.items(), key=lambda item: (item[1], item[0])
+                )
+            ]
+        }
+
+    def save_reviewer(self, label: str, reviewer_id: str | None = None) -> dict:
+        if reviewer_id is None:
+            reviewer_id = f"reviewer_{uuid4().hex}"
+        elif reviewer_id not in {
+            row["reviewer_id"] for row in self.reviewers()["reviewers"]
+        }:
+            raise GoldLabError(
+                "experiment_binding_mismatch", "reviewer identity not found"
+            )
+        item = {"reviewer_id": reviewer_id, "label": label}
+        atomic_write_text(
+            self.settings.paths.gold_lab
+            / "reviewers"
+            / f"{hashlib.sha256(reviewer_id.encode()).hexdigest()}.json",
+            json.dumps(item),
+        )
+        return item
+
+    def _referenced(self, run: GoldCampaign) -> bool:
+        location = campaign_dir(self.settings, run.campaign_id)
+        return any((location / name).exists() for name in _REFERENCE_DIRECTORIES)
+
+    def saved_analyses(self, study_id: str) -> dict:
+        study = self._study(study_id)
+        analyses = []
+        for run in self.store.list_campaigns(project_id=study.project_id):
+            if run.experiment_campaign_id != study_id:
+                continue
+            root = campaign_dir(self.settings, run.campaign_id)
+            for path in sorted((root / "scientific-dependencies").glob("*.json")):
+                try:
+                    raw = read_confined_artifact(
+                        root, f"scientific-dependencies/{path.name}"
+                    )
+                    if hashlib.sha256(raw).hexdigest() != path.stem:
+                        raise ValueError("analysis digest mismatch")
+                    payload = json.loads(raw)
+                    if payload["study_id"] != study_id:
+                        raise ValueError("analysis study mismatch")
+                    if payload["operation"] == "consensus":
+                        self.seals._load_seal(run, payload["seal_id"])
+                    for reference in payload["review_sources"]:
+                        _, _, actual = self._completed(
+                            study_id, reference["run_id"], reference["seal_id"]
+                        )
+                        if actual != reference:
+                            raise ValueError("analysis source projection changed")
+                except (OSError, ValueError, KeyError) as exc:
+                    raise GoldLabError(
+                        "experiment_custody_failed",
+                        "saved analysis failed verification",
+                    ) from exc
+                analyses.append(payload | {"analysis_id": path.stem})
+        return {"analyses": analyses}
+
     def list(self, study_id: str) -> dict:
         study = self._study(study_id)
         baseline = self.mutations.load_effective_state(study_id).baseline
         runs = []
+        labels = {r["reviewer_id"]: r["label"] for r in self.reviewers()["reviewers"]}
         for campaign in self.store.list_campaigns(project_id=study.project_id):
             if campaign.experiment_campaign_id == study_id:
                 state = self.mutations.load_effective_state(campaign.campaign_id)
@@ -57,6 +187,8 @@ class ReviewRunService:
                         "status": campaign.status.value,
                         "archived": campaign.review_archived,
                         **campaign.review_run.model_dump(mode="json"),
+                        "reviewer_label": labels[campaign.review_run.reviewer_id],
+                        "referenced": self._referenced(campaign),
                         "assigned": len(tasks),
                         "completed": sum(task.state == "completed" for task in tasks),
                         "unassigned_groups": len(baseline.cases) - len(assigned_groups),
@@ -75,6 +207,9 @@ class ReviewRunService:
                 )
         return {
             "study_id": study_id,
+            "title": self.store.get_project(study.project_id).title,
+            "source": study.corpus_name,
+            "held": study.experiment_review_hold,
             "experiment_sha256": study.experiment_sha256,
             "groups": [
                 {
@@ -223,15 +358,7 @@ class ReviewRunService:
                     campaign_json_path(self.settings, run_id), updated.model_dump_json()
                 )
                 return
-            if any(
-                (location / folder).exists()
-                for folder in (
-                    "scientific-seals",
-                    "scientific-results",
-                    "configuration-dispositions",
-                    "scientific-dependencies",
-                )
-            ):
+            if self._referenced(run):
                 raise GoldLabError(
                     "experiment_binding_mismatch", "referenced run must be archived"
                 )
@@ -311,6 +438,12 @@ class ReviewRunService:
         anchor = entries[0][0]
         projections = [item[1] for item in entries]
         refs = [item[2] for item in entries]
+        if operation == "consensus" and len(
+            {ref["reviewer_id"] for ref in refs}
+        ) != len(refs):
+            raise GoldLabError(
+                "experiment_binding_mismatch", "select one consensus run per reviewer"
+            )
         if operation != "consensus" and len(entries) != 2:
             raise GoldLabError(
                 "experiment_package_invalid", "comparison requires two runs"
@@ -389,6 +522,7 @@ class ReviewRunService:
                     if jointly_judged
                     else None,
                     "grade_matrix": counts,
+                    "weighted_kappa": linear_weighted_kappa(counts),
                     "assigned_groups": [len(p["assigned_groups"]) for p in projections],
                     "judged": [len(left), len(right)],
                     "excluded_groups": [p["excluded_groups"] for p in projections],
@@ -496,7 +630,18 @@ class ReviewRunService:
                 projection=json.dumps(authority, sort_keys=True).encode(),
                 review_sources=authority,
             )
-        return result | {"campaign_id": anchor.campaign_id}
+        return self._save_analysis(
+            anchor,
+            result
+            | {
+                "campaign_id": anchor.campaign_id,
+                "operation": "consensus",
+                "study_id": study_id,
+                "review_sources": refs,
+                "adjudicator": authority["adjudicator"],
+                "resolved_groups": resolutions,
+            },
+        )
 
     def _save_analysis(self, campaign, result):
         data = json.dumps(result, sort_keys=True, separators=(",", ":"))

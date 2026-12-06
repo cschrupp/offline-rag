@@ -1,0 +1,15 @@
+{
+  "study": "goldcamp_010d8326f781d58c63fbea2821156cf0",
+  "review_runs": [
+    "goldcamp_f37dae798ea443ddaa98f5515a9899e8",
+    "goldcamp_bae8203f62fc461c8e570b113a5ebe04"
+  ],
+  "deleted_rehearsal": "goldcamp_1a3d38aef1f14c0e9e6826310a254ac1",
+  "rehearsal_resumed_after_restart": true,
+  "jointly_judged": 2,
+  "agreement": 0.5,
+  "weighted_kappa": 0.5,
+  "adjudicated_group": "overlap",
+  "archived": "goldcamp_f37dae798ea443ddaa98f5515a9899e8",
+  "reopened_consensus_and_results": true
+}

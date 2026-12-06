@@ -173,6 +173,14 @@ const GUIDE_CONTENT: Record<GoldLabGuideKey, GuideContent> = {
       "Review existing campaign information there.",
     ],
   },
+  scientific_study: {
+    goal: "Manage independent reviews against a frozen scientific study.",
+    steps: [
+      "Create a review run and choose its reviewer and groups.",
+      "Open the run to review questions and grade passages.",
+      "After review, select completed seals for analysis and reopen saved reports in Results.",
+    ],
+  },
   advanced_home: {
     goal: "Advanced Gold Lab manages projects, baselines, and campaigns.",
     steps: [
@@ -289,6 +297,7 @@ function readStoredBoolean(key: string, fallback: boolean): boolean {
 function guideKeyForPath(pathname: string): GoldLabGuideKey {
   const routePath = pathname.replace(/\/+$/, "") || "/";
   if (routePath === "/gold-lab") return "quick_play_ready";
+  if (routePath.startsWith("/gold-lab/studies")) return "scientific_study";
   if (routePath === "/gold-lab/advanced") return "advanced_home";
   if (routePath.includes("/training/scenario")) return "training_scenario";
   if (routePath.endsWith("/presentation-review")) return "presentation_review";
