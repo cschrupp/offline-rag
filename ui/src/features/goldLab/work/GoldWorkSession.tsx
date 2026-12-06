@@ -65,6 +65,7 @@ type Props = {
   campaignId: string;
   game: I2ExpertGame;
   campaignClosed: boolean;
+  portableReview?: boolean;
 };
 
 type PendingMutation = {
@@ -96,6 +97,7 @@ export function GoldWorkSession({
   campaignId,
   game,
   campaignClosed,
+  portableReview = false,
 }: Props) {
   const queryClient = useQueryClient();
   const { setGuideKey } = useGoldLabGuide();
@@ -111,7 +113,7 @@ export function GoldWorkSession({
     : `/gold-lab/campaigns/${campaignId}`;
   const returnLabel = returnToQuickPlay
     ? "Return to Quick Play"
-    : "Return to campaign";
+    : portableReview ? "Return to review" : "Return to campaign";
   const presentation = candidatePresentationForGame(game);
   const expectedKind = taskKindForGame(game);
 

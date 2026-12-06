@@ -135,6 +135,7 @@ export function GoldLabWorkPage() {
         <GoldWorkSession
           campaignId={campaignId}
           game={i2Game}
+          portableReview={campaign.portable_review?.offline}
           campaignClosed={campaign.status === "closed"}
         />
       ) : null}
