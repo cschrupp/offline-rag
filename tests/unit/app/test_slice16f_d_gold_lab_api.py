@@ -99,6 +99,7 @@ EXPECTED_ROUTES = {
 EXPERIMENT_ROUTES = {
     ("GET", "/v1/gold-lab/portable-assignments"),
     ("POST", "/v1/gold-lab/portable-assignments"),
+    ("POST", "/v1/gold-lab/portable-responses"),
     ("POST", "/v1/gold-lab/campaigns/{campaign_id}/portable-assignment"),
     ("GET", "/v1/gold-lab/campaigns/{campaign_id}/portable-response"),
     ("POST", "/v1/gold-lab/campaigns/{campaign_id}/portable-response"),

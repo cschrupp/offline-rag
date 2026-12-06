@@ -119,11 +119,11 @@ function renderQuickPlay({
   render(
     <QueryClientProvider client={queryClient}>
       <MemoryRouter
-        initialEntries={[`/gold-lab?workspace=${workspaceA.workspace_id}`]}
+        initialEntries={[`/gold-lab/quick-play?workspace=${workspaceA.workspace_id}`]}
       >
         <Routes>
           <Route element={<GoldLabGuideRoute />}>
-            <Route path="/gold-lab" element={<GoldLabQuickPlayPage />} />
+            <Route path="/gold-lab/quick-play" element={<GoldLabQuickPlayPage />} />
           </Route>
         </Routes>
       </MemoryRouter>
@@ -366,10 +366,10 @@ describe("BETA-GAME-02B Quick Play presentation", () => {
     });
     render(
       <QueryClientProvider client={queryClient}>
-        <MemoryRouter initialEntries={[`/gold-lab?workspace=${workspaceA.workspace_id}`]}>
+        <MemoryRouter initialEntries={[`/gold-lab/quick-play?workspace=${workspaceA.workspace_id}`]}>
           <Routes>
             <Route element={<GoldLabGuideRoute />}>
-              <Route path="/gold-lab" element={<GoldLabQuickPlayPage />} />
+              <Route path="/gold-lab/quick-play" element={<GoldLabQuickPlayPage />} />
             </Route>
           </Routes>
         </MemoryRouter>

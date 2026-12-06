@@ -150,7 +150,7 @@ describe("16H-A/K — cross-surface shell integration", () => {
 
     await user.click(within(nav).getByRole("link", { name: /^Gold Lab$/i }));
     expect(
-      await screen.findByRole("heading", { name: "Quick Play" }),
+      await screen.findByRole("heading", { name: "Gold Lab", exact: true }),
     ).toBeInTheDocument();
     expect(
       screen.getByRole("link", { name: "Advanced Gold Lab" }),

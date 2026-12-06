@@ -8,7 +8,7 @@ SERVICE="seneca.service"
 
 usage() {
   cat <<'EOF'
-Usage: seneca {start|stop|restart|status|logs|doctor|enable-cuda|disable-cuda}
+Usage: seneca {start|stop|restart|status|logs|doctor|offline-review|enable-cuda|disable-cuda}
 
   start    Start the per-user systemd service
   stop     Stop the per-user systemd service
@@ -16,6 +16,7 @@ Usage: seneca {start|stop|restart|status|logs|doctor|enable-cuda|disable-cuda}
   status   Show service status
   logs     Follow service journal (Ctrl-C to stop)
   doctor   Run the installed offline-rag doctor command
+  offline-review  Open the independent offline review installation in your browser
   enable-cuda  Build and validate an optional CUDA release (explicit consent)
   disable-cuda Restore the retained CPU release without deleting model assets
 EOF
@@ -46,6 +47,48 @@ case "$command_name" in
       exec-env --path "$ENV_FILE" -- \
       "$APP_DIR/.venv/bin/offline-rag" doctor \
       --config "$APP_DIR/config/base.yaml" "$@"
+    ;;
+  offline-review)
+    review_service="seneca-offline-review.service"
+    review_root="${XDG_DATA_HOME:-$HOME/.local/share}/seneca/offline-review"
+    review_url="http://127.0.0.1:48670"
+    if ! systemctl --user is-active --quiet "$review_service"; then
+      mkdir -p "$review_root/data" "$review_root/models"
+      systemd-run --user --unit="$review_service" --collect \
+        --property="WorkingDirectory=$APP_DIR" \
+        --setenv=OFFLINE_RAG_REVIEW_ONLY=1 \
+        --setenv=OFFLINE_RAG_HTTP_HOST=127.0.0.1 \
+        --setenv=OFFLINE_RAG_HTTP_PORT=48670 \
+        --setenv="OFFLINE_RAG_DATA_DIR=$review_root/data" \
+        --setenv="OFFLINE_RAG_MODELS_DIR=$review_root/models" \
+        --setenv="OFFLINE_RAG_UI_DIR=$APP_DIR/ui" \
+        "$APP_DIR/.venv/bin/python" -m offline_rag.api.server
+    fi
+    "$APP_DIR/.venv/bin/python" - "$review_url" <<'PYTHON'
+import json
+import sys
+import time
+from urllib.request import urlopen
+
+for _ in range(50):
+    try:
+        with urlopen(sys.argv[1] + "/v1/gold-lab/portable-assignments", timeout=1) as reply:
+            if json.load(reply).get("review_only") is True:
+                break
+    except (OSError, ValueError):
+        pass
+    time.sleep(0.2)
+else:
+    raise SystemExit("Seneca Offline Review failed to start. Check the user service journal.")
+PYTHON
+    if command -v xdg-open >/dev/null && xdg-open "$review_url/gold-lab"; then
+      exit 0
+    fi
+    if command -v explorer.exe >/dev/null; then
+      explorer.exe "$review_url/gold-lab"
+    else
+      printf 'Open %s/gold-lab in your browser.\n' "$review_url"
+    fi
     ;;
   enable-cuda|disable-cuda)
     exec "$APP_DIR/.venv/bin/python" "$APP_DIR/scripts/workstation/runtime.py" \

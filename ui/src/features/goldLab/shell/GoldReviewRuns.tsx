@@ -1,13 +1,18 @@
 import { useMutation, useQueries, useQuery } from "@tanstack/react-query";
 import { useRef, useState } from "react";
-import { Link } from "react-router-dom";
+import { Link, useLocation, useNavigate } from "react-router-dom";
 import { apiRequest } from "../../../api/client";
+import { closeGoldCampaign } from "../api/client";
+import { downloadReviewAssignment, GoldResponseImport, type ImportedResponse } from "./GoldResponseImport";
 import { Button } from "../../../components/Button";
 import { GoldExperimentResults } from "./GoldExperimentResults";
 import { goldLabErrorMessage } from "../errors/goldLabErrors";
 
 type Run = {
   campaign_id: string;
+  has_judgments: boolean;
+  work_complete: boolean;
+  portable_review: { issued: boolean; received: boolean; response_completed: boolean };
   run_label: string;
   reviewer_label: string;
   reviewer_id: string;
@@ -63,7 +68,16 @@ export function GoldReviewRuns({ campaignId }: { campaignId: string }) {
     queryKey: [endpoint],
     queryFn: ({ signal }) => apiRequest<Study>(endpoint, { signal }),
   });
-  const [section, setSection] = useState("Overview");
+  const navigate = useNavigate();
+  const location = useLocation();
+  const incoming = (location.state as { imported?: ImportedResponse } | null)?.imported;
+  const [section, setSection] = useState(incoming || new URLSearchParams(location.search).get("tab") === "review-runs" ? "Review Runs" : "Overview");
+  const [notice, setNotice] = useState(incoming?.completed ? "Completed response received. Evaluate the review below." :
+    incoming ? "Review progress received. Import the completed response when ready." : "");
+  const [focusedRun, setFocusedRun] = useState(incoming?.campaign_id);
+  const [creating, setCreating] = useState(false);
+  const [importFor, setImportFor] = useState<string | null>(null);
+  const [confirmEvaluation, setConfirmEvaluation] = useState<string | null>(null);
   const [reviewer, setReviewer] = useState("");
   const [savedAnalysis, setSavedAnalysis] = useState("");
   const [resultRun, setResultRun] = useState("");
@@ -109,7 +123,7 @@ export function GoldReviewRuns({ campaignId }: { campaignId: string }) {
   const [adjudication, setAdjudication] = useState("");
   const intent = useRef<{ fingerprint: string; key: string } | null>(null);
   const create = useMutation({
-    mutationFn: (data: FormData) => {
+    mutationFn: ({ data, action }: { data: FormData; action: string }) => {
       const body = {
         reviewer_id: reviewer,
         reviewer_label: reviewers.data?.reviewers.find((item) => item.reviewer_id === reviewer)?.label,
@@ -120,15 +134,56 @@ export function GoldReviewRuns({ campaignId }: { campaignId: string }) {
       if (intent.current?.fingerprint !== fingerprint) {
         intent.current = { fingerprint, key: crypto.randomUUID() };
       }
-      return apiRequest(endpoint, { method: "POST", json: body, headers: {
+      return apiRequest<{ campaign_id: string }>(endpoint, { method: "POST", json: body, headers: {
         "Idempotency-Key": intent.current.key,
-      } });
+      } }).then((run) => ({ ...run, action }));
     },
-    onSuccess: async () => {
+    onSuccess: async ({ campaign_id, action }) => {
       intent.current = null;
+      setCreating(false);
+      setFocusedRun(campaign_id);
+      if (action === "local") navigate(`/gold-lab/campaigns/${campaign_id}`);
+      if (action === "export") transfer.mutate(campaign_id);
       await study.refetch();
     },
   });
+  const transfer = useMutation({
+    mutationFn: downloadReviewAssignment,
+    onSuccess: async () => {
+      setNotice("Assignment downloaded. Send the file to the reviewer, then import their response here.");
+      await study.refetch();
+    },
+  });
+  const evaluation = useMutation({
+    mutationFn: async (run: Run) => {
+      const url = `${campaignApi}/${run.campaign_id}/scientific-seals`;
+      if (run.status === "open") await closeGoldCampaign(run.campaign_id);
+      const readiness = await apiRequest<{ ledger_watermark: number; seals: (Seal & { ledger_watermark: number })[] }>(url);
+      const existing = readiness.seals.find((seal) =>
+        seal.completed && !seal.consensus && seal.ledger_watermark === readiness.ledger_watermark);
+      const seal = existing ?? await apiRequest<Seal>(url, {
+        method: "POST", json: { expected_watermark: readiness.ledger_watermark },
+      });
+      if (!seal.completed) throw new Error("Review registration is incomplete.");
+      return { run: run.campaign_id, seal: seal.seal_id };
+    },
+    onSuccess: async (result) => {
+      setConfirmEvaluation(null);
+      setResultRun(result.run);
+      setResultSeal(result.seal);
+      setSection("Results");
+    },
+    onSettled: async () => {
+      await Promise.all([study.refetch(), ...runSeals.map((query) => query.refetch())]);
+    },
+  });
+  function imported(result: ImportedResponse) {
+    setImportFor(null);
+    setFocusedRun(result.campaign_id);
+    setNotice(result.completed ? "Completed response received. Evaluate the review below." :
+      "Review progress received. Import the completed response when ready.");
+    void study.refetch();
+  }
   const retire = useMutation({
     mutationFn: ({ id, archive }: { id: string; archive: boolean }) => apiRequest(
       `${campaignApi}/${id}/review-run${archive ? "/archive" : ""}`,
@@ -180,6 +235,14 @@ export function GoldReviewRuns({ campaignId }: { campaignId: string }) {
       </section> : null}
       {section === "Review Runs" ? <section className="card stack">
       <h2>Review Runs</h2>
+      {notice ? <p role="status">{notice}</p> : null}
+      <div className="row">
+        <Button disabled={study.data?.held} onClick={() => { setCreating(!creating); setImportFor(null); }}>New review run</Button>
+        <Button variant="secondary" onClick={() => { setImportFor(importFor === "study" ? null : "study"); setCreating(false); }}>Import response</Button>
+      </div>
+      {importFor === "study" ? <GoldResponseImport studyId={campaignId} onImported={imported} /> : null}
+      {creating ? <>
+      <h3 id="create-review-run">Create a review run</h3>
       {study.data?.held ? <p>This study is held for qualification.</p> : <>
       <label htmlFor="study-reviewer">Reviewer</label><select id="study-reviewer" value={reviewer} onChange={(event) => setReviewer(event.target.value)}>
         <option value="">New reviewer</option>
@@ -196,7 +259,9 @@ export function GoldReviewRuns({ campaignId }: { campaignId: string }) {
       </>}
       {!study.data?.held ? <form className="stack" onSubmit={(event) => {
         event.preventDefault();
-        create.mutate(new FormData(event.currentTarget));
+        const submitter = (event.nativeEvent as SubmitEvent).submitter;
+        const action = submitter instanceof HTMLButtonElement ? submitter.value : "local";
+        create.mutate({ data: new FormData(event.currentTarget), action });
       }}>
         <label>Run label <input name="run_label" required maxLength={128} /></label>
         <label><input type="checkbox" checked={subset} onChange={(event) => setSubset(event.target.checked)} /> Select review groups</label>
@@ -207,14 +272,52 @@ export function GoldReviewRuns({ campaignId }: { campaignId: string }) {
             </label>
           ))}
         </fieldset> : null}
-        <Button type="submit" disabled={!study.data || !reviewer || create.isPending}>Create review run</Button>
+        <div className="row">
+          <Button type="submit" value="export" disabled={!study.data || !reviewer || create.isPending || transfer.isPending}>Create and export assignment</Button>
+          <Button type="submit" value="local" variant="secondary" disabled={!study.data || !reviewer || create.isPending}>Create and review locally</Button>
+        </div>
       </form> : null}
-      {runs.map((run) => <article className="card stack" key={run.campaign_id}>
+      </> : null}
+      {[...runs].sort((left, right) => Number(right.campaign_id === focusedRun) - Number(left.campaign_id === focusedRun)).map((run) => {
+        const portable = run.portable_review;
+        const open = run.status === "open" && !run.archived;
+        const ready = run.work_complete && (!portable?.issued || portable.response_completed);
+        const saved = options.find((option) => option.run_id === run.campaign_id);
+        const status = run.archived ? "Archived" : saved ? "Results available" :
+          ready ? "Ready to evaluate" : portable?.issued ? "Awaiting response" :
+          run.has_judgments ? "Review in progress" : open ? "Not started" : "Closed";
+        return <article className="card stack" key={run.campaign_id}>
         <h3>{run.run_label}</h3>
-        <p>{run.reviewer_label} · {run.archived ? "Archived" : run.status} · {run.completed} / {run.assigned} assigned tasks completed</p>
+        <p>{run.reviewer_label} · {status} · {run.completed} / {run.assigned} assigned tasks completed</p>
         <p>{run.referenced ? "Referenced by scientific artifacts" : "Disposable"} · {run.group_ids ? `${run.group_ids.length} assigned groups` : "Full study"}</p>
         <p>{run.unassigned_groups} unassigned groups · {run.excluded_candidates} excluded candidates · {run.unjudged_candidates} unjudged candidates</p>
-        <Link to={`/gold-lab/campaigns/${run.campaign_id}`}>{run.status === "open" ? "Open or resume run" : "Open run and Results"}</Link>
+        <div className="row">
+          {portable?.issued || (open && !run.has_judgments) ? (
+            <Button disabled={transfer.isPending} onClick={() => transfer.mutate(run.campaign_id)}>
+              {portable?.issued ? "Download assignment" : "Export assignment"}
+            </Button>
+          ) : null}
+          {open && portable?.issued ? <Button onClick={() => setImportFor(run.campaign_id)}>Import response</Button> : null}
+          {open && !portable?.issued && !ready ? (
+            <Button to={`/gold-lab/campaigns/${run.campaign_id}`}>{run.has_judgments ? "Resume review" : "Review locally"}</Button>
+          ) : <Link to={`/gold-lab/campaigns/${run.campaign_id}`}>Inspect review</Link>}
+          {saved ? <Button onClick={() => { setResultRun(saved.run_id); setResultSeal(saved.seal_id); setSection("Results"); }}>View Results</Button> :
+            ready && !run.archived ? <Button onClick={() => setConfirmEvaluation(run.campaign_id)}>Evaluate review</Button> : null}
+        </div>
+        {portable?.issued && !portable.response_completed ? <p>Send the assignment to the reviewer and import their completed response to evaluate.</p> : null}
+        {!portable?.issued && (run.has_judgments || !open) ? <p>
+          Export unavailable. {run.has_judgments ? "This run already contains local judgments." : "This run is closed."}{" "}
+          <Button variant="secondary" onClick={() => { setCreating(true); requestAnimationFrame(() => document.getElementById("create-review-run")?.scrollIntoView()); }}>Create a fresh run for an independent reviewer</Button>
+        </p> : null}
+        {importFor === run.campaign_id ? <GoldResponseImport studyId={campaignId} runId={run.campaign_id} onImported={imported} /> : null}
+        {confirmEvaluation === run.campaign_id ? <section className="stack">
+          <p>{open ? "This completes the run and locks its judgments. " : ""}
+            Saving the review preserves the exact scientific input. Once saved, the run can be archived instead of deleted.</p>
+          <div className="row">
+            <Button disabled={evaluation.isPending} onClick={() => evaluation.mutate(run)}>Save review and open Results</Button>
+            <Button variant="secondary" disabled={evaluation.isPending} onClick={() => setConfirmEvaluation(null)}>Cancel</Button>
+          </div>
+        </section> : null}
         {!run.archived ? <div className="row">
           {!run.referenced ? <Button variant="secondary" disabled={retire.isPending} onClick={() => {
             if (window.confirm(`Delete the disposable run “${run.run_label}” and its judgments?`)) {
@@ -223,7 +326,7 @@ export function GoldReviewRuns({ campaignId }: { campaignId: string }) {
           }}>Delete disposable run</Button> : null}
           {run.referenced && run.status === "closed" ? <Button variant="secondary" disabled={retire.isPending} onClick={() => retire.mutate({ id: run.campaign_id, archive: true })}>Archive run</Button> : null}
         </div> : null}
-      </article>)}
+      </article>; })}
       </section> : null}
       {section === "Scientific Analysis" ? <section className="card stack">
         <h2>Scientific Analysis</h2>
@@ -295,7 +398,7 @@ export function GoldReviewRuns({ campaignId }: { campaignId: string }) {
         </div>
         {resultRun ? <GoldExperimentResults key={`${resultRun}/${resultSeal}`} campaignId={resultRun} initialSealId={resultSeal} /> : null}
       </section> : null}
-      {[study.error, create.error, retire.error, analyze.error, approve.error, reviewers.error, analyses.error, reviewerMutation.error].filter(Boolean).map((error, i) => (
+      {[study.error, create.error, transfer.error, evaluation.error, retire.error, analyze.error, approve.error, reviewers.error, analyses.error, reviewerMutation.error].filter(Boolean).map((error, i) => (
         <p role="alert" key={i}>{goldLabErrorMessage(error)}</p>
       ))}
     </div>

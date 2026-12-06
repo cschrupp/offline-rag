@@ -703,6 +703,26 @@ def export_review_response(request: Request, campaign_id: str):
     )
 
 
+@router.post("/portable-responses")
+async def import_response_for_origin(
+    request: Request,
+    study_id: str | None = None,
+    attested: Annotated[bool, Header()] = False,
+) -> dict[str, Any]:
+    from starlette.concurrency import run_in_threadpool
+
+    if not attested:
+        raise AppError(
+            ErrorCode.REQUEST_INVALID,
+            details=SafeErrorDetails(reason="review_response_attestation_required"),
+        )
+    service = _gold(request)
+    raw = await _portable_document(request)
+    return await run_in_threadpool(
+        service._call, service.portable.receive_for_origin, raw, study_id
+    )
+
+
 @router.post("/campaigns/{campaign_id}/portable-response")
 async def import_review_response(
     request: Request, campaign_id: str, attested: Annotated[bool, Header()] = False

@@ -1,90 +1,38 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { useState } from "react";
-import { apiRequest } from "../../../api/client";
+import { Link } from "react-router-dom";
 import { Button } from "../../../components/Button";
 import { goldLabErrorMessage } from "../errors/goldLabErrors";
 import { goldLabQueryKeys } from "../queryKeys";
 import type { GoldCampaign } from "../types";
-
-const campaignApi = "/v1/gold-lab/campaigns";
+import { downloadReviewAssignment, GoldResponseImport } from "./GoldResponseImport";
 
 export function GoldPortableReview({ campaign }: { campaign: GoldCampaign }) {
   const status = campaign.portable_review;
-  const endpoint = `${campaignApi}/${encodeURIComponent(campaign.campaign_id)}`;
   const queries = useQueryClient();
-  const [attested, setAttested] = useState(false);
-  const [file, setFile] = useState<File | null>(null);
+  const id = campaign.campaign_id;
   async function refresh() {
     await Promise.all([
-      queries.invalidateQueries({ queryKey: goldLabQueryKeys.campaign(campaign.campaign_id) }),
-      queries.invalidateQueries({ queryKey: goldLabQueryKeys.tasks(campaign.campaign_id) }),
-      queries.invalidateQueries({ queryKey: [`${endpoint}/scientific-seals`] }),
+      queries.invalidateQueries({ queryKey: goldLabQueryKeys.campaign(id) }),
+      queries.invalidateQueries({ queryKey: goldLabQueryKeys.tasks(id) }),
+      queries.invalidateQueries({ queryKey: [`/v1/gold-lab/campaigns/${id}/scientific-seals`] }),
     ]);
   }
-  const issue = useMutation({
-    mutationFn: () => apiRequest<unknown>(`${endpoint}/portable-assignment`, { method: "POST", json: {} }),
-    onSuccess: async (document) => {
-      const fileUrl = URL.createObjectURL(new Blob([JSON.stringify(document)], { type: "application/json" }));
-      const link = window.document.createElement("a");
-      link.href = fileUrl;
-      link.download = `${campaign.campaign_id}-assignment.json`;
-      link.click();
-      window.setTimeout(() => URL.revokeObjectURL(fileUrl), 1000);
-      await refresh();
-    },
-  });
-  const receive = useMutation({
-    mutationFn: (response: File) => apiRequest<{ completed: boolean; already_imported: boolean }>(
-      `${endpoint}/portable-response`, {
-        method: "POST", body: response, headers: { "Content-Type": "application/json", Attested: "true" },
-      },
-    ),
-    onSuccess: refresh,
-  });
+  const issue = useMutation({ mutationFn: downloadReviewAssignment, onSuccess: refresh });
 
-  if (!status) return null;
-  if (status.offline) return (
-    <section className="card stack">
-      <h2>Return your review</h2>
-      <p>{campaign.status === "closed"
-        ? "Download the completed response and return it to the scientist who issued the assignment."
-        : "Your work is saved here. You can return a progress file now, or finish the assigned tasks and mark the review complete before exporting."}</p>
-      <a href={`${endpoint}/portable-response`} download>
-        {campaign.status === "closed" ? "Download completed response" : "Download progress response"}
-      </a>
-    </section>
-  );
-  return (
-    <section className="card stack">
-      <h2>Offline collaboration</h2>
-      <p>{status.issued
-        ? "Send the assignment file to this reviewer. Import the returned file here. This run receives judgments from the offline assignment."
-        : "Export this assignment before recording any local judgments. The file contains the assigned source excerpts. Share it with the intended reviewer."}</p>
-      {(campaign.status === "open" || status.issued) ? (
-        <Button onClick={() => issue.mutate()} disabled={issue.isPending}>
-          {status.issued ? "Download assignment again" : "Export assignment"}
-        </Button>
-      ) : null}
-      {status.issued && campaign.status === "open" ? (
-        <form className="stack" onSubmit={(event) => {
-          event.preventDefault();
-          if (file && attested) receive.mutate(file);
-        }}>
-          <label>Review response file <input type="file" accept=".json,application/json"
-            required onChange={(event) => setFile(event.target.files?.[0] ?? null)} /></label>
-          <label>
-            <input type="checkbox" checked={attested} onChange={(event) => setAttested(event.target.checked)} />
-            {" "}I confirm this file came from the assigned reviewer.
-          </label>
-          <Button type="submit" disabled={!file || !attested || receive.isPending}>Import response</Button>
-        </form>
-      ) : null}
-      {status.received ? (
-        <p role="status">{status.response_completed
-          ? "Completed response imported. Complete the run to use it in scientific analysis."
-          : "Review progress imported. This run is waiting for a completed response."}</p>
-      ) : null}
-      {issue.error || receive.error ? <p role="alert">{goldLabErrorMessage(issue.error ?? receive.error)}</p> : null}
-    </section>
-  );
+  if (!status || status.offline || !campaign.review_study_id) return null;
+  return <section className="card stack">
+    <h2>Offline collaboration</h2>
+    {status.issued ? <>
+      <p>Send the assignment file to the reviewer, then import the returned response.</p>
+      <Button onClick={() => issue.mutate(id)} disabled={issue.isPending}>Download assignment again</Button>
+      {campaign.status === "open" ? <GoldResponseImport runId={id} studyId={campaign.review_study_id} onImported={() => void refresh()} /> : null}
+    </> : <p>Export assignments from the study’s Review Runs list before recording local judgments.
+      {campaign.status === "closed" ? " This run is closed. Create a fresh run for independent review." : ""}
+    </p>}
+    {status.received ? <p role="status">{status.response_completed
+      ? "Completed response imported. Evaluate this review from the study."
+      : "Review progress imported. Import the completed response when ready."}</p> : null}
+    <Link to={`/gold-lab/studies/${campaign.review_study_id}?tab=review-runs`}>Manage review runs</Link>
+    {issue.error ? <p role="alert">{goldLabErrorMessage(issue.error)}</p> : null}
+  </section>;
 }

@@ -166,6 +166,9 @@ class ReviewRunService:
         return {"analyses": analyses}
 
     def list(self, study_id: str) -> dict:
+        from offline_rag.app.gold_lab.portable_service import PortableReviewService
+
+        portable = PortableReviewService(self)
         study = self._study(study_id)
         baseline = self.mutations.load_effective_state(study_id).baseline
         runs = []
@@ -189,6 +192,11 @@ class ReviewRunService:
                         **campaign.review_run.model_dump(mode="json"),
                         "reviewer_label": labels[campaign.review_run.reviewer_id],
                         "referenced": self._referenced(campaign),
+                        "portable_review": portable.status(campaign.campaign_id),
+                        "has_judgments": bool(state.records),
+                        "work_complete": not any(
+                            task.active and task.state == "pending" for task in tasks
+                        ),
                         "assigned": len(tasks),
                         "completed": sum(task.state == "completed" for task in tasks),
                         "unassigned_groups": len(baseline.cases) - len(assigned_groups),

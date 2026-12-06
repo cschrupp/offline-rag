@@ -7,7 +7,7 @@ import {
   type ReactNode,
   type SetStateAction,
 } from "react";
-import { Outlet, useLocation } from "react-router-dom";
+import { Outlet, useLocation, useOutletContext } from "react-router-dom";
 import {
   GoldLabGuideContext,
   type GoldLabGuideKey,
@@ -296,7 +296,7 @@ function readStoredBoolean(key: string, fallback: boolean): boolean {
 
 function guideKeyForPath(pathname: string): GoldLabGuideKey {
   const routePath = pathname.replace(/\/+$/, "") || "/";
-  if (routePath === "/gold-lab") return "quick_play_ready";
+  if (routePath === "/gold-lab/quick-play") return "quick_play_ready";
   if (routePath.startsWith("/gold-lab/studies")) return "scientific_study";
   if (routePath === "/gold-lab/advanced") return "advanced_home";
   if (routePath.includes("/training/scenario")) return "training_scenario";
@@ -527,6 +527,7 @@ export function GoldLabGuideLayout({
 
 export function GoldLabGuideRoute() {
   const location = useLocation();
+  const role = useOutletContext<{ reviewer: boolean } | null>();
   const [quickPlayContribution, setQuickPlayContribution] = useState<ReactNode>(null);
   const [guideExpanded, setGuideExpanded] = useState(readGuideRailExpanded);
   const [contributionExpanded, setContributionExpanded] = useState(
@@ -604,6 +605,14 @@ export function GoldLabGuideRoute() {
     }
   }
 
+  const path = location.pathname;
+  const hideGuide = ["/gold-lab", "/gold-lab/assignments", "/gold-lab/responses/import"].includes(path)
+    || /^\/gold-lab\/studies(?:\/|$)/.test(path)
+    || (role?.reviewer && /^\/gold-lab\/campaigns\/[^/]+$/.test(path));
+  if (hideGuide) {
+    return <GoldLabGuideContext.Provider value={value}><Outlet /></GoldLabGuideContext.Provider>;
+  }
+
   return (
     <GoldLabGuideContext.Provider value={value}>
       <GoldLabGuideLayout
@@ -625,7 +634,7 @@ export function GoldLabGuideRoute() {
             expanded,
           )
         }
-        isQuickPlay={location.pathname === "/gold-lab"}
+        isQuickPlay={location.pathname === "/gold-lab/quick-play"}
       >
         <Outlet />
       </GoldLabGuideLayout>

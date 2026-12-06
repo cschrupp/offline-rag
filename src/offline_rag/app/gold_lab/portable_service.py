@@ -325,9 +325,12 @@ class PortableReviewService:
             if destination.exists():
                 existing = self.store.get_campaign(run_id)
                 if existing.portable_assignment_sha256 != digest:
-                    raise GoldLabError(
-                        "experiment_binding_mismatch", "Run identity already exists."
+                    reason = (
+                        "portable_assignment_run_conflict"
+                        if existing.portable_assignment_sha256 is None
+                        else "experiment_package_invalid"
                     )
+                    raise GoldLabError(reason, "Run identity already exists.")
                 self.assignment(existing)
                 return {"campaign_id": run_id, "already_imported": True}
             if destination.with_name(f".retired-{run_id}").exists():
@@ -472,6 +475,19 @@ class PortableReviewService:
             )
             validate_records(assignment, response, run, state.baseline)
             return encode_package(response)
+
+    def receive_for_origin(
+        self, raw: bytes, study_id: str | None
+    ) -> dict[str, bool | str]:
+        response = load_package(raw, Response)
+        run = self._run(response.run_id)
+        origin = run.experiment_campaign_id
+        if origin is None or (study_id is not None and origin != study_id):
+            raise GoldLabError(
+                "portable_response_wrong_study", "Select the originating study."
+            )
+        result = self.receive(response.run_id, raw)
+        return {**result, "campaign_id": response.run_id, "study_id": origin}
 
     def receive(self, run_id: str, raw: bytes) -> dict[str, bool]:
         response = load_package(raw, Response)

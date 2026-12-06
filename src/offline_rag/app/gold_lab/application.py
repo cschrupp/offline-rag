@@ -159,6 +159,8 @@ GOLD_LAB_REASON_TO_ERROR_CODE: dict[str, ErrorCode] = {
     "experiment_review_incomplete": ErrorCode.GOLD_CONFLICT,
     "experiment_review_held": ErrorCode.GOLD_CONFLICT,
     "experiment_seal_invalid": ErrorCode.GOLD_STATE_UNAVAILABLE,
+    "portable_assignment_run_conflict": ErrorCode.GOLD_CONFLICT,
+    "portable_response_wrong_study": ErrorCode.GOLD_CONFLICT,
     "experiment_stale_review": ErrorCode.GOLD_CONFLICT,
     "historical_chunk_unavailable": ErrorCode.GOLD_STATE_UNAVAILABLE,
     "idempotency_campaign_mismatch": ErrorCode.GOLD_STATE_UNAVAILABLE,

@@ -107,7 +107,7 @@ export function GoldWorkSession({
     searchParams.get("return_to") === "quick_play" &&
     Boolean(quickPlayWorkspaceId);
   const returnHref = returnToQuickPlay
-    ? `/gold-lab?workspace=${encodeURIComponent(quickPlayWorkspaceId ?? "")}`
+    ? `/gold-lab/quick-play?workspace=${encodeURIComponent(quickPlayWorkspaceId ?? "")}`
     : `/gold-lab/campaigns/${campaignId}`;
   const returnLabel = returnToQuickPlay
     ? "Return to Quick Play"

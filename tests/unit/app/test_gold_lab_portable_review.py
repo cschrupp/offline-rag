@@ -46,6 +46,15 @@ def test_portable_exchange(tmp_path, monkeypatch):
             scientist.post(endpoint + "/portable-assignment", json={}).content
             == exported.content
         )
+        conflict = scientist.post(
+            root + "/portable-assignments",
+            content=exported.content,
+            headers={"Content-Type": "application/json"},
+        )
+        assert conflict.status_code == 409
+        assert (
+            conflict.json()["details"]["reason"] == "portable_assignment_run_conflict"
+        )
         assignment = decode_package(exported.content, Assignment)
         assert len(assignment.questions) == 1
         question = assignment.questions[0]
@@ -210,9 +219,19 @@ def test_portable_exchange(tmp_path, monkeypatch):
                         headers=headers,
                     )
             assert judgment_state(scientist) == current
-            receipt = scientist.post(
-                endpoint + "/portable-response", content=final.content, headers=headers
+            wrong_study = scientist.post(
+                root + "/portable-responses",
+                params={"study_id": "another-study"},
+                content=final.content,
+                headers=headers,
             )
+            assert wrong_study.status_code == 409
+            assert judgment_state(scientist) == current
+            receipt = scientist.post(
+                root + "/portable-responses", content=final.content, headers=headers
+            )
+            assert receipt.json()["campaign_id"] == run_id
+            assert receipt.json()["study_id"] == study_id
             assert receipt.status_code == 200, receipt.text
             assert judgment_state(reviewer) == judgment_state(scientist)
             assert scientist.post(

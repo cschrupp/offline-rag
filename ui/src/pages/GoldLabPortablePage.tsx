@@ -29,8 +29,8 @@ export function GoldLabPortablePage() {
   return (
     <div className="stack gold-lab-page">
       {!assignments.data?.review_only ? <Link to="/gold-lab">Back to Gold Lab</Link> : null}
-      <h1>Offline review assignments</h1>
-      <section className="card stack">
+      <h1>My review assignments</h1>
+      <section className="card stack" id="import-assignment">
         <h2>Import an assignment</h2>
         <p>Open the assignment file from the scientist. Review the frozen questions and passages, then return your response file.</p>
         <form className="stack" onSubmit={(event) => {

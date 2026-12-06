@@ -1,11 +1,18 @@
 import { useState } from "react";
-import { NavLink, Outlet } from "react-router-dom";
+import { NavLink, Outlet, useLocation } from "react-router-dom";
 import { Info, Settings } from "lucide-react";
+import { useGoldLabRole } from "../features/goldLab/useGoldLabRole";
 import { AboutDialog } from "./AboutDialog";
 
 export function AppShell() {
   const [navOpen, setNavOpen] = useState(false);
   const [aboutOpen, setAboutOpen] = useState(false);
+
+  const { pathname } = useLocation();
+  const inGoldLab = pathname.startsWith("/gold-lab");
+  const role = useGoldLabRole(inGoldLab);
+  const reviewer = role.data?.review_only === true;
+  const qualification = inGoldLab && import.meta.env.VITE_SENECA_QUALIFICATION === "1";
 
   return (
     <div className="app-shell">
@@ -14,13 +21,15 @@ export function AppShell() {
       </a>
       <header className="app-header">
         <div className="app-header-inner">
-          <NavLink to="/" className="brand" onClick={() => setNavOpen(false)}>
+          <NavLink to={reviewer ? "/gold-lab/assignments" : "/"} className="brand" onClick={() => setNavOpen(false)}>
             <span className="brand-mark" aria-hidden="true">
               <img src="/favicon.svg" alt="" width={28} height={28} />
             </span>
             <span className="brand-text">
               <span className="brand-name">Seneca</span>
-              <span className="brand-descriptor">Grounded knowledge workspace</span>
+              <span className="brand-descriptor">{reviewer ? "Offline expert review" : "Grounded knowledge workspace"}</span>
+              {qualification ? <small>{reviewer ? "Reviewer · Review-only installation" : "Scientist · Portable Review candidate"} · Build{" "}
+                {import.meta.env.VITE_SENECA_SOURCE_SHA?.slice(0, 12)} · Port {window.location.port}</small> : null}
             </span>
           </NavLink>
           <button
@@ -37,6 +46,7 @@ export function AppShell() {
             className={`primary-nav${navOpen ? " open" : ""}`}
             aria-label="Primary"
           >
+            {reviewer ? <NavLink to="/gold-lab/assignments" onClick={() => setNavOpen(false)}>My review assignments</NavLink> : <>
             <NavLink to="/" end onClick={() => setNavOpen(false)}>
               Overview
             </NavLink>
@@ -72,11 +82,12 @@ export function AppShell() {
               <Info size={18} aria-hidden="true" />
               <span>About</span>
             </button>
+            </>}
           </nav>
         </div>
       </header>
       <main id="main-content" className="app-main">
-        <Outlet />
+        <Outlet context={{ reviewer }} />
       </main>
       <AboutDialog open={aboutOpen} onClose={() => setAboutOpen(false)} />
     </div>
