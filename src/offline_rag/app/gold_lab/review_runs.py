@@ -225,6 +225,21 @@ class ReviewRunService:
     def require_complete(self, campaign: GoldCampaign) -> None:
         if campaign.review_run is None:
             return
+        from offline_rag.app.gold_lab.portable_service import (
+            IMPORTED_RESPONSE,
+            ISSUED_ASSIGNMENT,
+            load_imported_response,
+        )
+
+        root = campaign_dir(self.settings, campaign.campaign_id)
+        if (root / ISSUED_ASSIGNMENT).is_file() and (
+            not (root / IMPORTED_RESPONSE).is_file()
+            or not load_imported_response(root / IMPORTED_RESPONSE).completed
+        ):
+            raise GoldLabError(
+                "experiment_review_incomplete",
+                "Import a completed response before closing.",
+            )
         tasks = self.mutations.blind_task_views(campaign.campaign_id)
         if any(task.active and task.state == "pending" for task in tasks):
             raise GoldLabError(
@@ -339,8 +354,10 @@ class ReviewRunService:
 
     def retire(self, run_id: str, *, archive: bool) -> None:
         probe = self.store.get_campaign(run_id)
-        if probe.review_run is None:
-            raise GoldLabError("experiment_missing", "select an independent review run")
+        if probe.review_run is None or probe.portable_assignment_sha256 is not None:
+            raise GoldLabError(
+                "experiment_missing", "select a scientist-owned review run"
+            )
         with (
             GoldLabProjectLease(self.settings, probe.project_id),
             GoldLabCampaignLease(self.settings, run_id),

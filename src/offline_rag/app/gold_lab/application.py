@@ -36,6 +36,7 @@ from offline_rag.app.gold_lab.models import (
     build_selection_policy,
 )
 from offline_rag.app.gold_lab.mutations import GoldLabMutationService
+from offline_rag.app.gold_lab.portable_service import PortableReviewService
 from offline_rag.app.gold_lab.registrations import (
     iter_registration_paths_for_campaign,
     validate_registration_against_authority,
@@ -295,6 +296,7 @@ class GoldLabApplicationService:
         self.mutations = GoldLabMutationService(self.settings, store=self.store)
         self.experiment_seals = ExperimentSealService(self.mutations)
         self.review_runs = ReviewRunService(self.experiment_seals)
+        self.portable = PortableReviewService(self.review_runs)
         self.exports = GoldLabScientificExportService(self.settings, store=self.store)
         self.training_packages = GoldLabTrainingPackageService(
             self.settings, store=self.store
@@ -730,6 +732,7 @@ class GoldLabApplicationService:
                 for entry in self._call(self.review_runs.reviewers)["reviewers"]
             }
             view["reviewer_label"] = labels[campaign.review_run.reviewer_id]
+            view["portable_review"] = self._call(self.portable.status, cid)
             view["review_group_count"] = (
                 len(campaign.review_run.group_ids)
                 if campaign.review_run.group_ids is not None
@@ -868,7 +871,14 @@ class GoldLabApplicationService:
             "expected_document_id": candidate.document_id,
             "expected_section_path": list(candidate.section_path or []),
         }
-        if campaign.experiment_sha256 is None:
+        if campaign.portable_assignment_sha256 is not None:
+            assignment = self._call(self.portable.assignment, campaign)
+            question = next(
+                q for q in assignment.questions if q.group_id == summary.case_id
+            )
+            item = next(p for p in question.passages if p.task_id == summary.task_id)
+            source_context = item.source_context()
+        elif campaign.experiment_sha256 is None:
             chunk, _corpus, source_name = resolve_historical_chunk(
                 self.settings, campaign, **evidence_args
             )
@@ -877,7 +887,12 @@ class GoldLabApplicationService:
             chunk, _corpus, source_name = resolve_historical_experiment_chunk(
                 self.settings, experiment.evidence_binding(), **evidence_args
             )
-        title = getattr(candidate, "document_title", None)
+        if campaign.portable_assignment_sha256 is None:
+            source_context = gold_source_context(
+                chunk=chunk,
+                document_title=candidate.document_title,
+                source_name=source_name,
+            )
         presentation = {
             "kind": "absolute_relevance",
             "effective_query": summary.effective_query,
@@ -894,11 +909,7 @@ class GoldLabApplicationService:
                 if state.current_question_for_case(summary.case_id) is not None
                 else []
             ),
-            "candidate": gold_source_context(
-                chunk=chunk,
-                document_title=title if title else None,
-                source_name=source_name,
-            ),
+            "candidate": source_context,
         }
         qc = state.current_question_for_case(summary.case_id)
         current_fp = qc.query_fingerprint if qc is not None else None

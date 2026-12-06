@@ -51,6 +51,7 @@ export function GoldCampaignShell({ campaign }: Props) {
 
   const sweepApproved = isAllowProduction(EVIDENCE_SWEEP_GAME_ID, EVIDENCE_SWEEP_PRESENTATION_ID);
   const closed = campaign.status === "closed";
+  const reviewElsewhere = campaign.portable_review?.issued === true;
 
   const tasksQuery = useQuery({
     queryKey: goldLabQueryKeys.tasks(campaign.campaign_id),
@@ -88,6 +89,9 @@ export function GoldCampaignShell({ campaign }: Props) {
         }),
         queryClient.invalidateQueries({
           queryKey: goldLabQueryKeys.campaigns(campaign.project_id),
+        }),
+        queryClient.invalidateQueries({
+          queryKey: [`/v1/gold-lab/campaigns/${campaign.campaign_id}/scientific-seals`],
         }),
       ]);
       setConfirmClose(false);
@@ -215,11 +219,9 @@ export function GoldCampaignShell({ campaign }: Props) {
   return (
     <div className="stack gold-lab-page">
       <header className="stack" style={{ gap: "0.5rem" }}>
-        <p className="muted" style={{ margin: 0 }}>
-          <Link to={`/gold-lab/projects/${campaign.project_id}`}>
-            Back to project
-          </Link>
-        </p>
+        {!campaign.review_run_label ? <p className="muted" style={{ margin: 0 }}>
+          <Link to={`/gold-lab/projects/${campaign.project_id}`}>Back to project</Link>
+        </p> : null}
         <div className="row gold-lab-card-header">
           <h1 style={{ margin: 0 }}>{campaign.review_run_label ?? "Campaign"}</h1>
           <Badge
@@ -276,7 +278,20 @@ export function GoldCampaignShell({ campaign }: Props) {
         </section>
       ) : null}
 
-      {tasksQuery.isSuccess ? (
+      {campaign.review_run_label && tasksQuery.isSuccess && !(closed || campaign.review_archived) ? (
+        <section className="card stack">
+          <h2>Complete review</h2>
+          <p>{reviewElsewhere
+            ? "Import the reviewer's completed response before completing this run."
+            : "Finish reviewing the assigned questions and judging the available evidence. Completing the run locks its judgments."}</p>
+          <Button onClick={() => setConfirmClose(true)}
+            disabled={!expertState.primaryComplete || (reviewElsewhere && !campaign.portable_review?.response_completed)}>
+            Mark review complete
+          </Button>
+        </section>
+      ) : null}
+
+      {tasksQuery.isSuccess && !reviewElsewhere ? (
         <>
           <GoldWorkflowProgress state={expertState} />
 
@@ -376,7 +391,7 @@ export function GoldCampaignShell({ campaign }: Props) {
         </p>
       ) : null}
 
-      <GoldCampaignAdvanced
+      {!reviewElsewhere ? <GoldCampaignAdvanced
         campaign={campaign}
         closed={closed}
         tasks={tasks}
@@ -407,13 +422,15 @@ export function GoldCampaignShell({ campaign }: Props) {
           setCloseError(null);
           setConfirmClose(true);
         }}
-      />
+      /> : null}
 
       <ConfirmDialog
         open={confirmClose}
-        title="Close this campaign?"
-        body="Closing is permanent. The campaign stays readable, but new expert-session preparation will be disabled."
-        confirmLabel="Close campaign"
+        title={campaign.review_run_label ? "Complete this review?" : "Close this campaign?"}
+        body={campaign.review_run_label
+          ? "The judgments stay readable. Completing the review prevents further changes."
+          : "Closing is permanent. The campaign stays readable, but new expert-session preparation will be disabled."}
+        confirmLabel={campaign.review_run_label ? "Complete review" : "Close campaign"}
         danger
         busy={closeMutation.isPending}
         onConfirm={() => closeMutation.mutate()}

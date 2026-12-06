@@ -475,6 +475,14 @@ class GoldLabMutationService:
             if self._under_lease_hook is not None:
                 self._under_lease_hook()
 
+            from offline_rag.app.gold_lab.paths import campaign_dir
+            from offline_rag.app.gold_lab.portable_service import ISSUED_ASSIGNMENT
+
+            if (campaign_dir(self.settings, cid) / ISSUED_ASSIGNMENT).is_file():
+                raise GoldLabError(
+                    "experiment_binding_mismatch",
+                    "Use the issued assignment for review.",
+                )
             if campaign.experiment_review_hold:
                 raise GoldLabError(
                     "experiment_review_held", "expert review is held for qualification"

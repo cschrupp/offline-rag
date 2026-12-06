@@ -49,6 +49,12 @@ export type GoldCampaign = {
   review_run_label?: string;
   reviewer_label?: string;
   review_group_count?: number | null;
+  portable_review?: {
+    offline: boolean;
+    issued: boolean;
+    received: boolean;
+    response_completed: boolean;
+  };
   review_held?: boolean;
   review_archived?: boolean;
   status: GoldCampaignStatus;

@@ -6,6 +6,7 @@ This module only loads settings, enforces bind policy, and launches one worker.
 
 from __future__ import annotations
 
+import os
 import sys
 
 import uvicorn
@@ -29,7 +30,9 @@ def main(argv: list[str] | None = None) -> int:
         print(str(exc), file=sys.stderr)
         return 2
 
-    app = create_app(settings=settings)
+    app = create_app(
+        settings=settings, review_only=os.getenv("OFFLINE_RAG_REVIEW_ONLY") == "1"
+    )
     uvicorn.run(
         app,
         host=str(settings.api.http_host),

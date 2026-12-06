@@ -92,22 +92,38 @@ export function GoldExperimentResults({ campaignId, reviewRunOpen = false, initi
   const [sealId, setSealId] = useState(initialSealId);
   const [baseline, setBaseline] = useState("");
   const [candidate, setCandidate] = useState("");
+  function compare(arm: string) {
+    const query = new URLSearchParams({ baseline_arm: baseline, candidate_arm: arm });
+    return apiRequest<Result>(`${endpoint}/${encodeURIComponent(sealId)}/results?${query}`);
+  }
   const readiness = useQuery({
     queryKey: [endpoint],
     queryFn: ({ signal }) => apiRequest<Readiness>(endpoint, { signal }),
+    enabled: !reviewRunOpen,
   });
   const seal = useMutation({
     mutationFn: (watermark: number) => apiRequest<Seal>(endpoint, {
       method: "POST", json: { expected_watermark: watermark },
     }),
-    onSuccess: async () => { await readiness.refetch(); },
+    onSuccess: async (registered) => {
+      await readiness.refetch();
+      if (registered.completed) setSealId(registered.seal_id);
+    },
   });
-  const comparison = useMutation({
-    mutationFn: () => apiRequest<Result>(
-      `${endpoint}/${encodeURIComponent(sealId)}/results?${new URLSearchParams({
-        baseline_arm: baseline, candidate_arm: candidate,
-      })}`,
-    ),
+  const comparison = useMutation({ mutationFn: (arm: string) => compare(arm) });
+  const overview = useMutation({
+    mutationFn: async () => {
+      const rows: { arm: string; result: Result | null }[] = [];
+      for (const arm of readiness.data?.arm_ids ?? []) {
+        if (arm === baseline) continue;
+        try {
+          rows.push({ arm, result: await compare(arm) });
+        } catch {
+          rows.push({ arm, result: null });
+        }
+      }
+      return rows;
+    },
   });
   const disposition = useMutation({
     mutationFn: ({ data, result }: { data: FormData; result: Result }) =>
@@ -132,7 +148,9 @@ export function GoldExperimentResults({ campaignId, reviewRunOpen = false, initi
   return (
     <section className="card stack" aria-label="Scientific registration and results">
       <h2>Scientific registration and results</h2>
-      <p>Results require a completed adjudication and a closed campaign.</p>
+      <p>{reviewRunOpen
+        ? "Complete the review before saving its judgments for evaluation."
+        : "Save the completed review for individual evaluation, agreement, calibration or consensus. Choose a saved review to compare retrieval arms."}</p>
       {readiness.data ? (
         <Button disabled={reviewRunOpen || seal.isPending} onClick={() => seal.mutate(readiness.data.ledger_watermark)}>
           Register scientific seal
@@ -145,14 +163,14 @@ export function GoldExperimentResults({ campaignId, reviewRunOpen = false, initi
         </p>
       ))}
       <label htmlFor={`${fields}-sealId`}>Completed seal</label>
-        <select id={`${fields}-sealId`} value={sealId} onChange={(event) => { comparison.reset(); setSealId(event.target.value); }}>
+        <select disabled={overview.isPending} id={`${fields}-sealId`} value={sealId} onChange={(event) => { comparison.reset(); overview.reset(); setSealId(event.target.value); }}>
           <option value="">Select a seal</option>
           {readiness.data?.seals.filter((item) => item.completed).map((item) => (
             <option key={item.seal_id} value={item.seal_id}>{item.consensus ? "Consensus · " : ""}{item.seal_id}</option>
           ))}
         </select>
       <label htmlFor={`${fields}-baseline`}>Baseline arm</label>
-        <select id={`${fields}-baseline`} value={baseline} onChange={(event) => { comparison.reset(); setBaseline(event.target.value); }}>
+        <select disabled={overview.isPending} id={`${fields}-baseline`} value={baseline} onChange={(event) => { comparison.reset(); overview.reset(); setBaseline(event.target.value); }}>
           <option value="">Select baseline</option>
           {readiness.data?.arm_ids.map((arm) => <option key={arm}>{arm}</option>)}
         </select>
@@ -161,10 +179,46 @@ export function GoldExperimentResults({ campaignId, reviewRunOpen = false, initi
           <option value="">Select candidate</option>
           {readiness.data?.arm_ids.map((arm) => <option key={arm}>{arm}</option>)}
         </select>
-      <Button disabled={!sealId || !baseline || !candidate || baseline === candidate || comparison.isPending}
-        onClick={() => comparison.mutate()}>
-        Compare recorded arms
-      </Button>
+      <div className="row">
+        <Button disabled={!sealId || !baseline || !candidate || baseline === candidate || comparison.isPending || overview.isPending}
+          onClick={() => comparison.mutate(candidate)}>
+          Compare recorded arms
+        </Button>
+        <Button variant="secondary" disabled={!sealId || !baseline || overview.isPending || comparison.isPending}
+          onClick={() => overview.mutate()}>
+          Compare all arms to baseline
+        </Button>
+      </div>
+      {overview.data ? (
+        <section className="stack" aria-label="Experiment overview">
+          <h3>Directed comparisons against {baseline}</h3>
+          <p>Each row uses its reported paired population. Differences are candidate minus baseline.</p>
+          <div className="table-scroll">
+            <table>
+              <thead><tr>
+                <th>Candidate</th><th>Paired nDCG@1</th><th>Failure-adjusted difference</th>
+                <th>Successful / eligible pairs</th><th>Equal-weight family difference</th>
+                <th>Linked-evidence sensitivity</th><th>Result</th>
+              </tr></thead>
+              <tbody>{overview.data.map(({ arm, result: pair }) => {
+                const metric = pair?.ndcg_at_1;
+                return <tr key={arm}>
+                  <th scope="row">{arm}</th>
+                  <td>{metric?.successful.delta ?? "Unavailable"}</td>
+                  <td>{metric?.failure_adjusted.delta ?? "Unavailable"}</td>
+                  <td>{metric ? `${metric.successful.count} / ${metric.population}` : "Unavailable"}</td>
+                  <td>{pair?.family_effect.successful.delta ?? "Unavailable"}</td>
+                  <td>{pair?.linked_cluster_effect.successful.delta ?? "Unavailable"}</td>
+                  <td>{pair ? <Button variant="secondary" onClick={() => {
+                    setCandidate(arm);
+                    comparison.mutate(arm);
+                  }} disabled={comparison.isPending}>Inspect {arm}</Button> : "Comparison unavailable"}</td>
+                </tr>;
+              })}</tbody>
+            </table>
+          </div>
+        </section>
+      ) : null}
       {[readiness.error, seal.error, comparison.error].filter(Boolean).map((error, index) => (
         <p role="alert" key={index}>{goldLabErrorMessage(error)}</p>
       ))}

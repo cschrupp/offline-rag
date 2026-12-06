@@ -348,7 +348,20 @@ class GoldLabLedger:
         campaign: object,
         baseline: GoldAuthoringRun,
     ) -> list[GoldLedgerRecord]:
+        from offline_rag.app.gold_lab.portable_service import (
+            IMPORTED_RESPONSE,
+            received_records,
+        )
+
         root = ledger_dir(self.settings, campaign_id)
+        campaign_root = root.parent
+        if (campaign_root / IMPORTED_RESPONSE).is_file():
+            if any(root.glob("*.json")):
+                raise GoldLabError(
+                    "experiment_binding_mismatch",
+                    "Mixed local and imported review history.",
+                )
+            return received_records(campaign_root, campaign, baseline)
         if not root.exists():
             return []
 

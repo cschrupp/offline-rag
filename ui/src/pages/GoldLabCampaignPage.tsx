@@ -7,6 +7,7 @@ import { goldLabErrorMessage } from "../features/goldLab/errors/goldLabErrors";
 import { goldLabQueryKeys } from "../features/goldLab/queryKeys";
 import { GoldCampaignShell } from "../features/goldLab/shell/GoldCampaignShell";
 import { GoldExperimentResults } from "../features/goldLab/shell/GoldExperimentResults";
+import { GoldPortableReview } from "../features/goldLab/shell/GoldPortableReview";
 import { GoldRegistrationPanel } from "../features/goldLab/shell/GoldRegistrationPanel";
 
 export function GoldLabCampaignPage() {
@@ -54,13 +55,16 @@ export function GoldLabCampaignPage() {
 
   return (
     <>
+      {campaignQuery.data.portable_review?.offline
+        ? <Link to="/gold-lab/assignments">Back to offline assignments</Link> : null}
       {campaignQuery.data.review_study_id ? (
         <Link to={`/gold-lab/studies/${campaignQuery.data.review_study_id}`}>Back to scientific study</Link>
       ) : null}
       <GoldCampaignShell campaign={campaignQuery.data} />
-      {campaignQuery.data.is_experiment && !campaignQuery.data.review_study_id
+      <GoldPortableReview campaign={campaignQuery.data} />
+      {campaignQuery.data.is_experiment && !campaignQuery.data.review_study_id && !campaignQuery.data.portable_review?.offline
         ? <Link to={`/gold-lab/studies/${campaignId}`}>Open scientific study management</Link> : null}
-      {campaignQuery.data.is_experiment ? (
+      {campaignQuery.data.portable_review?.offline ? null : campaignQuery.data.is_experiment ? (
         <GoldExperimentResults campaignId={campaignId}
           reviewRunOpen={Boolean(campaignQuery.data.review_study_id) && campaignQuery.data.status === "open"} />
       ) : (

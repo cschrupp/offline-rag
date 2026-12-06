@@ -1,3 +1,4 @@
+import { GoldLabPortablePage } from "../pages/GoldLabPortablePage";
 import { GoldLabStudiesPage, GoldLabStudyPage } from "../pages/GoldLabStudiesPage";
 import { Navigate, Route, Routes } from "react-router-dom";
 import { AppShell } from "../components/AppShell";
@@ -32,6 +33,7 @@ export function AppRouter() {
         <Route path="workspaces/:workspaceId" element={<WorkspacePage />} />
         <Route element={<GoldLabGuideRoute />}>
           <Route path="gold-lab" element={<GoldLabQuickPlayPage />} />
+          <Route path="gold-lab/assignments" element={<GoldLabPortablePage />} />
           <Route path="gold-lab/studies" element={<GoldLabStudiesPage />} />
           <Route path="gold-lab/studies/:campaignId" element={<GoldLabStudyPage />} />
           <Route path="gold-lab/advanced" element={<GoldLabPage />} />

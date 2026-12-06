@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
+from fastapi.responses import JSONResponse
+from starlette.concurrency import run_in_threadpool
 
 from offline_rag.api.authoring_settings import router as authoring_settings_router
 from offline_rag.api.bind_policy import is_loopback_bind_host
@@ -27,6 +30,8 @@ from offline_rag.api.query import router as query_router
 from offline_rag.api.settings import router as settings_router
 from offline_rag.api.traces import router as traces_router
 from offline_rag.api.workspaces import router as workspaces_router
+from offline_rag.app.gold_lab.errors import GoldLabError
+from offline_rag.app.gold_lab.store import GoldLabStore
 from offline_rag.app.runtime import (
     ApplicationRuntime,
     ResourceFactories,
@@ -34,6 +39,12 @@ from offline_rag.app.runtime import (
 )
 from offline_rag.config import load_settings
 from offline_rag.config.models import AppSettings
+
+_REVIEW_ONLY_ROUTE = re.compile(
+    r"/v1/gold-lab/campaigns/(?P<campaign_id>goldcamp_[0-9a-f]{32})"
+    r"(?:/close|/contribution|/portable-response|/tasks"
+    r"(?:/[^/]+(?:/question-check|/relevance)?)?)?"
+)
 
 
 class DiagGpuProbeConfigError(RuntimeError):
@@ -76,6 +87,7 @@ def create_app(
     settings: AppSettings | None = None,
     runtime: ApplicationRuntime | None = None,
     factories: ResourceFactories | None = None,
+    review_only: bool = False,
 ) -> FastAPI:
     """Build the OfflineRAG HTTP application.
 
@@ -94,6 +106,7 @@ def create_app(
         runtime = ApplicationRuntime(
             settings=resolved_settings,
             factories=resolved_factories,
+            review_only=review_only,
         )
     elif settings is not None and runtime.settings is not settings:
         raise ValueError("settings does not match the provided runtime")
@@ -106,18 +119,44 @@ def create_app(
     app.state.runtime = runtime
     register_app_error_handler(app)
     app.include_router(health_router)
-    app.include_router(capabilities_router)
-    app.include_router(settings_router)
-    app.include_router(authoring_settings_router)
-    app.include_router(compute_settings_router)
-    app.include_router(documents_router)
-    app.include_router(ingest_router)
-    app.include_router(query_router)
-    app.include_router(traces_router)
-    app.include_router(workspaces_router)
-    app.include_router(operations_router)
     app.include_router(gold_lab_router)
-    _mount_diag_gpu_probe_if_enabled(app, runtime.settings)
+    if runtime.review_only:
+        if not is_loopback_bind_host(str(runtime.settings.api.http_host)):
+            raise ValueError("review-only mode requires a loopback HTTP bind")
+
+        @app.middleware("http")
+        async def restrict_review_api(request: Request, call_next):
+            path = request.url.path
+            if path.startswith("/v1/") and path != "/v1/gold-lab/portable-assignments":
+                route = _REVIEW_ONLY_ROUTE.fullmatch(path)
+                if route is None or (
+                    path.endswith("/portable-response") and request.method != "GET"
+                ):
+                    return JSONResponse({"detail": "Review-only mode"}, status_code=404)
+                try:
+                    campaign = await run_in_threadpool(
+                        GoldLabStore(runtime.settings).get_campaign,
+                        route["campaign_id"],
+                    )
+                except GoldLabError:
+                    campaign = None
+                if campaign is None or campaign.portable_assignment_sha256 is None:
+                    return JSONResponse(
+                        {"detail": "Assignment unavailable"}, status_code=404
+                    )
+            return await call_next(request)
+    else:
+        app.include_router(capabilities_router)
+        app.include_router(settings_router)
+        app.include_router(authoring_settings_router)
+        app.include_router(compute_settings_router)
+        app.include_router(documents_router)
+        app.include_router(ingest_router)
+        app.include_router(query_router)
+        app.include_router(traces_router)
+        app.include_router(workspaces_router)
+        app.include_router(operations_router)
+        _mount_diag_gpu_probe_if_enabled(app, runtime.settings)
     # SPA fallback must be registered after API routers so /v1/* and /health*
     # retain backend semantics (including API 404s).
     mount_frontend(app)

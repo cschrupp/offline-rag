@@ -221,6 +221,9 @@ class GoldCampaign(BaseModel):
     review_run: ReviewRunMetadata | None = Field(
         default=None, exclude_if=lambda v: v is None
     )
+    portable_assignment_sha256: str | None = Field(
+        default=None, pattern=r"^[a-f0-9]{64}$", exclude_if=lambda v: v is None
+    )
     review_archived: bool = Field(default=False, exclude_if=lambda v: not v)
     experiment_review_hold: bool = Field(default=False, exclude_if=lambda v: not v)
     workspace_revision_at_creation: int | None = Field(ge=1)

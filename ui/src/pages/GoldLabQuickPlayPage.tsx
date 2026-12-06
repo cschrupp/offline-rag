@@ -1,8 +1,8 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef } from "react";
 import { BookOpenCheck, Zap } from "lucide-react";
-import { Link, useSearchParams } from "react-router-dom";
-import { getOperation, listWorkspaces } from "../api/client";
+import { Link, Navigate, useSearchParams } from "react-router-dom";
+import { apiRequest, getOperation, listWorkspaces } from "../api/client";
 import { OperationProgress } from "../components/OperationProgress";
 import { Button } from "../components/Button";
 import { Card } from "../components/Card";
@@ -290,6 +290,13 @@ export function GoldLabQuickPlayPage() {
     (game) => game.game_id === state?.next_game,
   );
 
+  const reviewMode = useQuery({
+    queryKey: ["/v1/gold-lab/portable-assignments"],
+    queryFn: ({ signal }) => apiRequest<{ review_only: boolean }>("/v1/gold-lab/portable-assignments", { signal }),
+    retry: false,
+  });
+  if (reviewMode.data?.review_only) return <Navigate to="/gold-lab/assignments" replace />;
+
   return (
     <div className="stack gold-lab-page quick-play-page">
       <header className="quick-play-header">
@@ -301,6 +308,7 @@ export function GoldLabQuickPlayPage() {
           </p>
         </div>
         <div className="row">
+          <Button variant="secondary" to="/gold-lab/assignments">Offline review assignments</Button>
           <Button variant="secondary" to="/gold-lab/studies">Scientific studies</Button>
           <Button variant="secondary" to="/gold-lab/advanced">Advanced Gold Lab</Button>
         </div>

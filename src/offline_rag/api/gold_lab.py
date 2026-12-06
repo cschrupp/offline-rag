@@ -628,3 +628,94 @@ def rename_reviewer(
 def list_review_analyses(request: Request, campaign_id: str) -> dict[str, Any]:
     service = _gold(request)
     return service._call(service.review_runs.saved_analyses, campaign_id)
+
+
+def _require_portable_json(request: Request) -> None:
+    if request.headers.get("content-type", "").split(";", 1)[0] != "application/json":
+        raise AppError(
+            ErrorCode.REQUEST_INVALID,
+            details=SafeErrorDetails(reason="experiment_package_invalid"),
+        )
+
+
+async def _portable_document(request: Request) -> bytes:
+    from offline_rag.app.gold_lab.portable_review import MAX_PACKAGE_BYTES
+
+    _require_portable_json(request)
+    raw = bytearray()
+    async for chunk in request.stream():
+        if len(raw) + len(chunk) > MAX_PACKAGE_BYTES:
+            raise AppError(
+                ErrorCode.REQUEST_INVALID,
+                details=SafeErrorDetails(reason="experiment_package_invalid"),
+            )
+        raw.extend(chunk)
+    return bytes(raw)
+
+
+@router.get("/portable-assignments")
+def imported_review_assignments(request: Request) -> dict[str, Any]:
+    service = _gold(request)
+    return service._call(service.portable.offline_runs) | {
+        "review_only": _runtime(request).review_only
+    }
+
+
+@router.post("/portable-assignments")
+async def import_review_assignment(request: Request) -> dict[str, Any]:
+    from starlette.concurrency import run_in_threadpool
+
+    service = _gold(request)
+    raw = await _portable_document(request)
+    return await run_in_threadpool(
+        service._call, service.portable.import_assignment, raw
+    )
+
+
+@router.post("/campaigns/{campaign_id}/portable-assignment")
+def export_review_assignment(request: Request, campaign_id: str):
+    from fastapi.responses import Response
+
+    service = _gold(request)
+    _require_portable_json(request)
+    raw = service._call(service.portable.issue, campaign_id)
+    return Response(
+        raw,
+        media_type="application/json",
+        headers={
+            "Content-Disposition": f'attachment; filename="{campaign_id}-assignment.json"'
+        },
+    )
+
+
+@router.get("/campaigns/{campaign_id}/portable-response")
+def export_review_response(request: Request, campaign_id: str):
+    from fastapi.responses import Response
+
+    service = _gold(request)
+    raw = service._call(service.portable.response, campaign_id)
+    return Response(
+        raw,
+        media_type="application/json",
+        headers={
+            "Content-Disposition": f'attachment; filename="{campaign_id}-response.json"'
+        },
+    )
+
+
+@router.post("/campaigns/{campaign_id}/portable-response")
+async def import_review_response(
+    request: Request, campaign_id: str, attested: Annotated[bool, Header()] = False
+) -> dict[str, Any]:
+    from starlette.concurrency import run_in_threadpool
+
+    if not attested:
+        raise AppError(
+            ErrorCode.REQUEST_INVALID,
+            details=SafeErrorDetails(reason="review_response_attestation_required"),
+        )
+    service = _gold(request)
+    raw = await _portable_document(request)
+    return await run_in_threadpool(
+        service._call, service.portable.receive, campaign_id, raw
+    )

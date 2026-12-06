@@ -260,6 +260,9 @@ export function validateGoldCampaign(
       `${label} did not match the requested project.`,
     );
   }
+  const portable = row.portable_review === undefined
+    ? undefined
+    : asRecord(row.portable_review, "Portable review status");
   return {
     campaign_id: row.campaign_id,
     project_id: row.project_id,
@@ -272,8 +275,14 @@ export function validateGoldCampaign(
     baseline_authoring_run_id: row.baseline_authoring_run_id,
     workspace_revision_at_creation: historical ? null : row.workspace_revision_at_creation as number,
     ...(row.is_experiment === true ? { is_experiment: true } : {}),
-    ...(typeof row.review_study_id === "string" && typeof row.review_run_label === "string"
-      ? { review_study_id: row.review_study_id, review_run_label: row.review_run_label } : {}),
+    ...(typeof row.review_study_id === "string" ? { review_study_id: row.review_study_id } : {}),
+    ...(typeof row.review_run_label === "string" ? { review_run_label: row.review_run_label } : {}),
+    ...(portable ? { portable_review: {
+      offline: portable.offline === true,
+      issued: portable.issued === true,
+      received: portable.received === true,
+      response_completed: portable.response_completed === true,
+    } } : {}),
     ...(typeof row.reviewer_label === "string" ? { reviewer_label: row.reviewer_label } : {}),
     ...(typeof row.review_group_count === "number" ? { review_group_count: row.review_group_count } : {}),
     ...(row.review_held === true ? { review_held: true } : {}),

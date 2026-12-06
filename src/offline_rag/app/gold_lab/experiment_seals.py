@@ -68,7 +68,10 @@ class ExperimentSealService:
     def _experiment(
         self, campaign: GoldCampaign
     ) -> WorkspaceExperiment | HistoricalExperiment:
-        if campaign.experiment_sha256 is None:
+        if (
+            campaign.experiment_sha256 is None
+            or campaign.portable_assignment_sha256 is not None
+        ):
             raise GoldLabError(
                 "experiment_missing", "this is not an experiment campaign"
             )
