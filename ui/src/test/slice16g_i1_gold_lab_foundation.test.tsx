@@ -277,10 +277,10 @@ describe("16G-I1 navigation and routing", () => {
 
     await user.click(within(nav).getByRole("link", { name: /^Gold Lab$/i }));
     expect(
-      await screen.findByRole("heading", { name: "Gold Lab", exact: true }),
+      await screen.findByRole("heading", { name: "Gold Lab" }),
     ).toBeInTheDocument();
     for (const action of ["Scientific studies", "My review assignments", "Import assignment", "Import response", "Quick Play"]) {
-      expect(screen.getByRole("link", { name: action, exact: true })).toBeVisible();
+      expect(screen.getByRole("link", { name: action })).toBeVisible();
     }
     await user.click(screen.getByRole("link", { name: "Advanced Gold Lab" }));
     expect(
