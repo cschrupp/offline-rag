@@ -64,3 +64,48 @@ On 2026-12-07, both frozen Find the Evidence experiment files were rehashed in t
 The final code candidate's frontend suite passed 504/504 tests, and the production UI build passed. The app suite reported 853 passed, one skipped and 25 failed; the failing test IDs are exactly the parent-reproducible list in `parent-reproducible-app-failures.txt`, with no new failure relative to that recorded baseline. The portable-review and relevant Gold Lab API suites passed 16/16. Targeted Ruff lint and format checks passed for all changed Python files, and Python compilation passed. UI lint reported one Fast Refresh warning in `GoldResponseImport.tsx` and no errors. A whole-repository Ruff check still reports 179 findings outside the changed Python files; those unrelated findings were not modified. `git diff --check` passed.
 
 The final candidate includes a documentation/evidence-only closeout after the tested code commit; it does not alter application code.
+
+## Canonical integration
+
+Human authorized PR #24 to integrate the accepted Review Run and portable
+collaboration candidate. PR #24 merged at canonical main commit
+`6157936d3c2c551801709204cc9855a27540d095`, from base
+`616fbb6008a58e00ac4514d665f8d2ffdb643482` and accepted head
+`e83ef9546d018d599a29c66822f68b4152dae776`. The merge preserves candidate
+ancestry, including Review Run ancestor
+`0328bd3538b2b295282769190b47ceb59dad1242`; the integrated tree matches the
+accepted candidate tree.
+
+Both PR hosted required checks passed: Backend deterministic regressions and
+Frontend deterministic checks (lint, typecheck, tests and build). The exact
+post-merge main CI run is
+[47757976378](https://github.com/cschrupp/offline-rag/actions/runs/47757976378).
+Both post-merge jobs passed: frontend deterministic checks completed at
+05:42:31Z, and backend deterministic regressions completed at 05:45:09Z.
+
+The pre-integration regression assessment remains baseline-relative: the
+focused portable/Gold Lab API suite passed 16 tests; the broader app suite had
+853 passes, one skip and 25 failures, matching the recorded parent failures in
+`parent-reproducible-app-failures.txt`. The frontend suite passed 504/504 and
+the production build passed. This is not an absolute full-suite pass. Targeted
+Ruff and formatting checks for changed Python files and Python compilation
+passed. Whole-repository Ruff still reports 179 findings outside changed
+Python files.
+
+Preservation was rechecked after integration. Held experiment digest:
+`feacc5bd0d28a35e6c35aafe807ab875d52f76870651dca47514e6508ade2b48`;
+review-enabled experiment digest:
+`1331cf3c8e81786871fba9ce0e43d405f48fb6c7d81930e5036e872bd912416c`.
+Each retains 36 families, 70 exact queries, five arms, 350 saved rankings,
+43 review groups, 1,995 pending judgments and zero ledger records. The held
+status is unchanged.
+
+The Human walkthrough is accepted with the recorded wrong-instance import
+assistance. Assignment-origin validation was not weakened. Runtime coexistence
+with the actual workspace corpus and index backing stores remains unverified:
+the prior check used read-only workspace catalog metadata because the real data
+root had another active storage owner. The model-free clean-computer Offline
+Review package is registered as `seneca-7yk` and remains a separate packaging
+task, not authorized for implementation. Real expert assignments, production
+activation, external service exposure, retrieval reruns and runtime policy
+changes remain outside this integration authorization.
