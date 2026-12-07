@@ -7,7 +7,7 @@ import {
   type ReactNode,
   type SetStateAction,
 } from "react";
-import { Outlet, useLocation } from "react-router-dom";
+import { Outlet, useLocation, useOutletContext } from "react-router-dom";
 import {
   GoldLabGuideContext,
   type GoldLabGuideKey,
@@ -89,6 +89,15 @@ const GUIDE_CONTENT: Record<GoldLabGuideKey, GuideContent> = {
     ],
     tip: "You are evaluating the question, not answering it.",
   },
+  question_check_frozen: {
+    goal: "Decide whether the question is suitable for this study as written.",
+    steps: [
+      "Read the frozen wording. This check does not show candidate evidence.",
+      "Accept a suitable question, including an intentional unsupported control. Reject only to exclude it from the study.",
+      "After acceptance, grade candidate passages in Evidence Sweep or Rapid Fire.",
+    ],
+    tip: "Accepting a question records its suitability, not an evidence relevance decision.",
+  },
   question_check_saving: {
     goal: "Seneca is saving your Question Check judgment.",
     steps: [
@@ -162,6 +171,14 @@ const GUIDE_CONTENT: Record<GoldLabGuideKey, GuideContent> = {
     steps: [
       "Return to Quick Play or the campaign overview.",
       "Review existing campaign information there.",
+    ],
+  },
+  scientific_study: {
+    goal: "Manage independent reviews against a frozen scientific study.",
+    steps: [
+      "Create a review run and choose its reviewer and groups.",
+      "Open the run to review questions and grade passages.",
+      "After review, select completed seals for analysis and reopen saved reports in Results.",
     ],
   },
   advanced_home: {
@@ -279,7 +296,8 @@ function readStoredBoolean(key: string, fallback: boolean): boolean {
 
 function guideKeyForPath(pathname: string): GoldLabGuideKey {
   const routePath = pathname.replace(/\/+$/, "") || "/";
-  if (routePath === "/gold-lab") return "quick_play_ready";
+  if (routePath === "/gold-lab/quick-play") return "quick_play_ready";
+  if (routePath.startsWith("/gold-lab/studies")) return "scientific_study";
   if (routePath === "/gold-lab/advanced") return "advanced_home";
   if (routePath.includes("/training/scenario")) return "training_scenario";
   if (routePath.endsWith("/presentation-review")) return "presentation_review";
@@ -509,6 +527,7 @@ export function GoldLabGuideLayout({
 
 export function GoldLabGuideRoute() {
   const location = useLocation();
+  const role = useOutletContext<{ reviewer: boolean } | null>();
   const [quickPlayContribution, setQuickPlayContribution] = useState<ReactNode>(null);
   const [guideExpanded, setGuideExpanded] = useState(readGuideRailExpanded);
   const [contributionExpanded, setContributionExpanded] = useState(
@@ -586,6 +605,14 @@ export function GoldLabGuideRoute() {
     }
   }
 
+  const path = location.pathname;
+  const hideGuide = ["/gold-lab", "/gold-lab/assignments", "/gold-lab/responses/import"].includes(path)
+    || /^\/gold-lab\/studies(?:\/|$)/.test(path)
+    || (role?.reviewer && /^\/gold-lab\/campaigns\/[^/]+$/.test(path));
+  if (hideGuide) {
+    return <GoldLabGuideContext.Provider value={value}><Outlet /></GoldLabGuideContext.Provider>;
+  }
+
   return (
     <GoldLabGuideContext.Provider value={value}>
       <GoldLabGuideLayout
@@ -607,7 +634,7 @@ export function GoldLabGuideRoute() {
             expanded,
           )
         }
-        isQuickPlay={location.pathname === "/gold-lab"}
+        isQuickPlay={location.pathname === "/gold-lab/quick-play"}
       >
         <Outlet />
       </GoldLabGuideLayout>

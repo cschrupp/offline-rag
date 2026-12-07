@@ -65,6 +65,7 @@ type Props = {
   campaignId: string;
   game: I2ExpertGame;
   campaignClosed: boolean;
+  portableReview?: boolean;
 };
 
 type PendingMutation = {
@@ -96,6 +97,7 @@ export function GoldWorkSession({
   campaignId,
   game,
   campaignClosed,
+  portableReview = false,
 }: Props) {
   const queryClient = useQueryClient();
   const { setGuideKey } = useGoldLabGuide();
@@ -107,11 +109,11 @@ export function GoldWorkSession({
     searchParams.get("return_to") === "quick_play" &&
     Boolean(quickPlayWorkspaceId);
   const returnHref = returnToQuickPlay
-    ? `/gold-lab?workspace=${encodeURIComponent(quickPlayWorkspaceId ?? "")}`
+    ? `/gold-lab/quick-play?workspace=${encodeURIComponent(quickPlayWorkspaceId ?? "")}`
     : `/gold-lab/campaigns/${campaignId}`;
   const returnLabel = returnToQuickPlay
     ? "Return to Quick Play"
-    : "Return to campaign";
+    : portableReview ? "Return to review" : "Return to campaign";
   const presentation = candidatePresentationForGame(game);
   const expectedKind = taskKindForGame(game);
 
@@ -397,10 +399,13 @@ export function GoldWorkSession({
   const sessionTitle =
     game === "question_check" ? "Question Check" : "Rapid Fire";
 
+  const frozenQuestion = taskQuery.data?.presentation?.kind === "question_check"
+    && taskQuery.data.presentation.frozen === true;
+
   useEffect(() => {
     let guideKey: GoldLabGuideKey =
       game === "question_check"
-        ? "question_check_active"
+        ? frozenQuestion ? "question_check_frozen" : "question_check_active"
         : "rapid_fire_active";
     if (afterAction) {
       guideKey =
@@ -438,6 +443,7 @@ export function GoldWorkSession({
     campaignClosed,
     currentWorkTaskId,
     errorMessage,
+    frozenQuestion,
     game,
     mutationBlocked,
     mutation.isPending,

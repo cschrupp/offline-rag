@@ -98,7 +98,7 @@ describe("BETA-GAME-02 contextual guide", () => {
   });
 
   it.each([
-    ["/gold-lab", "Create a small activity deck from this workspace’s published sources."],
+    ["/gold-lab/quick-play", "Create a small activity deck from this workspace’s published sources."],
     ["/gold-lab/advanced", "Advanced Gold Lab manages projects, baselines, and campaigns."],
     ["/gold-lab/projects/p1", "A project organizes Gold campaigns for one workspace."],
     ["/gold-lab/campaigns/c1", "A campaign groups expert review work against a fixed baseline."],

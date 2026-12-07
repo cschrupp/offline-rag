@@ -260,6 +260,7 @@ class ApplicationRuntime:
     settings: AppSettings
     factories: ResourceFactories = field(default_factory=default_resource_factories)
     product_ingest_hooks: ProductIngestHooks | None = None
+    review_only: bool = False
     state: RuntimeState = field(default=RuntimeState.NOT_STARTED, init=False)
     resources: ProcessResources | None = field(default=None, init=False)
     embedding_availability: EmbeddingAvailabilitySnapshot | None = field(
@@ -366,6 +367,9 @@ class ApplicationRuntime:
         qdrant: Any = None
         try:
             ensure_data_directories(self.settings)
+            if self.review_only:
+                self.state = RuntimeState.READY
+                return
             _assert_required_paths_usable(self.settings)
             # Static global asset/config gates — never download or probe (D09/D16).
             validate_global_startup_requirements(self.settings)

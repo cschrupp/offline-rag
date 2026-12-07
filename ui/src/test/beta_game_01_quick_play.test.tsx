@@ -92,13 +92,13 @@ function renderPage(initialState: QuickPlayState, withWorkspaceParam = true) {
       <MemoryRouter
         initialEntries={[
           withWorkspaceParam
-            ? `/gold-lab?workspace=${workspace.workspace_id}`
-            : "/gold-lab",
+            ? `/gold-lab/quick-play?workspace=${workspace.workspace_id}`
+            : "/gold-lab/quick-play",
         ]}
       >
         <Routes>
           <Route element={<GoldLabGuideRoute />}>
-            <Route path="/gold-lab" element={<GoldLabQuickPlayPage />} />
+            <Route path="/gold-lab/quick-play" element={<GoldLabQuickPlayPage />} />
           </Route>
         </Routes>
       </MemoryRouter>

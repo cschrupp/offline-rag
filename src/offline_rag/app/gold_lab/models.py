@@ -190,6 +190,17 @@ class GoldProject(BaseModel):
         return text
 
 
+class ReviewRunMetadata(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True, str_strip_whitespace=True)
+
+    reviewer_id: str = Field(min_length=1, max_length=128)
+    reviewer_label: str = Field(min_length=1, max_length=128)
+    run_label: str = Field(min_length=1, max_length=128)
+    group_ids: tuple[str, ...] | None = Field(
+        default=None, min_length=1, max_length=1000
+    )
+
+
 class GoldCampaign(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -204,6 +215,16 @@ class GoldCampaign(BaseModel):
     baseline_authoring_run_id: NonEmptyStr
     baseline_sha256: NonEmptyStr
     experiment_sha256: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
+    experiment_campaign_id: str | None = Field(
+        default=None, exclude_if=lambda v: v is None
+    )
+    review_run: ReviewRunMetadata | None = Field(
+        default=None, exclude_if=lambda v: v is None
+    )
+    portable_assignment_sha256: str | None = Field(
+        default=None, pattern=r"^[a-f0-9]{64}$", exclude_if=lambda v: v is None
+    )
+    review_archived: bool = Field(default=False, exclude_if=lambda v: not v)
     experiment_review_hold: bool = Field(default=False, exclude_if=lambda v: not v)
     workspace_revision_at_creation: int | None = Field(ge=1)
     created_at: datetime

@@ -1,3 +1,4 @@
+import { GoldAssignmentReview } from "../features/goldLab/shell/GoldAssignmentReview";
 import { useQuery } from "@tanstack/react-query";
 import { Link, useParams } from "react-router-dom";
 import { Button } from "../components/Button";
@@ -7,6 +8,7 @@ import { goldLabErrorMessage } from "../features/goldLab/errors/goldLabErrors";
 import { goldLabQueryKeys } from "../features/goldLab/queryKeys";
 import { GoldCampaignShell } from "../features/goldLab/shell/GoldCampaignShell";
 import { GoldExperimentResults } from "../features/goldLab/shell/GoldExperimentResults";
+import { GoldPortableReview } from "../features/goldLab/shell/GoldPortableReview";
 import { GoldRegistrationPanel } from "../features/goldLab/shell/GoldRegistrationPanel";
 
 export function GoldLabCampaignPage() {
@@ -52,11 +54,22 @@ export function GoldLabCampaignPage() {
     );
   }
 
+  if (campaignQuery.data.portable_review?.offline) {
+    return <GoldAssignmentReview campaign={campaignQuery.data} />;
+  }
+
   return (
     <>
+      {campaignQuery.data.review_study_id ? (
+        <Link to={`/gold-lab/studies/${campaignQuery.data.review_study_id}?tab=review-runs`}>Back to scientific study</Link>
+      ) : null}
       <GoldCampaignShell campaign={campaignQuery.data} />
+      <GoldPortableReview campaign={campaignQuery.data} />
+      {campaignQuery.data.is_experiment && !campaignQuery.data.review_study_id
+        ? <Link to={`/gold-lab/studies/${campaignId}`}>Open scientific study management</Link> : null}
       {campaignQuery.data.is_experiment ? (
-        <GoldExperimentResults campaignId={campaignId} />
+        <GoldExperimentResults campaignId={campaignId}
+          reviewRunOpen={Boolean(campaignQuery.data.review_study_id) && campaignQuery.data.status === "open"} />
       ) : (
         <GoldRegistrationPanel campaignId={campaignId} />
       )}

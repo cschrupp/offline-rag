@@ -6,9 +6,11 @@ import hashlib
 import json
 import sys
 from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
+from threading import Event
 from types import SimpleNamespace
 
 import pytest
@@ -95,6 +97,23 @@ EXPECTED_ROUTES = {
 }
 
 EXPERIMENT_ROUTES = {
+    ("GET", "/v1/gold-lab/portable-assignments"),
+    ("POST", "/v1/gold-lab/portable-assignments"),
+    ("POST", "/v1/gold-lab/portable-responses"),
+    ("POST", "/v1/gold-lab/campaigns/{campaign_id}/portable-assignment"),
+    ("GET", "/v1/gold-lab/campaigns/{campaign_id}/portable-response"),
+    ("POST", "/v1/gold-lab/campaigns/{campaign_id}/portable-response"),
+    ("GET", "/v1/gold-lab/studies"),
+    ("GET", "/v1/gold-lab/reviewers"),
+    ("POST", "/v1/gold-lab/reviewers"),
+    ("PATCH", "/v1/gold-lab/reviewers/{reviewer_id}"),
+    ("GET", "/v1/gold-lab/campaigns/{campaign_id}/review-analysis"),
+    ("GET", "/v1/gold-lab/campaigns/{campaign_id}/review-runs"),
+    ("POST", "/v1/gold-lab/campaigns/{campaign_id}/review-runs"),
+    ("DELETE", "/v1/gold-lab/campaigns/{campaign_id}/review-run"),
+    ("POST", "/v1/gold-lab/campaigns/{campaign_id}/review-run/archive"),
+    ("POST", "/v1/gold-lab/campaigns/{campaign_id}/review-analysis"),
+    ("POST", "/v1/gold-lab/campaigns/{campaign_id}/review-reference"),
     (
         "POST",
         "/v1/gold-lab/campaigns/{campaign_id}/scientific-seals/{seal_id}/dispositions",
@@ -1349,3 +1368,444 @@ def test_evidence_sweep_allows_exact_production_pair_and_blinds_tasks(
         assert len(grades) == 1
         assert grades[0].payload["relevance"] == 0
         assert grades[0].presentation_id == body["presentation_id"]
+
+
+def _admit_review_run_fixture(client, ctx):
+    settings = ctx["settings"]
+    paths = settings.paths
+    baseline = _baseline(corpus_id=ctx["corpus_id"], chunk_set_id=ctx["chunk_set_id"])
+    templates = baseline.cases[0].candidates
+    groups = ("left", "overlap", "right")
+    baseline.cases = [
+        SilverCase(
+            draft_case_id=group,
+            proposed_query=f"Question about {group}?",
+            candidates=templates,
+        )
+        for group in groups
+    ]
+
+    def digest(path: Path) -> str:
+        return hashlib.sha256(path.read_bytes()).hexdigest()
+
+    experiment = {
+        "schema_version": "gold-lab-historical-experiment-v1",
+        "corpus_name": CORPUS_NAME,
+        "corpus_id": ctx["corpus_id"],
+        "chunk_set_id": ctx["chunk_set_id"],
+        "dense_index_id": "denseindex_16fd",
+        "lexical_index_id": "lexical_16fd",
+        "document_ids": [DOC_ID],
+        "corpus_manifest_sha256": digest(paths.manifests / f"{ctx['corpus_id']}.json"),
+        "chunk_manifest_sha256": digest(
+            paths.chunk_manifests / f"{ctx['chunk_set_id']}.json"
+        ),
+        "dense_manifest_sha256": digest(paths.index_manifests / "denseindex_16fd.json"),
+        "lexical_manifest_sha256": digest(
+            paths.lexical_index_manifests / "lexical_16fd.json"
+        ),
+        "arms": [
+            {
+                "arm_id": arm,
+                "method": method,
+                "configuration_sha256": "a" * 64,
+                "requested_depth": 1,
+            }
+            for arm, method in (("A", "dense"), ("B", "hybrid"))
+        ],
+        "queries": [
+            {
+                "query_id": group,
+                "review_group_id": group,
+                "family_id": group,
+                "literal_query": f"Question about {group}?",
+                "query_sha256": hashlib.sha256(
+                    f"Question about {group}?".encode()
+                ).hexdigest(),
+                "information_need_sha256": "c" * 64,
+                "answerable": group != "right",
+                "rankings": {
+                    arm: {
+                        "state": "completed",
+                        "requested_depth": 1,
+                        "chunk_ids": [child],
+                    }
+                    for arm, child in (("A", CHUNK_A), ("B", CHUNK_B))
+                },
+            }
+            for group in groups
+        ],
+    }
+    project = client.post(
+        "/v1/gold-lab/historical-projects",
+        json={"title": "Review fidelity fixture"},
+    )
+    assert project.status_code == 201
+    url = f"/v1/gold-lab/projects/{project.json()['project_id']}/historical-experiments"
+    request = {
+        "baseline": baseline.model_dump(mode="json"),
+        "experiment": experiment,
+    }
+    response = client.post(url, json=request)
+    assert response.status_code == 201, response.text
+    study_id = response.json()["campaign_id"]
+    assert client.post(url, json=request).json()["campaign_id"] == study_id
+
+    return study_id
+
+
+def test_independent_review_runs_and_scientific_custody(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with _ready_client(tmp_path) as (client, ctx):
+        settings = ctx["settings"]
+        paths = settings.paths
+        study_id = _admit_review_run_fixture(client, ctx)
+        study = f"/v1/gold-lab/campaigns/{study_id}"
+
+        def create(reviewer, scope, key):
+            body = {
+                "reviewer_id": reviewer,
+                "reviewer_label": reviewer.title(),
+                "run_label": f"Run {reviewer}",
+                "group_ids": scope,
+            }
+            created = client.post(
+                study + "/review-runs", json=body, headers={"Idempotency-Key": key}
+            )
+            assert created.status_code == 201, created.text
+            return created.json()["campaign_id"], body
+
+        left, left_body = create("alice", ["left", "overlap"], "left")
+        right, _ = create("bob", ["overlap", "right"], "right")
+        rehearsal, rehearsal_body = create("alice", ["left"], "rehearsal")
+        assert len({left, right, rehearsal}) == 3
+        assert (
+            client.post(
+                study + "/review-runs",
+                json=left_body,
+                headers={"Idempotency-Key": "left"},
+            ).json()["campaign_id"]
+            == left
+        )
+        assert not (paths.gold_lab / "campaigns" / left / "experiment.json").exists()
+
+        def review(http, run, grades, *, correct=False):
+            endpoint = f"/v1/gold-lab/campaigns/{run}"
+            tasks = http.get(endpoint + "/tasks").json()["tasks"]
+            assert set(grades) == {task["case_id"] for task in tasks}
+            for task in tasks:
+                if task["task_kind"] != "question_check":
+                    continue
+                path = f"{endpoint}/tasks/{task['task_id']}"
+                view = http.get(path).json()
+                assert view["presentation"]["frozen"]
+                assert view["presentation"]["source"] is None
+                assert (
+                    http.post(
+                        path + "/question-check",
+                        json={"decision": "accept"},
+                        headers={"Idempotency-Key": task["task_id"]},
+                    ).status_code
+                    == 200
+                )
+            for task in tasks:
+                if task["task_kind"] == "question_check":
+                    continue
+                path = f"{endpoint}/tasks/{task['task_id']}/relevance"
+                grade = grades[task["case_id"]][task["candidate_chunk_id"] == CHUNK_B]
+                first = (
+                    2
+                    if correct and task["case_id"] == "overlap" and grade == 0
+                    else grade
+                )
+                assert (
+                    http.post(
+                        path,
+                        json={"relevance": first},
+                        headers={"Idempotency-Key": task["task_id"]},
+                    ).status_code
+                    == 200
+                )
+                if first != grade:
+                    assert (
+                        http.post(
+                            path,
+                            json={"relevance": grade},
+                            headers={"Idempotency-Key": "correction"},
+                        ).status_code
+                        == 200
+                    )
+
+        review(client, left, {"left": (2, 0), "overlap": (0, 2)}, correct=True)
+        pending = client.post(f"/v1/gold-lab/campaigns/{rehearsal}/close")
+        assert pending.status_code == 409
+        rehearse_path = f"/v1/gold-lab/campaigns/{rehearsal}/review-run"
+        assert client.delete(rehearse_path).status_code == 200
+        assert (
+            client.post(
+                study + "/review-runs",
+                json=rehearsal_body,
+                headers={"Idempotency-Key": "rehearsal"},
+            ).status_code
+            == 409
+        )
+        adjudicator, _ = create("adjudicator", ["overlap"], "adjudication")
+        review(client, adjudicator, {"overlap": (0, 2)})
+
+    qdrant = _FakeQdrant()
+    with TestClient(create_app(runtime=_runtime(settings, qdrant=qdrant))) as resumed:
+        review(resumed, right, {"overlap": (1, 2), "right": (2, 0)})
+
+        def complete(run):
+            endpoint = f"/v1/gold-lab/campaigns/{run}"
+            assert resumed.post(endpoint + "/close").status_code == 200
+            ready = resumed.get(endpoint + "/scientific-seals").json()
+            result = resumed.post(
+                endpoint + "/scientific-seals",
+                json={"expected_watermark": ready["ledger_watermark"]},
+            )
+            assert result.status_code == 201, result.text
+            assert result.json()["completed"]
+            return {"run_id": run, "seal_id": result.json()["seal_id"]}
+
+        a = complete(left)
+        seals = resumed.app.state.runtime.gold_lab.experiment_seals
+        original_publish = seals.publish_projection
+        publishing = Event()
+        proceed = Event()
+        deleting = Event()
+
+        def delayed_publish(campaign, *args, **kwargs):
+            if campaign.campaign_id == right:
+                publishing.set()
+                assert proceed.wait(5)
+            return original_publish(campaign, *args, **kwargs)
+
+        def delete_right():
+            deleting.set()
+            return resumed.delete(f"/v1/gold-lab/campaigns/{right}/review-run")
+
+        with monkeypatch.context() as patch, ThreadPoolExecutor(max_workers=2) as pool:
+            patch.setattr(seals, "publish_projection", delayed_publish)
+            registering = pool.submit(complete, right)
+            try:
+                assert publishing.wait(5)
+                deleting_run = pool.submit(delete_right)
+                assert deleting.wait(5)
+            finally:
+                proceed.set()
+            b = registering.result(timeout=10)
+            assert deleting_run.result(timeout=10).status_code == 409
+        decisions = complete(adjudicator)
+        runs = {"runs": [a, b]}
+        analysis = resumed.post(
+            study + "/review-analysis", json=runs | {"operation": "agreement"}
+        )
+        assert analysis.status_code == 200, analysis.text
+        assert analysis.json()["jointly_judged"] == 2
+        assert analysis.json()["assigned_overlap_groups"] == ["overlap"]
+        assert analysis.json()["grade_matrix"] == [[0, 1, 0], [0, 0, 0], [0, 0, 1]]
+        assert analysis.json()["agreement"] == 0.5
+        calibration = runs | {"operation": "calibration"}
+        assert (
+            resumed.post(study + "/review-analysis", json=calibration).status_code
+            == 409
+        )
+        assert (
+            resumed.post(
+                study + "/review-reference",
+                json=b | {"approved_by": "Fixture operator"},
+            ).status_code
+            == 200
+        )
+        assert (
+            resumed.post(study + "/review-analysis", json=calibration).json()[
+                "agreement"
+            ]
+            == 0.5
+        )
+
+        left_endpoint = f"/v1/gold-lab/campaigns/{left}"
+        result_url = f"{left_endpoint}/scientific-seals/{a['seal_id']}/results?baseline_arm=A&candidate_arm=B"
+        individual = resumed.get(result_url)
+        assert individual.status_code == 200, individual.text
+        assert individual.json()["population"]["queries"] == 2
+        assert individual.json()["ndcg_at_1"]["successful"]["delta"] == 0
+        consensus = runs | {"operation": "consensus"}
+        assert resumed.post(study + "/review-analysis", json=consensus).json()[
+            "unresolved_groups"
+        ] == ["overlap"]
+        registered = resumed.post(
+            study + "/review-analysis", json=consensus | {"adjudicator": decisions}
+        )
+        assert registered.status_code == 200, registered.text
+        seal = registered.json()["seal_id"]
+        result = resumed.get(
+            f"{left_endpoint}/scientific-seals/{seal}/results?baseline_arm=A&candidate_arm=B"
+        )
+        assert result.status_code == 200, result.text
+        assert result.json()["population"]["queries"] == 3
+        assert result.json()["population"]["unsupported"] == 1
+        assert resumed.delete(left_endpoint + "/review-run").status_code == 409
+        assert resumed.post(left_endpoint + "/review-run/archive").status_code == 200
+        assert (
+            resumed.get(result_url).json()["result_id"]
+            == individual.json()["result_id"]
+        )
+        companion = (
+            paths.gold_lab
+            / "campaigns"
+            / left
+            / "scientific-seals"
+            / seal
+            / "companion.json"
+        )
+        lineage = json.loads(companion.read_text())["review_sources"]
+        assert [entry["run_id"] for entry in lineage["runs"]] == [left, right]
+        assert lineage["adjudicator"]["run_id"] == adjudicator
+        assert lineage["resolved_groups"] == ["overlap"]
+        assert not list((paths.gold_lab / "campaigns" / study_id / "ledger").iterdir())
+        repeat = resumed.post(
+            study + "/review-runs",
+            json=left_body | {"group_ids": ["overlap"], "run_label": "Alice repeat"},
+            headers={"Idempotency-Key": "repeat"},
+        )
+        assert repeat.status_code == 201
+        repeat_id = repeat.json()["campaign_id"]
+        repeat_endpoint = f"/v1/gold-lab/campaigns/{repeat_id}"
+        task = next(
+            t
+            for t in resumed.get(repeat_endpoint + "/tasks").json()["tasks"]
+            if t["task_kind"] == "question_check"
+        )
+        assert (
+            resumed.post(
+                f"{repeat_endpoint}/tasks/{task['task_id']}/question-check",
+                json={"decision": "reject"},
+                headers={"Idempotency-Key": "exclude-overlap"},
+            ).status_code
+            == 200
+        )
+        repeated = complete(repeat_id)
+        paired = {"runs": [a, repeated]}
+        result = resumed.post(
+            study + "/review-analysis", json=paired | {"operation": "agreement"}
+        )
+        assert result.status_code == 200
+        assert result.json()["kind"] == "intra_reviewer"
+        assert result.json()["jointly_judged"] == 0
+        assert result.json()["known_overlap_candidates"] == 2
+        assert result.json()["excluded_candidates_in_overlap"] == [0, 2]
+        assert result.json()["unjudged_in_overlap"] == [0, 0]
+        assert result.json()["question_check_disagreements"] == ["overlap"]
+        assert (
+            result.json()["weighted_kappa"]["undefined_reason"] == "no_joint_judgments"
+        )
+        assert analysis.json()["weighted_kappa"] == {
+            "value": 0.5,
+            "weighting": "linear",
+            "undefined_reason": None,
+        }
+        renamed = resumed.patch(
+            "/v1/gold-lab/reviewers/alice", json={"label": "Alice updated"}
+        )
+        assert renamed.status_code == 200
+        assert resumed.get(left_endpoint).json()["reviewer_label"] == "Alice updated"
+        new = resumed.post(
+            "/v1/gold-lab/reviewers", json={"label": "Independent expert"}
+        )
+        assert new.status_code == 201
+        author = new.json()["reviewer_id"]
+        assert author.startswith("reviewer_")
+        assert (
+            resumed.post(
+                study + "/review-analysis",
+                json=paired
+                | {
+                    "operation": "consensus",
+                    "adjudicator": decisions,
+                },
+            ).status_code
+            == 409
+        )
+
+        def exclusion_run(reviewer_id, key):
+            created = resumed.post(
+                study + "/review-runs",
+                json=left_body
+                | {
+                    "group_ids": ["overlap"],
+                    "reviewer_id": reviewer_id,
+                    "reviewer_label": key,
+                    "run_label": key,
+                },
+                headers={"Idempotency-Key": key},
+            )
+            assert created.status_code == 201, created.text
+            cid = created.json()["campaign_id"]
+            endpoint = f"/v1/gold-lab/campaigns/{cid}"
+            task = next(
+                t
+                for t in resumed.get(endpoint + "/tasks").json()["tasks"]
+                if t["task_kind"] == "question_check"
+            )
+            assert (
+                resumed.post(
+                    f"{endpoint}/tasks/{task['task_id']}/question-check",
+                    json={"decision": "reject"},
+                    headers={"Idempotency-Key": key},
+                ).status_code
+                == 200
+            )
+            return complete(cid)
+
+        independent = exclusion_run(author, "independent")
+        exclusion = exclusion_run("adjudicator", "exclude")
+        paired = {"runs": [a, independent], "operation": "consensus"}
+        for adjudication_ref, excluded in ((decisions, []), (exclusion, ["overlap"])):
+            resolved = resumed.post(
+                study + "/review-analysis",
+                json=paired | {"adjudicator": adjudication_ref},
+            )
+            assert resolved.status_code == 200, resolved.text
+            frozen = json.loads(
+                (
+                    companion.parent.parent
+                    / resolved.json()["seal_id"]
+                    / "companion.json"
+                ).read_text()
+            )
+            assert frozen["excluded_groups"] == excluded
+            assert (
+                frozen["review_sources"]["resolution_items"]["overlap"][
+                    "question_check"
+                ]
+                == "adjudicator"
+            )
+            assert (
+                frozen["review_sources"]["adjudicator"]["seal_id"]
+                == adjudication_ref["seal_id"]
+            )
+        discovered = resumed.get("/v1/gold-lab/studies").json()["studies"]
+        assert any(
+            item["study_id"] == study_id and item["workspace_id"] is None
+            for item in discovered
+        )
+        saved = resumed.get(study + "/review-analysis")
+        assert saved.status_code == 200, saved.text
+        assert any(
+            item["analysis_id"] == analysis.json()["analysis_id"]
+            for item in saved.json()["analyses"]
+        )
+
+
+def test_linear_weighted_kappa_is_undefined_for_constant_grades() -> None:
+    from offline_rag.app.gold_lab.review_runs import linear_weighted_kappa
+
+    count = [[0, 0, 0], [0, 2, 0], [0, 0, 0]]
+    assert linear_weighted_kappa(count) == {
+        "value": None,
+        "weighting": "linear",
+        "undefined_reason": "zero_expected_disagreement",
+    }

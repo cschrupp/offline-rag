@@ -426,6 +426,25 @@ if ! systemctl --user daemon-reload || ! systemctl --user enable seneca.service;
   printf 'Could not enable the user service; previous app restored.\n' >&2
   exit 1
 fi
+# Install a desktop launcher so reviewers can start Seneca without a shell.
+if ! python3 - "$DATA_HOME/applications/seneca-offline-review.desktop" "$BIN_HOME/seneca" <<'PYTHON'
+import pathlib
+import sys
+
+target, wrapper = map(pathlib.Path, sys.argv[1:])
+target.parent.mkdir(parents=True, exist_ok=True)
+# Desktop Exec expands percent codes even inside a quoted path.
+executable = str(wrapper).replace("\\", "\\\\").replace('"', '\\"').replace("$", "\\$").replace("`", "\\`")
+target.write_text(
+    "[Desktop Entry]\nType=Application\nName=Seneca Offline Review\n"
+    f'Exec="{executable.replace("%", "%%")}" offline-review\n'
+    "Terminal=false\nCategories=Education;\n",
+    encoding="utf-8",
+)
+PYTHON
+then
+  printf 'Could not add the optional Seneca Offline Review desktop launcher.\n' >&2
+fi
 printf 'Seneca workstation package installed. Start it with: %s/seneca start\n' "$BIN_HOME"
 printf 'The app, data, and models are at %s, %s, and %s. Data and models were preserved.\n' \
   "$APP_DIR" "$DATA_DIR" "$MODELS_DIR"

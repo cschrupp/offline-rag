@@ -61,6 +61,14 @@ const SAFE_REASON_MESSAGES: Record<string, string> = {
     "Gold Lab could not verify historical evidence identity for this baseline. Reload before continuing.",
   canonical_destination_conflict:
     "Gold Lab detected a baseline-state conflict and did not overwrite existing canonical state.",
+  portable_assignment_run_conflict:
+    "This run already exists here. Open the separate reviewer installation and import the assignment there.",
+  portable_response_wrong_study:
+    "This response belongs to a different study. Import it from the Gold Lab home page.",
+  review_response_attestation_required:
+    "Confirm that the response came from the assigned reviewer before importing it.",
+  experiment_package_invalid:
+    "Seneca could not verify this file or its review history. Check that you selected the correct unchanged package.",
   bootstrap_internal_failure:
     "Baseline creation failed unexpectedly. No baseline was published.",
 };

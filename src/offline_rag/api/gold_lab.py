@@ -15,6 +15,7 @@ from offline_rag.app.gold_lab.experiment import (
     HistoricalExperiment,
     WorkspaceExperiment,
 )
+from offline_rag.app.gold_lab.models import ReviewRunMetadata
 from offline_rag.app.gold_lab.quick_play import QuickPlayAction, QuickPlayService
 from offline_rag.app.runtime import ApplicationRuntime
 from offline_rag.gold_authoring.models import GoldAuthoringRun
@@ -504,4 +505,237 @@ def admit_historical_experiment(
 ) -> dict[str, Any]:
     return _gold(request).admit_historical_experiment(
         project_id, body.baseline, body.experiment
+    )
+
+
+class ReviewSealSelection(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    run_id: str
+    seal_id: str = Field(pattern=r"^goldseal_[0-9a-f]{64}$")
+
+
+class ReviewAnalysisRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    operation: Literal["agreement", "consensus", "calibration"]
+    runs: list[ReviewSealSelection] = Field(min_length=2, max_length=8)
+    adjudicator: ReviewSealSelection | None = None
+
+
+class ReferenceApprovalRequest(ReviewSealSelection):
+    approved_by: str = Field(min_length=1, max_length=128, pattern=r"\S")
+
+
+@router.get("/campaigns/{campaign_id}/review-runs")
+def list_review_runs(request: Request, campaign_id: str) -> dict[str, Any]:
+    service = _gold(request)
+    return service._call(service.review_runs.list, campaign_id)
+
+
+@router.post("/campaigns/{campaign_id}/review-runs", status_code=201)
+def create_review_run(
+    request: Request,
+    campaign_id: str,
+    body: ReviewRunMetadata,
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+) -> dict[str, Any]:
+    service = _gold(request)
+    run = service._call(
+        service.review_runs.create,
+        campaign_id,
+        body,
+        _require_idempotency_key(idempotency_key),
+    )
+    return service.get_campaign(run.campaign_id)
+
+
+@router.delete("/campaigns/{campaign_id}/review-run")
+def delete_review_run(request: Request, campaign_id: str) -> dict[str, bool]:
+    service = _gold(request)
+    service._call(service.review_runs.retire, campaign_id, archive=False)
+    return {"deleted": True}
+
+
+@router.post("/campaigns/{campaign_id}/review-run/archive")
+def archive_review_run(request: Request, campaign_id: str) -> dict[str, bool]:
+    service = _gold(request)
+    service._call(service.review_runs.retire, campaign_id, archive=True)
+    return {"archived": True}
+
+
+@router.post("/campaigns/{campaign_id}/review-analysis")
+def analyze_review_runs(
+    request: Request, campaign_id: str, body: ReviewAnalysisRequest
+) -> dict[str, Any]:
+    service = _gold(request)
+    return service._call(
+        service.review_runs.analyze,
+        campaign_id,
+        body.runs,
+        operation=body.operation,
+        adjudicator=body.adjudicator,
+    )
+
+
+@router.post("/campaigns/{campaign_id}/review-reference")
+def approve_review_reference(
+    request: Request, campaign_id: str, body: ReferenceApprovalRequest
+) -> dict[str, Any]:
+    service = _gold(request)
+    return service._call(
+        service.review_runs.approve_reference,
+        campaign_id,
+        body.run_id,
+        body.seal_id,
+        body.approved_by.strip(),
+    )
+
+
+class ReviewerLabelRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    label: str = Field(min_length=1, max_length=128)
+
+
+@router.get("/studies")
+def list_scientific_studies(request: Request) -> dict[str, Any]:
+    service = _gold(request)
+    return service._call(service.review_runs.studies)
+
+
+@router.get("/reviewers")
+def list_reviewers(request: Request) -> dict[str, Any]:
+    service = _gold(request)
+    return service._call(service.review_runs.reviewers)
+
+
+@router.post("/reviewers", status_code=201)
+def create_reviewer(request: Request, body: ReviewerLabelRequest) -> dict[str, Any]:
+    service = _gold(request)
+    return service._call(service.review_runs.save_reviewer, body.label)
+
+
+@router.patch("/reviewers/{reviewer_id}")
+def rename_reviewer(
+    request: Request, reviewer_id: str, body: ReviewerLabelRequest
+) -> dict[str, Any]:
+    service = _gold(request)
+    return service._call(service.review_runs.save_reviewer, body.label, reviewer_id)
+
+
+@router.get("/campaigns/{campaign_id}/review-analysis")
+def list_review_analyses(request: Request, campaign_id: str) -> dict[str, Any]:
+    service = _gold(request)
+    return service._call(service.review_runs.saved_analyses, campaign_id)
+
+
+def _require_portable_json(request: Request) -> None:
+    if request.headers.get("content-type", "").split(";", 1)[0] != "application/json":
+        raise AppError(
+            ErrorCode.REQUEST_INVALID,
+            details=SafeErrorDetails(reason="experiment_package_invalid"),
+        )
+
+
+async def _portable_document(request: Request) -> bytes:
+    from offline_rag.app.gold_lab.portable_review import MAX_PACKAGE_BYTES
+
+    _require_portable_json(request)
+    raw = bytearray()
+    async for chunk in request.stream():
+        if len(raw) + len(chunk) > MAX_PACKAGE_BYTES:
+            raise AppError(
+                ErrorCode.REQUEST_INVALID,
+                details=SafeErrorDetails(reason="experiment_package_invalid"),
+            )
+        raw.extend(chunk)
+    return bytes(raw)
+
+
+@router.get("/portable-assignments")
+def imported_review_assignments(request: Request) -> dict[str, Any]:
+    service = _gold(request)
+    return service._call(service.portable.offline_runs) | {
+        "review_only": _runtime(request).review_only
+    }
+
+
+@router.post("/portable-assignments")
+async def import_review_assignment(request: Request) -> dict[str, Any]:
+    from starlette.concurrency import run_in_threadpool
+
+    service = _gold(request)
+    raw = await _portable_document(request)
+    return await run_in_threadpool(
+        service._call, service.portable.import_assignment, raw
+    )
+
+
+@router.post("/campaigns/{campaign_id}/portable-assignment")
+def export_review_assignment(request: Request, campaign_id: str):
+    from fastapi.responses import Response
+
+    service = _gold(request)
+    _require_portable_json(request)
+    raw = service._call(service.portable.issue, campaign_id)
+    return Response(
+        raw,
+        media_type="application/json",
+        headers={
+            "Content-Disposition": f'attachment; filename="{campaign_id}-assignment.json"'
+        },
+    )
+
+
+@router.get("/campaigns/{campaign_id}/portable-response")
+def export_review_response(request: Request, campaign_id: str):
+    from fastapi.responses import Response
+
+    service = _gold(request)
+    raw = service._call(service.portable.response, campaign_id)
+    return Response(
+        raw,
+        media_type="application/json",
+        headers={
+            "Content-Disposition": f'attachment; filename="{campaign_id}-response.json"'
+        },
+    )
+
+
+@router.post("/portable-responses")
+async def import_response_for_origin(
+    request: Request,
+    study_id: str | None = None,
+    attested: Annotated[bool, Header()] = False,
+) -> dict[str, Any]:
+    from starlette.concurrency import run_in_threadpool
+
+    if not attested:
+        raise AppError(
+            ErrorCode.REQUEST_INVALID,
+            details=SafeErrorDetails(reason="review_response_attestation_required"),
+        )
+    service = _gold(request)
+    raw = await _portable_document(request)
+    return await run_in_threadpool(
+        service._call, service.portable.receive_for_origin, raw, study_id
+    )
+
+
+@router.post("/campaigns/{campaign_id}/portable-response")
+async def import_review_response(
+    request: Request, campaign_id: str, attested: Annotated[bool, Header()] = False
+) -> dict[str, Any]:
+    from starlette.concurrency import run_in_threadpool
+
+    if not attested:
+        raise AppError(
+            ErrorCode.REQUEST_INVALID,
+            details=SafeErrorDetails(reason="review_response_attestation_required"),
+        )
+    service = _gold(request)
+    raw = await _portable_document(request)
+    return await run_in_threadpool(
+        service._call, service.portable.receive, campaign_id, raw
     )
