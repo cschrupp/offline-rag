@@ -55,11 +55,17 @@ should not override the current disposition here.
 - [x] **BETA-GAME-02B — Game identity, visual polish, and contribution rail** —
   Human accepted and promoted to canonical `main` at
   `76b168c7ffc1258cd744bc3b095759d7b059d175`.
-- [ ] **seneca-pp4 Increment 1 — Gold Lab scientific experiments** — independently
-  accepted at `da1c85e398fcd87ed860a45d5d2ebb2b50d2b673`. Human integration
-  authorization is pending. Evidence Sweep spatial-grid eligibility is qualified
-  in the candidate. Chunk Duel and the alternate Sweep presentation remain
-  unapproved. Find the Evidence remains held.
+- [x] **seneca-pp4 Increment 1 — Gold Lab scientific experiments and Review Runs** —
+  accepted implementation `da1c85e398fcd87ed860a45d5d2ebb2b50d2b673` and
+  portable-review candidate `e83ef9546d018d599a29c66822f68b4152dae776`
+  integrated by PR #24 at canonical main merge commit
+  `6157936d3c2c551801709204cc9855a27540d095`. Hosted PR backend/frontend
+  required checks passed; post-merge main CI is recorded in the qualification
+  handoff. Find the Evidence remains held with its original observations and
+  empty ledgers. Real workspace backing-store coexistence is not yet qualified;
+  clean model-free expert packaging is tracked separately as `seneca-7yk`.
+  Chunk Duel and the alternate Sweep presentation remain unapproved. See
+  [`docs/evidence/gold-lab-portable-review/QUALIFICATION.md`](docs/evidence/gold-lab-portable-review/QUALIFICATION.md).
 - [x] **BETA-CONV-01 — Intent-aware Conversation Operations** — design
   independently accepted, Human accepted, and promoted to canonical `main` at
   `b61570f0815aaaa44d632d82c1fc50f63c673884`. The deterministic implementation

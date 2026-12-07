@@ -2,7 +2,7 @@
 
 **Status:** LIVE PLANNING / NON-AUTHORIZING\
 **Canonical reference:** `main` (see Git for current tip)\
-**Updated:** 2026-11-14
+**Updated:** 2026-12-07
 
 This document is the live queue for work that remains after the Human-accepted
 Slice 16 closeout and the post-L6 parser-stack corrective.
@@ -50,7 +50,9 @@ Slice 18E — Storage Location & Data Root Selection — PLANNED / NOT AUTHORIZE
 Slice 18F — Canonical Documentation & Portfolio Narrative — PLANNED / NOT AUTHORIZED
 Slice 18G — Public Release & Demo Assembly — PLANNED / NOT AUTHORIZED
 Milestone 7 closeout — NOT AUTHORIZED
-seneca-pp4 Increment 1 — INDEPENDENTLY ACCEPTED / HUMAN INTEGRATION AUTHORIZATION PENDING
+seneca-pp4 Increment 1 — COMPLETE / INTEGRATED at 6157936d; post-merge CI status in qualification record
+seneca-5je Review Runs + portable collaboration — COMPLETE / INTEGRATED at 6157936d
+seneca-7yk Offline Review distribution — OPEN / IMPLEMENTATION NOT AUTHORIZED
 Chunk Duel and alternate Evidence Sweep — UNAPPROVED
 ```
 
@@ -147,17 +149,30 @@ available under Advanced Gold Lab. Do not change Gold scientific semantics,
 publication authority, relevance scale, or ledger guarantees. Slice 17 remains
 NOT AUTHORIZED.
 
-### seneca-pp4 — Gold Lab scientific workflow
+### seneca-pp4 — Gold Lab scientific workflow and Review Runs
 
-Increment 1 is independently accepted at
-`da1c85e398fcd87ed860a45d5d2ebb2b50d2b673`. The accepted candidate qualifies
-native and historical admission, canonical Games adjudication, versioned
-scientific seals, and experiment-specific Results. Human approved the exact
-Evidence Sweep spatial grid. Canonical integration and release of the held
-Find the Evidence campaign remain separate decisions. See the
-[qualification record](evidence/gold-lab-increment-1/QUALIFICATION.md) and
-[operator handoff](evidence/gold-lab-increment-1/EXPERT_HANDOFF.md).
-Increment 2 remains outside scope.
+Increment 1 (`da1c85e398fcd87ed860a45d5d2ebb2b50d2b673`) and the accepted
+Review Run/portable collaboration candidate
+(`e83ef9546d018d599a29c66822f68b4152dae776`) are integrated by PR #24 at
+canonical main merge commit `6157936d3c2c551801709204cc9855a27540d095`.
+The merge preserves accepted ancestry. Hosted PR backend and frontend required
+checks passed; post-merge main CI is recorded in the qualification record. The
+Human portable-review walkthrough is complete, with assistance needed to
+return a response to its originating isolated scientist instance; assignment-
+origin custody remains strict.
+
+The two Find the Evidence campaigns remain unchanged: 36 families, 70 frozen
+queries, 350 saved arm records, 43 review groups, 1,995 pending judgments and
+empty original ledgers. The held campaign remains held. Real workspace
+corpus/index backing-store coexistence has not been qualified because the
+existing storage owner was not interrupted. Model-free clean-computer packaging
+is separately registered as `seneca-7yk` and is not authorized for
+implementation by this integration. No real expert assignments, external
+exposure, retrieval rerun or runtime configuration change is authorized by
+this integration. Increment 2 remains outside scope. See the
+[portable-review qualification](evidence/gold-lab-portable-review/QUALIFICATION.md),
+[Increment 1 qualification](evidence/gold-lab-increment-1/QUALIFICATION.md),
+and [expert handoff](evidence/gold-lab-increment-1/EXPERT_HANDOFF.md).
 
 ### BETA-GOLD-POOL-01 — Qualified query-prompt support for Gold pooling
 
