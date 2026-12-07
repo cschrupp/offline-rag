@@ -22,6 +22,7 @@ from offline_rag.app.gold_lab.models import (
 )
 from offline_rag.app.gold_lab.paths import campaign_dir, campaign_json_path, project_dir
 from offline_rag.app.gold_lab.publish import atomic_publish_nested_directory
+from offline_rag.app.gold_lab.tasks import blind_task_views
 from offline_rag.ingestion.io import atomic_write_text
 
 
@@ -170,13 +171,20 @@ class ReviewRunService:
 
         portable = PortableReviewService(self)
         study = self._study(study_id)
+        experiment = self.seals._experiment(study)
         baseline = self.mutations.load_effective_state(study_id).baseline
         runs = []
         labels = {r["reviewer_id"]: r["label"] for r in self.reviewers()["reviewers"]}
         for campaign in self.store.list_campaigns(project_id=study.project_id):
             if campaign.experiment_campaign_id == study_id:
                 state = self.mutations.load_effective_state(campaign.campaign_id)
-                tasks = self.mutations.blind_task_views(campaign.campaign_id)
+                tasks = blind_task_views(state)
+                questions = [
+                    task for task in tasks if task.task_kind == "question_check"
+                ]
+                evidence = [
+                    task for task in tasks if task.task_kind == "absolute_relevance"
+                ]
                 excluded = {
                     case.draft_case_id
                     for case in state.baseline.cases
@@ -197,6 +205,26 @@ class ReviewRunService:
                         "work_complete": not any(
                             task.active and task.state == "pending" for task in tasks
                         ),
+                        "progress": {
+                            "questions_reviewed": sum(
+                                task.state == "completed" for task in questions
+                            ),
+                            "questions_remaining": sum(
+                                task.state == "pending" for task in questions
+                            ),
+                            "evidence_judged": sum(
+                                task.active and task.state == "completed"
+                                for task in evidence
+                            ),
+                            "evidence_ready": sum(
+                                task.active and task.state == "pending"
+                                for task in evidence
+                            ),
+                            "evidence_blocked": sum(
+                                not task.active and task.case_id not in excluded
+                                for task in evidence
+                            ),
+                        },
                         "assigned": len(tasks),
                         "completed": sum(task.state == "completed" for task in tasks),
                         "unassigned_groups": len(baseline.cases) - len(assigned_groups),
@@ -219,6 +247,17 @@ class ReviewRunService:
             "source": study.corpus_name,
             "held": study.experiment_review_hold,
             "experiment_sha256": study.experiment_sha256,
+            "population": {
+                "documents": len(experiment.document_ids),
+                "families": len({query.family_id for query in experiment.queries}),
+                "queries": len(experiment.queries),
+                "arms": len(experiment.arms),
+                "recorded_rankings": sum(
+                    ranking.state == "completed"
+                    for query in experiment.queries
+                    for ranking in query.rankings.values()
+                ),
+            },
             "groups": [
                 {
                     "id": case.draft_case_id,

@@ -6,6 +6,8 @@ export type ExpertCampaignState = {
   qcPending: number;
   relevanceCompleted: number;
   relevancePending: number;
+  relevanceBlocked: number;
+  relevanceExcluded: number;
   nextPrimaryGame: "question_check" | "rapid_fire" | null;
   primaryComplete: boolean;
   firstQcTaskId: string | null;
@@ -23,6 +25,11 @@ export function deriveExpertCampaignState(
   let qcPending = 0;
   let relevanceCompleted = 0;
   let relevancePending = 0;
+  let relevanceBlocked = 0;
+  let relevanceExcluded = 0;
+  const reviewedCases = new Set(tasks.filter(
+    (task) => task.task_kind === "question_check" && task.state === "completed",
+  ).map((task) => task.case_id));
   let firstQcTaskId: string | null = null;
   let firstRfTaskId: string | null = null;
 
@@ -39,7 +46,10 @@ export function deriveExpertCampaignState(
     if (task.task_kind === "absolute_relevance") {
       if (task.state === "completed") {
         relevanceCompleted += 1;
-      } else if (task.state === "pending" && task.active) {
+      } else if (!task.active) {
+        if (reviewedCases.has(task.case_id)) relevanceExcluded += 1;
+        else relevanceBlocked += 1;
+      } else if (task.state === "pending") {
         relevancePending += 1;
         if (!firstRfTaskId) firstRfTaskId = task.task_id;
       }
@@ -58,6 +68,8 @@ export function deriveExpertCampaignState(
     qcPending,
     relevanceCompleted,
     relevancePending,
+    relevanceBlocked,
+    relevanceExcluded,
     nextPrimaryGame,
     primaryComplete: nextPrimaryGame === null,
     firstQcTaskId,

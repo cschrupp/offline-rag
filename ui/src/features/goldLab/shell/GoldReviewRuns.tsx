@@ -1,5 +1,5 @@
 import { useMutation, useQueries, useQuery } from "@tanstack/react-query";
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import { apiRequest } from "../../../api/client";
 import { closeGoldCampaign } from "../api/client";
@@ -8,7 +8,17 @@ import { Button } from "../../../components/Button";
 import { GoldExperimentResults } from "./GoldExperimentResults";
 import { goldLabErrorMessage } from "../errors/goldLabErrors";
 
+import { useGoldLabGuide, type GoldLabGuideKey } from "../guide/GoldLabGuideContext";
+import fteDescription from "./find-the-evidence-description.json";
+
 type Run = {
+  progress?: {
+    questions_reviewed: number;
+    questions_remaining: number;
+    evidence_judged: number;
+    evidence_ready: number;
+    evidence_blocked: number;
+  };
   campaign_id: string;
   has_judgments: boolean;
   work_complete: boolean;
@@ -32,10 +42,11 @@ type Study = {
   source: string;
   held: boolean;
   experiment_sha256: string;
+  population?: { documents: number; families: number; queries: number; arms: number; recorded_rankings: number };
   groups: { id: string; question: string; candidates: number }[];
   runs: Run[];
 };
-type Seal = { seal_id: string; completed: boolean; consensus?: boolean };
+type Seal = { seal_id: string; completed: boolean; consensus?: boolean; approved_by?: string };
 type Selection = { run_id: string; seal_id: string };
 type Analysis = {
   completed?: boolean;
@@ -77,6 +88,10 @@ export function GoldReviewRuns({ campaignId }: { campaignId: string }) {
     incoming ? "Review progress received. Import the completed response when ready." : "");
   const [focusedRun, setFocusedRun] = useState(incoming?.campaign_id);
   const [creating, setCreating] = useState(false);
+  const createHeading = useRef<HTMLHeadingElement>(null);
+  useEffect(() => {
+    if (section === "Review Runs" && creating) createHeading.current?.focus();
+  }, [section, creating]);
   const [importFor, setImportFor] = useState<string | null>(null);
   const [confirmEvaluation, setConfirmEvaluation] = useState<string | null>(null);
   const [reviewer, setReviewer] = useState("");
@@ -101,6 +116,7 @@ export function GoldReviewRuns({ campaignId }: { campaignId: string }) {
     ),
     onSuccess: async (identity) => {
       setReviewer(identity.reviewer_id);
+      setNotice("Reviewer selected. Name the run and choose its scope.");
       await Promise.all([reviewers.refetch(), study.refetch()]);
     },
   });
@@ -118,6 +134,35 @@ export function GoldReviewRuns({ campaignId }: { campaignId: string }) {
     (runSeals[i].data?.seals ?? []).filter((seal) => seal.completed && !seal.consensus)
       .map((seal) => ({ ...seal, run_id: run.campaign_id, label: run.run_label, reviewer_id: run.reviewer_id })),
   );
+  const description = study.data?.experiment_sha256 === fteDescription.experiment_sha256
+    ? fteDescription : undefined;
+  const readyToEvaluate = runs.filter((run) => !run.archived && run.work_complete &&
+    (!run.portable_review?.issued || run.portable_review.response_completed));
+  const openImports = runs.filter((run) => run.status === "open" && run.portable_review?.issued &&
+    !run.portable_review.response_completed && !run.archived);
+  const localWork = runs.filter((run) => run.status === "open" && !run.work_complete &&
+    !run.portable_review?.issued && !run.archived);
+  const unsavedReady = readyToEvaluate.filter((run) =>
+    !options.some((option) => option.run_id === run.campaign_id));
+  const { setGuideKey } = useGoldLabGuide();
+  let guide: GoldLabGuideKey = "scientific_study";
+  if (study.data?.held) guide = "study_held";
+  else if (section === "Scientific Analysis") {
+    guide = options.length >= 2 ? "study_analysis" : "study_analysis_blocked";
+  } else if (section === "Results") guide = "study_results";
+  else if (section === "Review Runs") guide = importFor ? "response_import" : "study_runs";
+  else if (unsavedReady.length) guide = "study_review_ready";
+  else if (openImports.length) guide = "study_awaiting_response";
+  else if (study.data && !runs.length) guide = "study_empty";
+  useEffect(() => setGuideKey(guide), [guide, setGuideKey]);
+
+  function openRunAction(run: Run, action: "evaluate" | "import") {
+    setFocusedRun(run.campaign_id);
+    setConfirmEvaluation(action === "evaluate" ? run.campaign_id : null);
+    setImportFor(action === "import" ? run.campaign_id : null);
+    setSection("Review Runs");
+  }
+
   const [subset, setSubset] = useState(false);
   const [operation, setOperation] = useState("agreement");
   const [selected, setSelected] = useState<string[]>([]);
@@ -208,6 +253,9 @@ export function GoldReviewRuns({ campaignId }: { campaignId: string }) {
       method: "POST",
       json: { ...choose(String(data.get("reference"))), approved_by: data.get("authority") },
     }),
+    onSuccess: async () => {
+      await Promise.all(runSeals.map((query) => query.refetch()));
+    },
   });
   const result = analyze.data;
   const reopened = analyses.data?.analyses.find((item) => item.analysis_id === savedAnalysis);
@@ -229,10 +277,46 @@ export function GoldReviewRuns({ campaignId }: { campaignId: string }) {
       </nav>
       {section === "Overview" && study.data ? <section className="card stack">
         <h2>Overview</h2>
-        <p>{study.data.source} · {study.data.held ? "Held" : "Open for review runs"}</p>
-        <p>{study.data.groups.length} frozen review groups · {study.data.groups.reduce((count, group) => count + group.candidates, 0)} candidate tasks · {runs.length} independent runs</p>
-        <p>Experiment <code>{study.data.experiment_sha256}</code></p>
-        <Link to={`/gold-lab/campaigns/${campaignId}`}>Open original campaign</Link>
+        <h3>Scientific objective</h3>
+        <p>{description?.objective ?? "No approved scientific objective is recorded for this study."}</p>
+        <h3>Frozen experiment</h3>
+        <p>{study.data.source} · {study.data.held ? "Held for qualification" : "Open for review runs"}</p>
+        {study.data.population ? <p>
+          {study.data.population.documents} source documents · {study.data.population.families} concept families ·{" "}
+          {study.data.population.queries} frozen queries · {study.data.population.arms} retrieval arms ·{" "}
+          {study.data.population.recorded_rankings} saved rankings
+        </p> : null}
+        <p>{study.data.groups.length} frozen review groups · {study.data.groups.reduce((count, group) => count + group.candidates, 0)} candidate judgments</p>
+        {description ? <details>
+          <summary>Predeclared comparisons</summary>
+          <ul>{description.contrasts.map((contrast) => <li key={contrast}>{contrast}</li>)}</ul>
+          <p>Approved under {description.authority}.</p>
+        </details> : null}
+        <h3>Collect independent reviews</h3>
+        <p>{runs.length} runs · {completed.length} closed · {openImports.length} awaiting a completed response</p>
+        {study.data.held ? <p>Review creation and scientific evaluation are unavailable while the study is held.</p> :
+          <div className="row">
+            <Button onClick={() => { setCreating(true); setImportFor(null); setSection("Review Runs"); }}>Create Review Run</Button>
+            {localWork.map((run) => <Button key={run.campaign_id} variant="secondary"
+              to={`/gold-lab/campaigns/${run.campaign_id}`}>{run.has_judgments ? "Resume" : "Open"} {run.run_label}</Button>)}
+            {openImports.map((run) => <Button key={run.campaign_id} variant="secondary"
+              onClick={() => openRunAction(run, "import")}>Import response for {run.run_label}</Button>)}
+          </div>}
+        <h3>Evaluate the frozen retrieval results</h3>
+        <p>{options.length ? "Saved reviews are available for scientific analysis."
+          : readyToEvaluate.length ? "Save an eligible review to compare retrieval arms."
+          : "Complete a local review or import a completed response to start individual evaluation."}</p>
+        {!study.data.held ? <div className="row">
+          {unsavedReady.map((run) =>
+            <Button key={run.campaign_id} onClick={() => openRunAction(run, "evaluate")}>Evaluate {run.run_label}</Button>)}
+          {options.length ? <Button onClick={() => setSection("Results")}>Open Results</Button> : null}
+          {options.length >= 2 ? <Button variant="secondary" onClick={() => setSection("Scientific Analysis")}>Compare saved reviews</Button> : null}
+        </div> : null}
+        <details style={{ overflowWrap: "anywhere" }}><summary>Technical details</summary>
+          <p>Experiment <code>{study.data.experiment_sha256}</code></p>
+          {description ? <p>Approved plan SHA-256 <code>{description.campaign_plan_sha256}</code></p> : null}
+          <Link to={`/gold-lab/campaigns/${campaignId}`}>Open original campaign</Link>
+        </details>
       </section> : null}
       {section === "Review Runs" ? <section className="card stack">
       <h2>Review Runs</h2>
@@ -243,9 +327,11 @@ export function GoldReviewRuns({ campaignId }: { campaignId: string }) {
       </div>
       {importFor === "study" ? <GoldResponseImport studyId={campaignId} onImported={imported} /> : null}
       {creating ? <>
-      <h3 id="create-review-run">Create a review run</h3>
+      <h3 id="create-review-run" tabIndex={-1} ref={createHeading}>Create a review run</h3>
       {study.data?.held ? <p>This study is held for qualification.</p> : <>
-      <label htmlFor="study-reviewer">Reviewer</label><select id="study-reviewer" value={reviewer} onChange={(event) => setReviewer(event.target.value)}>
+      <p id="reviewer-attribution">Reviewer identity records who made the judgments. Reuse an identity for repeat reviews by the same person. Create a separate identity for each independent expert. An identity does not grant access.</p>
+      {reviewers.isSuccess && !reviewers.data.reviewers.length ? <p>No reviewers yet. Create a reviewer identity to assign this run.</p> : null}
+      <label htmlFor="study-reviewer">Reviewer</label><select aria-describedby="reviewer-attribution" id="study-reviewer" value={reviewer} onChange={(event) => setReviewer(event.target.value)}>
         <option value="">New reviewer</option>
         {reviewers.data?.reviewers.map((item) => <option key={item.reviewer_id} value={item.reviewer_id}>{item.label} · {item.reviewer_id.slice(-8)}</option>)}
       </select>
@@ -255,6 +341,7 @@ export function GoldReviewRuns({ campaignId }: { campaignId: string }) {
       }}>
         <label>Reviewer display name <input name="label" required maxLength={128}
           defaultValue={reviewers.data?.reviewers.find((item) => item.reviewer_id === reviewer)?.label ?? ""} /></label>
+        <p>{reviewer ? "Changing the display name keeps existing attribution and assignment custody." : "Use a recognizable name for the person who will do the review."}</p>
         <Button type="submit" disabled={reviewerMutation.isPending}>{reviewer ? "Save reviewer label" : "Create reviewer"}</Button>
       </form>
       </>}
@@ -264,7 +351,8 @@ export function GoldReviewRuns({ campaignId }: { campaignId: string }) {
         const action = submitter instanceof HTMLButtonElement ? submitter.value : "local";
         create.mutate({ data: new FormData(event.currentTarget), action });
       }}>
-        <label>Run label <input name="run_label" required maxLength={128} /></label>
+        <label>Run label <input name="run_label" aria-describedby="run-label-help" required maxLength={128} /></label>
+        <p id="run-label-help">Name this particular review, for example Practice run or First independent review.</p>
         <label><input type="checkbox" checked={subset} onChange={(event) => setSubset(event.target.checked)} /> Select review groups</label>
         {subset ? <fieldset><legend>Groups to assign</legend>
           {study.data?.groups.map((group) => (
@@ -282,14 +370,18 @@ export function GoldReviewRuns({ campaignId }: { campaignId: string }) {
       {[...runs].sort((left, right) => Number(right.campaign_id === focusedRun) - Number(left.campaign_id === focusedRun)).map((run) => {
         const portable = run.portable_review;
         const open = run.status === "open" && !run.archived;
-        const ready = run.work_complete && (!portable?.issued || portable.response_completed);
+        const ready = readyToEvaluate.some((item) => item.campaign_id === run.campaign_id);
         const saved = options.find((option) => option.run_id === run.campaign_id);
         const status = run.archived ? "Archived" : saved ? "Results available" :
           ready ? "Ready to evaluate" : portable?.issued ? "Awaiting response" :
           run.has_judgments ? "Review in progress" : open ? "Not started" : "Closed";
         return <article className="card stack" key={run.campaign_id}>
         <h3>{run.run_label}</h3>
-        <p>{run.reviewer_label} · {status} · {run.completed} / {run.assigned} assigned tasks completed</p>
+        <p>{run.reviewer_label} · {status}</p>
+        {run.progress ? <>
+          <p>{run.progress.questions_reviewed} questions reviewed · {run.progress.questions_remaining} remaining</p>
+          <p>{run.progress.evidence_judged} evidence judgments · {run.progress.evidence_ready} ready · {run.progress.evidence_blocked} awaiting Question Check</p>
+        </> : null}
         <p>{run.referenced ? "Referenced by scientific artifacts" : "Disposable"} · {run.group_ids ? `${run.group_ids.length} assigned groups` : "Full study"}</p>
         <p>{run.unassigned_groups} unassigned groups · {run.excluded_candidates} excluded candidates · {run.unjudged_candidates} unjudged candidates</p>
         <div className="row">
@@ -331,14 +423,21 @@ export function GoldReviewRuns({ campaignId }: { campaignId: string }) {
       </section> : null}
       {section === "Scientific Analysis" ? <section className="card stack">
         <h2>Scientific Analysis</h2>
+        <h3>Which question are you trying to answer?</h3>
+        <p>Evaluate one completed review on its own from Review Runs. Retrieval comparisons measure the recorded retrieval arms under the selected saved judgments.</p>
         <label>Scientific operation <select value={operation} onChange={(event) => {
           setOperation(event.target.value); setSelected([]); setAdjudication(""); analyze.reset();
         }}>
-          <option value="agreement">Review agreement</option>
-          <option value="consensus">Register consensus</option>
-          <option value="calibration">Compare to approved reference</option>
+          <option value="agreement">How consistent were the reviews?</option>
+          <option value="consensus">Which judgments can support consensus?</option>
+          <option value="calibration">How does a review compare to an approved reference?</option>
         </select></label>
-        <p>Register an individual seal on each completed run before selecting it here.</p>
+        <p>{operation === "agreement"
+          ? "Select two saved runs. Agreement describes jointly judged overlap; it cannot establish correctness."
+          : operation === "calibration"
+          ? "Choose a saved review and an explicitly approved compatible reference. The comparison describes overlap with that reference."
+          : "Choose one saved run per reviewer. A completed adjudication run can resolve conflicts while preserving each original judgment."}</p>
+        {options.length < 2 ? <Button variant="secondary" onClick={() => setSection("Review Runs")}>Open Review Runs to save completed reviews</Button> : null}
         {operation === "calibration" ? [0, 1].map((i) => (
           <label key={i}>{i === 0 ? "Calibration run" : "Approved reference"} <select value={selected[i] ?? ""} onChange={(event) => {
             const next = [...selected];
@@ -346,7 +445,7 @@ export function GoldReviewRuns({ campaignId }: { campaignId: string }) {
             setSelected(next);
             analyze.reset();
           }}><option value="">Select a seal</option>{options.map((option) => (
-            <option key={option.seal_id} value={`${option.run_id}/${option.seal_id}`}>{option.label} · {option.seal_id.slice(9, 21)}</option>
+            <option key={option.seal_id} value={`${option.run_id}/${option.seal_id}`}>{option.label} · {option.seal_id.slice(9, 21)}{i === 1 ? ` · approved by ${option.approved_by}` : ""}</option>
           ))}</select></label>
         )) : options.map((option) => {
           const key = `${option.run_id}/${option.seal_id}`;
@@ -364,7 +463,8 @@ export function GoldReviewRuns({ campaignId }: { campaignId: string }) {
           <option value="">None</option>
           {options.map((option) => <option key={option.seal_id} value={`${option.run_id}/${option.seal_id}`}>{option.label}</option>)}
         </select></label> : null}
-        <Button disabled={selected.filter(Boolean).length < 2 || (operation !== "consensus" && selected.length !== 2) || analyze.isPending}
+        {operation === "calibration" && !options.some((option) => option.approved_by) ? <p>Use the approval form below to designate an eligible saved reference.</p> : null}
+        <Button disabled={study.data?.held || new Set(selected.filter(Boolean).map((key) => key.split("/")[0])).size !== selected.filter(Boolean).length || selected.filter(Boolean).length < 2 || (operation !== "consensus" && selected.length !== 2) || analyze.isPending}
           onClick={() => analyze.mutate()}>Run selected operation</Button>
         {result ? <ReviewReport result={result} /> : null}
         {result?.unresolved_groups?.length ? <p>Adjudication required for {result.unresolved_groups.join(", ")}.</p> : null}
@@ -378,13 +478,15 @@ export function GoldReviewRuns({ campaignId }: { campaignId: string }) {
             {options.map((option) => <option key={option.seal_id} value={`${option.run_id}/${option.seal_id}`}>{option.label}</option>)}
           </select></label>
           <label>Approving authority <input name="authority" required maxLength={128} /></label>
-          <Button type="submit" variant="secondary" disabled={approve.isPending}>Approve calibration reference</Button>
+          <Button type="submit" variant="secondary" disabled={study.data?.held || approve.isPending || !options.length}>Approve calibration reference</Button>
           {approve.isSuccess ? <p role="status">Calibration reference approved.</p> : null}
         </form>
       </section> : null}
       {section === "Results" ? <section className="stack">
         <div className="card stack">
           <h2>Results</h2>
+          <p>Scores use the selected saved judgments and comparable depth. Check paired denominators and execution completeness before interpreting a difference. Unjudged passages and unavailable metrics are distinct from measured zero.</p>
+          {!completed.length ? <Button onClick={() => setSection("Review Runs")}>Open Review Runs to complete a review</Button> : null}
           <label>Saved scientific analysis <select value={savedAnalysis} onChange={(event) => setSavedAnalysis(event.target.value)}>
             <option value="">Select a saved analysis</option>
             {analyses.data?.analyses.map((item) => <option key={item.analysis_id} value={item.analysis_id}>{item.operation} · {item.analysis_id?.slice(0, 12)}</option>)}

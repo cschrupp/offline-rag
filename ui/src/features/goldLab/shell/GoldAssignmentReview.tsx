@@ -1,10 +1,11 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Button } from "../../../components/Button";
 import { ConfirmDialog } from "../../../components/ConfirmDialog";
 import { closeGoldCampaign, listGoldTasks } from "../api/client";
 import { goldLabErrorMessage } from "../errors/goldLabErrors";
 import { EVIDENCE_SWEEP_GAME_ID, EVIDENCE_SWEEP_PRESENTATION_ID, isAllowProduction } from "../policy/presentations";
+import { useGoldLabGuide } from "../guide/GoldLabGuideContext";
 import { goldLabQueryKeys } from "../queryKeys";
 import { applySessionConfig } from "../state/sessionConfig";
 import type { GoldCampaign } from "../types";
@@ -28,8 +29,10 @@ export function GoldAssignmentReview({ campaign }: { campaign: GoldCampaign }) {
   });
   const closed = campaign.status === "closed";
   const state = deriveExpertCampaignState(tasks.data?.tasks ?? []);
-  const evidenceAssigned = tasks.data?.tasks.filter((task) => task.task_kind === "absolute_relevance").length ?? 0;
-  const waitingForQuestions = state.qcPending > 0;
+  const { setGuideKey } = useGoldLabGuide();
+  useEffect(() => {
+    setGuideKey(closed ? "offline_complete" : "offline_review");
+  }, [closed, setGuideKey]);
   const game = state.nextPrimaryGame;
   const next = game ? applySessionConfig(new URLSearchParams(), {
     game, workload: "until_stop", taskId: continueAnchorTaskId(state),
@@ -51,7 +54,7 @@ export function GoldAssignmentReview({ campaign }: { campaign: GoldCampaign }) {
       <p>{state.qcReviewed} of {state.qcReviewed + state.qcPending} reviewed</p>
       <h2>Review evidence</h2>
       <p>Judge how well each passage supports its accepted question.</p>
-      <p>{state.relevanceCompleted} of {evidenceAssigned} candidate passages judged · {state.relevancePending} ready{waitingForQuestions ? " · Question review comes first" : ""}</p>
+      <p>{state.relevanceCompleted} judged · {state.relevancePending} ready · {state.relevanceBlocked} awaiting Question Check · {state.relevanceExcluded} excluded</p>
       {!closed && next ? <Button to={`/gold-lab/campaigns/${id}/work?${next}`}>
         {game === "question_check" ? (state.qcReviewed ? "Resume question review" : "Start question review") :
           (state.relevanceCompleted ? "Resume evidence review" : "Start evidence review")}
@@ -60,6 +63,7 @@ export function GoldAssignmentReview({ campaign }: { campaign: GoldCampaign }) {
     </section> : null}
     <section className="card stack">
       <h2>Return your review</h2>
+      {!closed ? <p>End a session to pause and resume later. Completing the review locks your judgments.</p> : null}
       {closed ? <>
         <p>Send the downloaded response file to the scientist who issued your assignment.</p>
         <a href={`/v1/gold-lab/campaigns/${id}/portable-response`} download>Download completed response</a>

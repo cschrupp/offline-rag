@@ -1454,6 +1454,61 @@ def _admit_review_run_fixture(client, ctx):
     return study_id
 
 
+def test_review_run_progress_follows_effective_question_decisions(tmp_path: Path):
+    with _ready_client(tmp_path) as (client, ctx):
+        study_id = _admit_review_run_fixture(client, ctx)
+        runs = f"/v1/gold-lab/campaigns/{study_id}/review-runs"
+        created = client.post(
+            runs,
+            json={
+                "reviewer_id": "alice",
+                "reviewer_label": "Alice",
+                "run_label": "Rehearsal",
+                "group_ids": ["overlap"],
+            },
+            headers={"Idempotency-Key": "progress-run"},
+        )
+        assert created.status_code == 201, created.text
+        run = f"/v1/gold-lab/campaigns/{created.json()['campaign_id']}"
+        tasks = client.get(run + "/tasks").json()["tasks"]
+        question = next(t for t in tasks if t["task_kind"] == "question_check")
+        passage = next(t for t in tasks if t["task_kind"] == "absolute_relevance")
+
+        def assert_progress(reviewed, remaining, judged, ready, blocked, excluded):
+            progress = client.get(runs).json()["runs"][0]
+            assert progress["progress"] == {
+                "questions_reviewed": reviewed,
+                "questions_remaining": remaining,
+                "evidence_judged": judged,
+                "evidence_ready": ready,
+                "evidence_blocked": blocked,
+            }
+            assert progress["excluded_candidates"] == excluded
+
+        def decide(decision, key):
+            response = client.post(
+                f"{run}/tasks/{question['task_id']}/question-check",
+                json={"decision": decision},
+                headers={"Idempotency-Key": key},
+            )
+            assert response.status_code == 200, response.text
+
+        assert_progress(0, 1, 0, 0, 2, 0)
+        decide("accept", "accept-first")
+        assert_progress(1, 0, 0, 2, 0, 0)
+        response = client.post(
+            f"{run}/tasks/{passage['task_id']}/relevance",
+            json={"relevance": 0},
+            headers={"Idempotency-Key": "explicit-zero"},
+        )
+        assert response.status_code == 200, response.text
+        assert_progress(1, 0, 1, 1, 0, 0)
+        decide("reject", "reject-correction")
+        assert_progress(1, 0, 0, 0, 0, 2)
+        decide("accept", "accept-correction")
+        assert_progress(1, 0, 1, 1, 0, 0)
+
+
 def test_independent_review_runs_and_scientific_custody(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

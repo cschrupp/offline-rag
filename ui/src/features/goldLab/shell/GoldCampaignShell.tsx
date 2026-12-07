@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { Badge } from "../../../components/Badge";
 import { Button } from "../../../components/Button";
@@ -12,6 +12,7 @@ import {
   EVIDENCE_SWEEP_PRESENTATION_ID,
   isAllowProduction,
 } from "../policy/presentations";
+import { useGoldLabGuide } from "../guide/GoldLabGuideContext";
 import { goldLabQueryKeys } from "../queryKeys";
 import {
   anchorTaskForCase,
@@ -67,6 +68,16 @@ export function GoldCampaignShell({ campaign }: Props) {
     () => deriveExpertCampaignState(tasks),
     [tasks],
   );
+  const { setGuideKey } = useGoldLabGuide();
+  const isReviewRun = Boolean(campaign.review_run_label);
+  const waitingForResponse = reviewElsewhere && !campaign.portable_review?.response_completed;
+  const guide = !isReviewRun ? "campaign"
+    : waitingForResponse ? "study_awaiting_response"
+    : tasksQuery.isError ? "session_error"
+    : tasksQuery.isPending ? "session_preparing"
+    : closed || expertState.primaryComplete ? "study_review_ready"
+    : "offline_review";
+  useEffect(() => setGuideKey(guide), [guide, setGuideKey]);
   const gameEligiblePending = useMemo(
     () => eligiblePendingForGame(tasks, session.game),
     [tasks, session.game],
@@ -239,6 +250,13 @@ export function GoldCampaignShell({ campaign }: Props) {
           {campaign.reviewer_label} · {campaign.review_group_count == null ? "Full study" : `${campaign.review_group_count} assigned review groups`}
         </p> : null}
       </header>
+
+      {isReviewRun && !closed && !reviewElsewhere ? <p>
+        End a session to take a break and resume later. Complete the review only when its assigned work is finished.
+      </p> : null}
+      {isReviewRun && tasksQuery.isSuccess ? <p>
+        {expertState.relevanceBlocked} candidate passages awaiting Question Check · {expertState.relevanceExcluded} excluded
+      </p> : null}
 
       {tasksQuery.isError ? (
         <section
