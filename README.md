@@ -372,6 +372,9 @@ cd ui && npm test && npm run lint && npm run typecheck && npm run build
 
 Live post-closeout backlog: [`docs/BACKLOG.md`](docs/BACKLOG.md).
 
+Research and design bibliography: [`docs/REFERENCES.md`](docs/REFERENCES.md),
+including Gold Lab workflow UX, human review and retrieval evaluation references.
+
 Detailed SHAs and evidence: [`ROADMAP.md`](ROADMAP.md),
 [`docs/slice16_closeout_inventory.md`](docs/slice16_closeout_inventory.md),
 [`docs/slice16j_final_branding.md`](docs/slice16j_final_branding.md),
