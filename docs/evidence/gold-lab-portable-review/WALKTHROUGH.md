@@ -20,19 +20,16 @@ The scientist and reviewer use separate local Seneca instances and separate data
 4. Resume through **Offline review assignments → Open or resume review** after closing the browser or restarting Seneca. A progress response can be exported before finishing.
 5. After all assigned work is complete, choose **Mark review complete**, confirm and select **Download completed response**. Return that file to the scientist.
 
-## Review-only startup for the local operator
+## Reviewer installation and launch
 
-Use the matching candidate frontend and backend. From an installed application directory, launch the standard Seneca server with a separate data directory and a free loopback port. Configure the launcher once so reviewer actions are browser-only.
+For the qualified Linux x86-64/WSL workstation installation, install the matching Seneca release before distributing an assignment. The workstation installer currently requires a locally available Ollama model to provision the general application. The separate review-only service does not load or call that model, does not open the scientist's indexes, and binds only to loopback. A self-contained model-free installer for a clean expert computer has not been qualified; do not represent this workstation package as supporting macOS or native Windows installation.
+
+After the matching application is installed, the reviewer starts Seneca Offline Review from the desktop Applications menu, or runs this single command if the workstation command is on PATH:
 
 ```bash
-OFFLINE_RAG_REVIEW_ONLY=1 \
-OFFLINE_RAG_DATA_DIR=/absolute/path/to/separate-review-data \
-OFFLINE_RAG_HTTP_HOST=127.0.0.1 \
-OFFLINE_RAG_HTTP_PORT=48672 \
-OFFLINE_RAG_UI_DIR=/absolute/path/to/matching/ui/dist \
-.venv/bin/python -m offline_rag.api.server
+seneca offline-review
 ```
 
-Open `http://127.0.0.1:48672/gold-lab/assignments`. Review-only startup opens no embedding, reranking, generation or vector-index resources and restricts Gold Lab calls to imported assignments. Keep the review data directory to resume.
+The launcher starts the isolated review-only service and opens `http://127.0.0.1:48670/gold-lab`. The reviewer then imports the assignment in the browser. Review-only startup uses its own persistent data directory at `${XDG_DATA_HOME:-$HOME/.local/share}/seneca/offline-review/data`; retaining that directory preserves imported assignments and progress between restarts. It does not access the scientist's workspace, indexes, inference resources or network. Each reviewer uses their own local installation and returns the exported response file through the scientist's approved file-transfer method. Do not expose the loopback service externally.
 
 The assignment contains source excerpts. Treat both exchange files as study data. Their manifests detect file drift and bind the returned history to the issued assignment. Reviewer attribution for this workflow comes from the originating run and the scientist's explicit attestation.
