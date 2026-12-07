@@ -25,3 +25,11 @@ The Human-approved December 3 freeze records the campaign plan SHA-256 `f98ce7ed
 - Both original FTE campaigns were checked against the retained checksums. This candidate ran separately from the Human dress rehearsal.
 
 Human usability acceptance is pending. The workload-scale browser check covers admission, display, and starting state, not completion of a 2,038-task human review.
+
+## Scientific Analysis and Results corrective
+
+The follow-up to the Human walkthrough separates analysis of human judgments from evaluation of retrieval. It applies the task guidance and interpretation principles in UX-03, UX-08 and SCI-02–06. Scientific Analysis explains the method, prerequisites and expected output for each objective before showing its input controls. Calibration uses the approval attached to the exact saved review and filters out the run under calibration. The name on the approval records attribution. Existing server validation still controls eligibility.
+
+Results uses the approved FTE campaign plan to prefill B against A, C against B, D against C, and D against E. The UI checks that both arm IDs exist in the recorded experiment before offering a planned contrast. The selected relevance reference, comparison direction, and interpretation of metrics and denominators are visible during evaluation. Seal identities remain available in technical details. An existing completed review at the current ledger watermark avoids an unnecessary save.
+
+A disposable Chromium run exercised the portable round trip, approval filtering, same-run exclusion, calibration, agreement, consensus and Results with known fixture grades. A separate disposable FTE admission exercised all four planned selections, executed E → D, and opened custom comparison controls. The latter used one synthetic review group with repeating grades 0/1/2 to test the interface. Its results are illustrative and have no standing as expert evidence. These checks qualify behavior and do not replace the Human walkthrough.

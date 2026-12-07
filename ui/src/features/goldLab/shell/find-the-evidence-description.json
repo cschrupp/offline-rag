@@ -9,5 +9,36 @@
     "B → C: contribution of hybrid fusion with prompted embeddings",
     "C → D: contribution of BGE reranking with prompted embeddings",
     "E → D: current raw hybrid and reranking versus the prompted alternative"
-  ]
+  ],
+  "planned": {
+    "arms": {
+      "A": "Raw query · dense retrieval",
+      "B": "Prompted query · dense retrieval",
+      "C": "Prompted query · hybrid fusion",
+      "D": "Prompted query · hybrid fusion and BGE reranking",
+      "E": "Raw query · hybrid fusion and BGE reranking"
+    },
+    "contrasts": [
+      {
+        "baseline": "A",
+        "candidate": "B",
+        "question": "Does query prompting improve dense retrieval?"
+      },
+      {
+        "baseline": "B",
+        "candidate": "C",
+        "question": "What does hybrid fusion contribute?"
+      },
+      {
+        "baseline": "C",
+        "candidate": "D",
+        "question": "What does BGE reranking contribute?"
+      },
+      {
+        "baseline": "E",
+        "candidate": "D",
+        "question": "Does query prompting improve the full retrieval pipeline?"
+      }
+    ]
+  }
 }

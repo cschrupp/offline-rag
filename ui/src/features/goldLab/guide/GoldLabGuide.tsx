@@ -51,9 +51,9 @@ const GUIDE_CONTENT: Record<GoldLabGuideKey, GuideContent> = {
     ],
   },
   study_analysis_blocked: {
-    goal: "Prepare individual reviews for cross-run analysis.",
+    goal: "Prepare the inputs for your selected operation.",
     steps: [
-      "Open Review Runs and save the eligible completed reviews.",
+      "Read the prerequisite beside the action. Open Review Runs if you need to save another completed review.",
       "Individual evaluation can begin with one saved review. Agreement, calibration and consensus require additional inputs.",
     ],
   },
@@ -62,8 +62,20 @@ const GUIDE_CONTENT: Record<GoldLabGuideKey, GuideContent> = {
     steps: ["Choose a run to start, resume, export or import a response.", "A completed run can be evaluated on its own."],
   },
   study_analysis: {
-    goal: "Choose what you want to learn from the saved reviews.",
-    steps: ["Use agreement for shared judgments, calibration for an approved reference, or consensus for an adjudicated input.", "Use Review Runs to save an individual review before selecting it here."],
+    goal: "Measure agreement over jointly judged evidence.",
+    steps: ["Choose distinct runs. Compare runs by the same reviewer for repeatability or different reviewers for consistency.", "Check the overlap before interpreting exact agreement or weighted kappa."],
+  },
+  study_calibration: {
+    goal: "Compare a saved review against a designated reference.",
+    steps: ["Choose a distinct approved reference. If none is available, designate an appropriate saved review first.", "Interpret agreement in light of the overlap and the quality of the reference."],
+  },
+  study_consensus: {
+    goal: "Create a shared relevance reference.",
+    steps: ["Use one saved run per reviewer. Select a separate completed adjudication run if there are disagreements to resolve.", "Open Results once the shared reference is saved."],
+  },
+  study_analysis_report: {
+    goal: "Interpret the human judgment report.",
+    steps: ["Check which reviews contributed and how much evidence they share.", "Inspect disagreements and exclusions. Open Results to evaluate retrieval against a saved individual or consensus reference."],
   },
   study_results: {
     goal: "Interpret a retrieval comparison for the selected saved review.",
@@ -437,6 +449,8 @@ export function GoldLabGuideLayout({
 }) {
   const id = useId();
   const content = GUIDE_CONTENT[guideKey];
+  const analysisGuide = (["study_analysis", "study_analysis_blocked", "study_calibration", "study_consensus", "study_analysis_report"] as GoldLabGuideKey[]).includes(guideKey);
+  const guideTitle = analysisGuide ? "Scientific Analysis Guide" : guideKey === "study_results" ? "Results Guide" : "How to play";
   const guideIsExpanded = guideExpanded ?? true;
   const contributionIsExpanded = contributionExpanded ?? true;
   const setGuideExpanded = onGuideExpandedChange ?? (() => undefined);
@@ -547,7 +561,7 @@ export function GoldLabGuideLayout({
           }}
         >
           <summary>
-            {isQuickPlay ? "How to play" : "How to play / What do I do here?"}
+            {isQuickPlay || guideTitle !== "How to play" ? guideTitle : "How to play / What do I do here?"}
           </summary>
           <section
             aria-label="Gold Lab instructions"
@@ -560,18 +574,18 @@ export function GoldLabGuideLayout({
       </div>
       <aside
         className="gold-lab-guide-desktop"
-        aria-label="How to play"
+        aria-label={guideTitle}
       >
         {guideIsExpanded ? (
           <>
             <div className="gold-lab-rail-heading">
-              <h2 id={`${id}-heading`}>How to play</h2>
+              <h2 id={`${id}-heading`}>{guideTitle}</h2>
               <button
                 type="button"
                 className="gold-lab-rail-toggle"
                 aria-expanded={true}
                 aria-controls={`${id}-guide-content`}
-                aria-label="Collapse How to play"
+                aria-label={`Collapse ${guideTitle}`}
                 onClick={() => setGuideExpanded(false)}
               >
                 «
@@ -588,10 +602,10 @@ export function GoldLabGuideLayout({
               className="gold-lab-rail-toggle gold-lab-rail-toggle-collapsed"
               aria-expanded={false}
               aria-controls={`${id}-guide-content`}
-              aria-label="Expand How to play"
+              aria-label={`Expand ${guideTitle}`}
               onClick={() => setGuideExpanded(true)}
             >
-              How to play
+              {guideTitle}
             </button>
             <div id={`${id}-guide-content`} hidden>
               <GuideText content={content} />

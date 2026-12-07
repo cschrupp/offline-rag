@@ -74,6 +74,7 @@ type Result = {
     candidate_ms: number;
   }[];
   queries: {
+    ranking_metrics?: { effective_depth: number | null };
     query_id: string;
     family_id: string;
     unsupported: boolean;
@@ -82,25 +83,40 @@ type Result = {
   }[];
 };
 
-export function GoldExperimentResults({ campaignId, reviewRunOpen = false, initialSealId = "" }: {
+type PlannedComparisons = {
+  arms: Record<string, string>;
+  contrasts: { baseline: string; candidate: string; question: string }[];
+};
+
+export function GoldExperimentResults({ campaignId, reviewRunOpen = false, initialSealId = "", planned, referenceLabel }: {
   campaignId: string;
   reviewRunOpen?: boolean;
   initialSealId?: string;
+  planned?: PlannedComparisons;
+  referenceLabel?: string;
 }) {
   const endpoint = `/v1/gold-lab/campaigns/${encodeURIComponent(campaignId)}/scientific-seals`;
   const fields = useId();
-  const [sealId, setSealId] = useState(initialSealId);
+  const [selectedSeal, setSealId] = useState(initialSealId);
   const [baseline, setBaseline] = useState("");
   const [candidate, setCandidate] = useState("");
-  function compare(arm: string) {
-    const query = new URLSearchParams({ baseline_arm: baseline, candidate_arm: arm });
-    return apiRequest<Result>(`${endpoint}/${encodeURIComponent(sealId)}/results?${query}`);
-  }
   const readiness = useQuery({
     queryKey: [endpoint],
     queryFn: ({ signal }) => apiRequest<Readiness>(endpoint, { signal }),
     enabled: !reviewRunOpen,
   });
+  const savedReviews = readiness.data?.seals.filter((item) => item.completed) ?? [];
+  const sealId = savedReviews.find((item) => item.seal_id === selectedSeal)?.seal_id
+    ?? (savedReviews.length === 1 ? savedReviews[0].seal_id : "");
+  const isCurrent = savedReviews.some((item) => item.ledger_watermark === readiness.data?.ledger_watermark);
+  const arms = readiness.data?.arm_ids ?? [];
+  const contrasts = planned?.contrasts.filter((pair) => arms.includes(pair.baseline) && arms.includes(pair.candidate)) ?? [];
+  const armLabel = (arm: string) => planned?.arms[arm] ? `${arm} · ${planned.arms[arm]}` : arm;
+  const contrast = (left: string, right: string) => contrasts.find((pair) => pair.baseline === left && pair.candidate === right);
+  function compare(arm: string) {
+    const query = new URLSearchParams({ baseline_arm: baseline, candidate_arm: arm });
+    return apiRequest<Result>(`${endpoint}/${encodeURIComponent(sealId)}/results?${query}`);
+  }
   const seal = useMutation({
     mutationFn: (watermark: number) => apiRequest<Seal>(endpoint, {
       method: "POST", json: { expected_watermark: watermark },
@@ -147,42 +163,63 @@ export function GoldExperimentResults({ campaignId, reviewRunOpen = false, initi
   const successful = result?.ndcg_at_1.successful;
   return (
     <section className="card stack" aria-label="Scientific registration and results">
-      <h2>Scientific registration and results</h2>
+      <h2>Compare retrieval configurations</h2>
       <p>{reviewRunOpen
         ? "Complete the review before saving its judgments for evaluation."
-        : "Save the completed review for individual evaluation, agreement, calibration or consensus. Choose a saved review to compare retrieval arms."}</p>
-      {readiness.data ? (
+        : "A saved review fixes the exact judgments used to measure the recorded retrieval configurations. One completed review is enough for individual evaluation."}</p>
+      {readiness.data && !isCurrent ? (
         <Button disabled={reviewRunOpen || seal.isPending} onClick={() => seal.mutate(readiness.data.ledger_watermark)}>
-          Register scientific seal
+          Save completed review
         </Button>
       ) : null}
-      {readiness.data?.seals.map((item) => (
-        <p key={item.seal_id}>
-          {item.consensus ? "Consensus seal" : item.completed ? "Completed seal" : "Partial seal"} · ledger {item.ledger_watermark}
-          {item.dataset_id ? "" : " · no positive dataset"}
-        </p>
-      ))}
-      <label htmlFor={`${fields}-sealId`}>Completed seal</label>
-        <select disabled={overview.isPending} id={`${fields}-sealId`} value={sealId} onChange={(event) => { comparison.reset(); overview.reset(); setSealId(event.target.value); }}>
-          <option value="">Select a seal</option>
-          {readiness.data?.seals.filter((item) => item.completed).map((item) => (
-            <option key={item.seal_id} value={item.seal_id}>{item.consensus ? "Consensus · " : ""}{item.seal_id}</option>
+      {isCurrent ? <p>Completed review saved.</p> : null}
+      {savedReviews.length > 1 ? <label>Saved review version
+        <select disabled={overview.isPending || comparison.isPending} value={sealId} onChange={(event) => { comparison.reset(); overview.reset(); setSealId(event.target.value); }}>
+          <option value="">Select a saved review</option>
+          {savedReviews.map((item, index) => (
+            <option key={item.seal_id} value={item.seal_id}>{item.consensus ? "Consensus review" : "Individual review"} · version {index + 1}</option>
           ))}
         </select>
+      </label> : null}
+      {readiness.data?.seals.length ? <details><summary>Technical details</summary>
+        {readiness.data.seals.map((item) => <p key={item.seal_id}>
+          {item.seal_id} · ledger watermark {item.ledger_watermark}{item.dataset_id ? "" : " · no positive dataset"}
+        </p>)}
+      </details> : null}
+      <fieldset disabled={comparison.isPending || overview.isPending} className="stack">
+        <legend>Scientific question</legend>
+        {contrasts.length ? contrasts.map((pair) => (
+          <Button key={pair.question} variant="secondary" aria-pressed={contrast(baseline, candidate) === pair}
+            onClick={() => {
+              comparison.reset();
+              overview.reset();
+              setBaseline(pair.baseline);
+              setCandidate(pair.candidate);
+            }}>{pair.question} ({pair.candidate} − {pair.baseline})</Button>
+        )) : <p>No approved planned contrast is available. Choose two recorded configurations below.</p>}
+        {contrasts.length ? <Button variant="secondary" onClick={() => {
+          comparison.reset();
+          overview.reset();
+          setBaseline("");
+          setCandidate("");
+        }}>Custom comparison</Button> : null}
+        <p>Each retrieval arm is one recorded configuration. The baseline is the point of comparison. The candidate is the configuration being evaluated.</p>
       <label htmlFor={`${fields}-baseline`}>Baseline arm</label>
         <select disabled={overview.isPending} id={`${fields}-baseline`} value={baseline} onChange={(event) => { comparison.reset(); overview.reset(); setBaseline(event.target.value); }}>
           <option value="">Select baseline</option>
-          {readiness.data?.arm_ids.map((arm) => <option key={arm}>{arm}</option>)}
+          {arms.map((arm) => <option key={arm} value={arm}>{armLabel(arm)}</option>)}
         </select>
       <label htmlFor={`${fields}-candidate`}>Candidate arm</label>
         <select id={`${fields}-candidate`} value={candidate} onChange={(event) => { comparison.reset(); setCandidate(event.target.value); }}>
           <option value="">Select candidate</option>
-          {readiness.data?.arm_ids.map((arm) => <option key={arm}>{arm}</option>)}
+          {arms.map((arm) => <option key={arm} value={arm}>{armLabel(arm)}</option>)}
         </select>
+      </fieldset>
+      <p>Expect paired ranking scores, execution completeness and comparable costs where available. Differences are candidate minus baseline{baseline && candidate ? ` (${candidate} − ${baseline})` : ""}.</p>
       <div className="row">
         <Button disabled={!sealId || !baseline || !candidate || baseline === candidate || comparison.isPending || overview.isPending}
           onClick={() => comparison.mutate(candidate)}>
-          Compare recorded arms
+          {baseline && candidate ? `Evaluate ${candidate} against ${baseline}` : "Compare recorded arms"}
         </Button>
         <Button variant="secondary" disabled={!sealId || !baseline || overview.isPending || comparison.isPending}
           onClick={() => overview.mutate()}>
@@ -224,6 +261,9 @@ export function GoldExperimentResults({ campaignId, reviewRunOpen = false, initi
       ))}
       {result && successful ? (
         <>
+          <h3>{contrast(result.baseline_arm, result.candidate_arm)?.question ?? "Retrieval comparison"}</h3>
+          <p>{armLabel(result.candidate_arm)} compared with {armLabel(result.baseline_arm)}.</p>
+          <p>Relevance reference: {referenceLabel ?? "Selected saved review"}</p>
           <MetricBarChart caption="Paired successful nDCG@1" rows={[
             { id: result.baseline_arm, label: result.baseline_arm, metric: { value: successful.baseline_mean, availability: successful.baseline_mean === null ? "unavailable" : "measured" } },
             { id: result.candidate_arm, label: result.candidate_arm, metric: { value: successful.candidate_mean, availability: successful.candidate_mean === null ? "unavailable" : "measured" } },
@@ -231,10 +271,15 @@ export function GoldExperimentResults({ campaignId, reviewRunOpen = false, initi
           <p>Successful pairs: {successful.count} of {result.ndcg_at_1.population}</p>
           <p>Candidate minus baseline: {successful.delta ?? "Unavailable"}</p>
           <p>Failure-adjusted difference: {result.ndcg_at_1.failure_adjusted.delta ?? "Unavailable"}</p>
-          <p>Result identity <code>{result.result_id}</code></p>
+          <p>The successful-pair scores include queries where both configurations completed and the metric could be measured. Use failure-adjusted scores and execution counts to check whether that subset changes the comparison.</p>
+          <details><summary>Result provenance</summary>
+            <p>Result <code>{result.result_id}</code></p>
+            <p>Saved scientific review <code>{result.seal_id}</code></p>
+          </details>
           <p>{result.population.queries} queries · {result.population.unsupported} unsupported controls · {result.population.excluded} excluded</p>
           <p>Equal-weight family difference {result.family_effect.successful.delta ?? "Unavailable"} across {result.family_effect.successful.units} units.</p>
           <p>Linked-evidence sensitivity {result.linked_cluster_effect.successful.delta ?? "Unavailable"} across {result.linked_cluster_effect.successful.units} units.</p>
+          <p>Family effects weight each information need equally. Linked-evidence sensitivity tests how the comparison changes when families sharing evidence count together.</p>
           <h3>Comparable retrieval cost</h3>
           {result.cost_comparisons.length ? result.cost_comparisons.map((cost) => (
             <p key={`${cost.provenance}-${cost.basis}-${cost.temperature}`}>
@@ -243,10 +288,11 @@ export function GoldExperimentResults({ campaignId, reviewRunOpen = false, initi
           )) : <p>No comparable paired costs were recorded.</p>}
           <details>
             <summary>Paired retrieval metrics</summary>
+            <p>At cutoff k, nDCG rewards highly relevant passages near the top, recall measures how much known relevant evidence was found, precision measures how much returned evidence was relevant, and hit rate measures how often any relevant evidence was found. MRR measures how early the first relevant passage appeared at comparable depth. An unavailable metric has no applicable measurement, while zero is a measured score.</p>
             <table>
-              <thead><tr><th>Metric</th><th>Successful difference</th><th>Failure-adjusted difference</th><th>Successful pairs</th><th>Missing</th><th>Failed</th><th>Ineligible</th></tr></thead>
+              <thead><tr><th>Metric</th><th>Baseline</th><th>Candidate</th><th>Successful difference</th><th>Failure-adjusted difference</th><th>Successful pairs</th><th>Missing</th><th>Failed</th><th>Ineligible</th></tr></thead>
               <tbody>{Object.entries({ MRR: result.mrr, ...result.metrics }).map(([name, metric]) => (
-                <tr key={name}><th scope="row">{name}</th><td>{metric.successful.delta ?? "Unavailable"}</td><td>{metric.failure_adjusted.delta ?? "Unavailable"}</td><td>{metric.successful.count} / {metric.population}</td><td>{metric.missing_pairs}</td><td>{metric.failed_pairs}</td><td>{metric.metric_ineligible_pairs}</td></tr>
+                <tr key={name}><th scope="row">{name}</th><td>{metric.successful.baseline_mean ?? "Unavailable"}</td><td>{metric.successful.candidate_mean ?? "Unavailable"}</td><td>{metric.successful.delta ?? "Unavailable"}</td><td>{metric.failure_adjusted.delta ?? "Unavailable"}</td><td>{metric.successful.count} / {metric.population}</td><td>{metric.missing_pairs}</td><td>{metric.failed_pairs}</td><td>{metric.metric_ineligible_pairs}</td></tr>
               ))}</tbody>
             </table>
           </details>
@@ -265,7 +311,7 @@ export function GoldExperimentResults({ campaignId, reviewRunOpen = false, initi
             )}</ul>
             <ul>{result.queries.map((query) => (
               <li key={query.query_id}>
-                {query.query_id} · {query.family_id}{query.unsupported ? " · unsupported control" : ""}{query.excluded ? " · excluded" : ""}
+                {query.query_id} · {query.family_id} · comparable depth {query.ranking_metrics?.effective_depth ?? "unavailable"}{query.unsupported ? " · unsupported control" : ""}{query.excluded ? " · excluded" : ""}
                 <ul>{Object.entries(query.arms).map(([arm, observation]) => (
                   <li key={arm}>{arm} · execution {observation.execution} · assembly {observation.assembly} · {observation.judged} / {observation.returned} returned passages judged · {observation.cost_ms === null ? "cost unavailable" : `${observation.cost_ms.toFixed(1)} ms (${observation.cost_provenance}, ${observation.cost_basis})`}
                     {observation.failure_stage ? <p>Failure stage {observation.failure_stage}</p> : null}
