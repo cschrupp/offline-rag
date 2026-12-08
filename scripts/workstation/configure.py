@@ -152,6 +152,28 @@ def write_user_service(path: Path, *, app_dir: Path, env_file: Path) -> None:
     _atomic_write(path, "\n".join(lines), 0o644)
 
 
+def write_offline_review_desktop_entry(path: Path, *, wrapper: Path) -> None:
+    """Write a desktop handler for the fixed local Offline Review action."""
+    executable = str(wrapper.expanduser().absolute())
+    escaped = (
+        executable.replace("\\", "\\\\")
+        .replace('"', '\\"')
+        .replace("$", "\\$")
+        .replace("`", "\\`")
+        .replace("%", "%%")
+    )
+    # xdg-open's desktop-file fallback treats quotes around a simple executable
+    # as literal characters. Quote only when the path needs desktop escaping.
+    command = f'"{escaped}"' if any(char.isspace() for char in escaped) else escaped
+    content = (
+        "[Desktop Entry]\nType=Application\nName=Seneca Offline Review\n"
+        f"Exec={command} offline-review\n"
+        "Terminal=false\nCategories=Education;\n"
+        "MimeType=x-scheme-handler/seneca-offline-review;\n"
+    )
+    _atomic_write(path, content, 0o644)
+
+
 def write_installation_metadata(
     path: Path,
     *,
@@ -268,6 +290,11 @@ def main() -> int:
     service.add_argument("--path", type=Path, required=True)
     service.add_argument("--app-dir", type=Path, required=True)
     service.add_argument("--env-file", type=Path, required=True)
+    review_launcher = sub.add_parser(
+        "write-review-launcher", help="Write the local Offline Review URL handler"
+    )
+    review_launcher.add_argument("--path", type=Path, required=True)
+    review_launcher.add_argument("--wrapper", type=Path, required=True)
     metadata = sub.add_parser("write-metadata")
     metadata.add_argument("--path", type=Path, required=True)
     metadata.add_argument("--source-sha", required=True)
@@ -314,6 +341,8 @@ def main() -> int:
         )
     elif args.command == "write-service":
         write_user_service(args.path, app_dir=args.app_dir, env_file=args.env_file)
+    elif args.command == "write-review-launcher":
+        write_offline_review_desktop_entry(args.path, wrapper=args.wrapper)
     elif args.command == "write-metadata":
         memory = None
         if args.target == "wsl2":

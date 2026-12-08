@@ -427,22 +427,9 @@ if ! systemctl --user daemon-reload || ! systemctl --user enable seneca.service;
   exit 1
 fi
 # Install a desktop launcher so reviewers can start Seneca without a shell.
-if ! python3 - "$DATA_HOME/applications/seneca-offline-review.desktop" "$BIN_HOME/seneca" <<'PYTHON'
-import pathlib
-import sys
-
-target, wrapper = map(pathlib.Path, sys.argv[1:])
-target.parent.mkdir(parents=True, exist_ok=True)
-# Desktop Exec expands percent codes even inside a quoted path.
-executable = str(wrapper).replace("\\", "\\\\").replace('"', '\\"').replace("$", "\\$").replace("`", "\\`")
-target.write_text(
-    "[Desktop Entry]\nType=Application\nName=Seneca Offline Review\n"
-    f'Exec="{executable.replace("%", "%%")}" offline-review\n'
-    "Terminal=false\nCategories=Education;\nMimeType=x-scheme-handler/seneca-offline-review;\n",
-    encoding="utf-8",
-)
-PYTHON
-then
+if ! python3 "$CONFIG_TOOL" write-review-launcher \
+  --path "$DATA_HOME/applications/seneca-offline-review.desktop" \
+  --wrapper "$BIN_HOME/seneca"; then
   printf 'Could not add the optional Seneca Offline Review desktop launcher.\n' >&2
 elif command -v xdg-mime >/dev/null; then
   xdg-mime default seneca-offline-review.desktop x-scheme-handler/seneca-offline-review ||

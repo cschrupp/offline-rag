@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import os
+import shutil
 import stat
 import subprocess
 import sys
@@ -74,6 +76,61 @@ def test_installer_selects_locked_cpu_release_without_cuda_extra() -> None:
     assert "--extra cpu-release" in installer
     assert "--no-dev" in installer
     assert "cuda-dev" not in installer
+
+
+def test_offline_review_desktop_handler_dispatches_with_xdg_open(
+    tmp_path: Path,
+) -> None:
+    xdg_open = shutil.which("xdg-open")
+    if xdg_open is None:
+        pytest.skip("xdg-open is unavailable on this host")
+
+    wrapper = tmp_path / "bin" / "seneca"
+    wrapper.parent.mkdir(parents=True)
+    argument_log = tmp_path / "launcher-arguments.txt"
+    wrapper.write_text(
+        '#!/bin/sh\nprintf "%s\\n" "$@" > "$SENECA_LAUNCH_ARGUMENTS"\n',
+        encoding="utf-8",
+    )
+    wrapper.chmod(0o755)
+
+    data_home = tmp_path / "data"
+    applications = data_home / "applications"
+    desktop_file = applications / "seneca-offline-review.desktop"
+    configure.write_offline_review_desktop_entry(desktop_file, wrapper=wrapper)
+    assert f"Exec={wrapper} offline-review" in desktop_file.read_text()
+
+    config_home = tmp_path / "config"
+    config_home.mkdir()
+    (config_home / "mimeapps.list").write_text(
+        "[Default Applications]\n"
+        "x-scheme-handler/seneca-offline-review="
+        "seneca-offline-review.desktop\n",
+        encoding="utf-8",
+    )
+    environment = {
+        **os.environ,
+        "HOME": str(tmp_path),
+        "XDG_CONFIG_HOME": str(config_home),
+        "XDG_DATA_HOME": str(data_home),
+        "XDG_DATA_DIRS": "/usr/local/share:/usr/share",
+        "XDG_CURRENT_DESKTOP": "unknown",
+        "SENECA_LAUNCH_ARGUMENTS": str(argument_log),
+    }
+    result = subprocess.run(
+        [xdg_open, "seneca-offline-review://open"],
+        env=environment,
+        capture_output=True,
+        text=True,
+        timeout=10,
+        check=False,
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert argument_log.read_text().splitlines() == [
+        "offline-review",
+        "seneca-offline-review://open",
+    ]
 
 
 def test_install_rerun_only_replaces_application_and_keeps_persistent_roots() -> None:
@@ -155,7 +212,11 @@ def test_workstation_provisioning_uses_direct_configured_cli_and_defers_doctor()
     assert "seneca start" in provision
     assert '--config "$APP_DIR/config/base.yaml"' in wrapper
     assert 'cd "$APP_DIR"\n    exec "$APP_DIR/.venv/bin/python"' in wrapper
-    assert "systemd-run" not in wrapper
+    assert "systemd-run" not in provision
+    review_launcher = wrapper.split("  offline-review)", 1)[1].split(
+        "  enable-cuda|disable-cuda)", 1
+    )[0]
+    assert "systemd-run" in review_launcher
 
 
 def test_environment_file_is_private_and_rerun_preserves_exact_configuration(
