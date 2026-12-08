@@ -30,6 +30,13 @@ On each expert's Seneca Offline Review installation:
 
 The reviewer can resume an imported assignment on that installation. The response belongs to the originating scientist's installation and Review Run.
 
+### Rehearse with your own exported assignment
+
+1. In the scientist workspace, open **My review assignments**, select your exported assignment and choose **Import assignment**.
+2. When Seneca identifies the run already held in this workspace, choose **Open reviewer environment** beside the message. On a workstation with the desktop launcher registered, confirm the browser prompt if it appears. If your browser cannot open the link, use **Seneca Offline Review** from the application menu.
+3. In the **Offline reviewer** workspace, select the same file again. The launch link starts the reviewer app. The file chooser is the point at which you transfer the assignment.
+4. Resume from **Your assignments** when returning later. Import the completed response from the original scientist study's **Review Runs** tab when ready.
+
 ## Import both responses
 
 For each expert's run, return to the originating study's **Review Runs** tab, find the matching reviewer and run label, and choose **Import response**. Select the returned response file and confirm that it came from the assigned reviewer.

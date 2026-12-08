@@ -438,12 +438,15 @@ executable = str(wrapper).replace("\\", "\\\\").replace('"', '\\"').replace("$",
 target.write_text(
     "[Desktop Entry]\nType=Application\nName=Seneca Offline Review\n"
     f'Exec="{executable.replace("%", "%%")}" offline-review\n'
-    "Terminal=false\nCategories=Education;\n",
+    "Terminal=false\nCategories=Education;\nMimeType=x-scheme-handler/seneca-offline-review;\n",
     encoding="utf-8",
 )
 PYTHON
 then
   printf 'Could not add the optional Seneca Offline Review desktop launcher.\n' >&2
+elif command -v xdg-mime >/dev/null; then
+  xdg-mime default seneca-offline-review.desktop x-scheme-handler/seneca-offline-review ||
+    printf 'Open Seneca Offline Review from your application menu if the browser link is unavailable.\n' >&2
 fi
 printf 'Seneca workstation package installed. Start it with: %s/seneca start\n' "$BIN_HOME"
 printf 'The app, data, and models are at %s, %s, and %s. Data and models were preserved.\n' \

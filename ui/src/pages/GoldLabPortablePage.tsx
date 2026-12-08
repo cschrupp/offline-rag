@@ -1,6 +1,7 @@
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
+import { isApiError } from "../api/errors";
 import { apiRequest } from "../api/client";
 import { Button } from "../components/Button";
 import { goldLabErrorMessage } from "../features/goldLab/errors/goldLabErrors";
@@ -26,21 +27,31 @@ export function GoldLabPortablePage() {
     }),
     onSuccess: (result) => navigate(`/gold-lab/campaigns/${result.campaign_id}`),
   });
+  const ownAssignmentConflict = isApiError(load.error) &&
+    load.error.details?.reason === "portable_assignment_run_conflict" &&
+    assignments.data?.review_only === false;
+  const localBrowser = ["127.0.0.1", "localhost", "[::1]"].includes(window.location.hostname);
   return (
     <div className="stack gold-lab-page">
       {!assignments.data?.review_only ? <Link to="/gold-lab">Back to Gold Lab</Link> : null}
       <h1>My review assignments</h1>
+      {assignments.data ? <p>{assignments.data.review_only ? "Offline reviewer" : "Scientist workspace"}</p> : null}
       <section className="card stack" id="import-assignment">
         <h2>Import an assignment</h2>
-        <p>Open the assignment file from the scientist. Review the frozen questions and passages, then return your response file.</p>
+        <p>Import an assignment you received from a scientist, or resume an imported review under Your assignments. To rehearse your own exported assignment, use the independent reviewer environment. Import completed response files from the originating scientific study’s Review Runs tab.</p>
         <form className="stack" onSubmit={(event) => {
           event.preventDefault();
           if (file) load.mutate(file);
         }}>
           <label>Assignment file <input required type="file" accept=".json,application/json"
-            onChange={(event) => setFile(event.target.files?.[0] ?? null)} /></label>
+            onChange={(event) => { setFile(event.target.files?.[0] ?? null); load.reset(); }} /></label>
           <Button type="submit" disabled={!file || load.isPending}>Import assignment</Button>
         </form>
+        {ownAssignmentConflict ? <div className="stack">
+          <p role="alert">This installation owns the scientific run. Use the independent reviewer environment to keep rehearsal judgments separate until you explicitly import a response.</p>
+          {localBrowser ? <a href="seneca-offline-review://open">Open reviewer environment</a> : null}
+          <p>If the link is unavailable, open Seneca Offline Review from your workstation’s application menu or on a separate installation. In My review assignments, select {file?.name ?? "the original assignment file"} again and choose Import assignment. Imported work can be resumed there.</p>
+        </div> : load.error ? <p role="alert">{goldLabErrorMessage(load.error)}</p> : null}
       </section>
       <section className="card stack">
         <h2>Your assignments</h2>
@@ -55,7 +66,7 @@ export function GoldLabPortablePage() {
           </article>
         ))}
       </section>
-      {load.error || assignments.error ? <p role="alert">{goldLabErrorMessage(load.error ?? assignments.error)}</p> : null}
+      {assignments.error ? <p role="alert">{goldLabErrorMessage(assignments.error)}</p> : null}
     </div>
   );
 }
