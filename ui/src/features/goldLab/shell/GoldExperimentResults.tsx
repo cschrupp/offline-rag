@@ -106,8 +106,12 @@ export function GoldExperimentResults({ campaignId, reviewRunOpen = false, initi
     enabled: !reviewRunOpen,
   });
   const savedReviews = readiness.data?.seals.filter((item) => item.completed) ?? [];
-  const sealId = savedReviews.find((item) => item.seal_id === selectedSeal)?.seal_id
-    ?? (savedReviews.length === 1 ? savedReviews[0].seal_id : "");
+  const requestedReviewExists = savedReviews.some((item) => item.seal_id === initialSealId);
+  const externallyBound = referenceLabel !== undefined;
+  const sealId = externallyBound
+    ? requestedReviewExists ? initialSealId : ""
+    : savedReviews.find((item) => item.seal_id === selectedSeal)?.seal_id
+      ?? (savedReviews.length === 1 ? savedReviews[0].seal_id : "");
   const isCurrent = savedReviews.some((item) => item.ledger_watermark === readiness.data?.ledger_watermark);
   const arms = readiness.data?.arm_ids ?? [];
   const contrasts = planned?.contrasts.filter((pair) => arms.includes(pair.baseline) && arms.includes(pair.candidate)) ?? [];
@@ -167,13 +171,13 @@ export function GoldExperimentResults({ campaignId, reviewRunOpen = false, initi
       <p>{reviewRunOpen
         ? "Complete the review before saving its judgments for evaluation."
         : "A saved review fixes the exact judgments used to measure the recorded retrieval configurations. One completed review is enough for individual evaluation."}</p>
-      {readiness.data && !isCurrent ? (
+      {!externallyBound && readiness.data && !isCurrent ? (
         <Button disabled={reviewRunOpen || seal.isPending} onClick={() => seal.mutate(readiness.data.ledger_watermark)}>
           Save completed review
         </Button>
       ) : null}
-      {isCurrent ? <p>Completed review saved.</p> : null}
-      {savedReviews.length > 1 ? <label>Saved review version
+      {!externallyBound && isCurrent ? <p>Completed review saved.</p> : null}
+      {!externallyBound && savedReviews.length > 1 ? <label>Saved review version
         <select disabled={overview.isPending || comparison.isPending} value={sealId} onChange={(event) => { comparison.reset(); overview.reset(); setSealId(event.target.value); }}>
           <option value="">Select a saved review</option>
           {savedReviews.map((item, index) => (
@@ -186,6 +190,9 @@ export function GoldExperimentResults({ campaignId, reviewRunOpen = false, initi
           {item.seal_id} · ledger watermark {item.ledger_watermark}{item.dataset_id ? "" : " · no positive dataset"}
         </p>)}
       </details> : null}
+      {externallyBound && readiness.isSuccess && initialSealId && !requestedReviewExists
+        ? <p role="alert">The selected scientific reference is unavailable. No other seal was substituted.</p>
+        : null}
       <fieldset disabled={comparison.isPending || overview.isPending} className="stack">
         <legend>Scientific question</legend>
         {contrasts.length ? contrasts.map((pair) => (

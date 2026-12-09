@@ -48,6 +48,7 @@ type Study = {
 };
 type Seal = { seal_id: string; completed: boolean; consensus?: boolean; approved_by?: string };
 type Selection = { run_id: string; seal_id: string };
+type ResultReference = Selection & { kind: "individual" | "consensus"; label: string };
 type Analysis = {
   completed?: boolean;
   campaign_id?: string;
@@ -118,8 +119,7 @@ export function GoldReviewRuns({ campaignId }: { campaignId: string }) {
   const [confirmEvaluation, setConfirmEvaluation] = useState<string | null>(null);
   const [reviewer, setReviewer] = useState("");
   const [savedAnalysis, setSavedAnalysis] = useState("");
-  const [resultRun, setResultRun] = useState("");
-  const [resultSeal, setResultSeal] = useState("");
+  const [resultReferenceKey, setResultReferenceKey] = useState("");
   const reviewers = useQuery({
     queryKey: ["/v1/gold-lab/reviewers"],
     queryFn: ({ signal }) => apiRequest<{ reviewers: Reviewer[] }>("/v1/gold-lab/reviewers", { signal }),
@@ -154,8 +154,31 @@ export function GoldReviewRuns({ campaignId }: { campaignId: string }) {
   });
   const options = completed.flatMap((run, i) =>
     (runSeals[i].data?.seals ?? []).filter((seal) => seal.completed && !seal.consensus)
-      .map((seal) => ({ ...seal, run_id: run.campaign_id, label: run.run_label, reviewer_id: run.reviewer_id })),
+      .map((seal) => ({ ...seal, run_id: run.campaign_id, label: run.run_label, reviewer_id: run.reviewer_id, reviewer_label: run.reviewer_label })),
   );
+  const resultReferences: ResultReference[] = [
+    ...options.map((option) => ({
+      run_id: option.run_id,
+      seal_id: option.seal_id,
+      kind: "individual" as const,
+      label: `Individual review · ${option.label} · ${option.reviewer_label} · ${option.seal_id.slice(-8)}`,
+    })),
+    ...(analyses.data?.analyses ?? [])
+      .filter((item) => item.completed && item.operation === "consensus" && item.campaign_id && item.seal_id)
+      .map((item) => ({
+        run_id: item.campaign_id!,
+        seal_id: item.seal_id!,
+        kind: "consensus" as const,
+        label: `Consensus review · ${item.review_sources?.length ?? 0} contributing runs · ${item.seal_id!.slice(-8)}`,
+      })),
+  ].filter((reference, index, all) => all.findIndex((candidate) =>
+    candidate.run_id === reference.run_id && candidate.seal_id === reference.seal_id) === index);
+  const resultReferenceKeyFor = (reference: Selection) => JSON.stringify([reference.run_id, reference.seal_id]);
+  const resultReferencesReady = analyses.isSuccess && runSeals.every((query) => query.isSuccess);
+  const selectedResultReference = resultReferenceKey
+    ? resultReferences.find((reference) => resultReferenceKeyFor(reference) === resultReferenceKey)
+    : resultReferencesReady && resultReferences.length === 1 ? resultReferences[0] : undefined;
+  const unavailableResultReference = Boolean(resultReferencesReady && resultReferenceKey && !selectedResultReference);
   const description = study.data?.experiment_sha256 === fteDescription.experiment_sha256
     ? fteDescription : undefined;
   const readyToEvaluate = runs.filter((run) => !run.archived && run.work_complete &&
@@ -247,8 +270,7 @@ export function GoldReviewRuns({ campaignId }: { campaignId: string }) {
     },
     onSuccess: async (result) => {
       setConfirmEvaluation(null);
-      setResultRun(result.run);
-      setResultSeal(result.seal);
+      setResultReferenceKey(resultReferenceKeyFor({ run_id: result.run, seal_id: result.seal }));
       setSection("Results");
     },
     onSettled: async () => {
@@ -290,9 +312,6 @@ export function GoldReviewRuns({ campaignId }: { campaignId: string }) {
     },
   });
   const result = analyze.data;
-  const automaticResult = options.length === 1 ? options[0] : undefined;
-  const activeResultRun = resultRun || automaticResult?.run_id || "";
-  const activeResultSeal = resultRun ? resultSeal : automaticResult?.seal_id;
   const reopened = analyses.data?.analyses.find((item) => item.analysis_id === savedAnalysis);
   let guide: GoldLabGuideKey = "scientific_study";
   if (study.data?.held) guide = "study_held";
@@ -308,8 +327,7 @@ export function GoldReviewRuns({ campaignId }: { campaignId: string }) {
 
   function openConsensus(analysis: Analysis) {
     if (!analysis.campaign_id || !analysis.seal_id) return;
-    setResultRun(analysis.campaign_id);
-    setResultSeal(analysis.seal_id);
+    setResultReferenceKey(resultReferenceKeyFor({ run_id: analysis.campaign_id, seal_id: analysis.seal_id }));
     setSection("Results");
   }
   return (
@@ -418,8 +436,8 @@ export function GoldReviewRuns({ campaignId }: { campaignId: string }) {
         const portable = run.portable_review;
         const open = run.status === "open" && !run.archived;
         const ready = readyToEvaluate.some((item) => item.campaign_id === run.campaign_id);
-        const saved = options.find((option) => option.run_id === run.campaign_id);
-        const status = run.archived ? "Archived" : saved ? "Results available" :
+        const saved = options.filter((option) => option.run_id === run.campaign_id);
+        const status = run.archived ? "Archived" : saved.length ? "Results available" :
           ready ? "Ready to evaluate" : portable?.issued ? "Awaiting response" :
           run.has_judgments ? "Review in progress" : open ? "Not started" : "Closed";
         return <article className="card stack" key={run.campaign_id}>
@@ -441,7 +459,9 @@ export function GoldReviewRuns({ campaignId }: { campaignId: string }) {
           {open && !portable?.issued && !ready ? (
             <Button to={`/gold-lab/campaigns/${run.campaign_id}`}>{run.has_judgments ? "Resume review" : "Review locally"}</Button>
           ) : <Link to={`/gold-lab/campaigns/${run.campaign_id}`}>Inspect review</Link>}
-          {saved ? <Button onClick={() => { setResultRun(saved.run_id); setResultSeal(saved.seal_id); setSection("Results"); }}>View Results</Button> :
+          {saved.length ? saved.map((reference) => <Button key={reference.seal_id} onClick={() => {
+            setResultReferenceKey(resultReferenceKeyFor(reference)); setSection("Results");
+          }}>View Results · {reference.seal_id.slice(-8)}</Button>) :
             ready && !run.archived ? <Button onClick={() => setConfirmEvaluation(run.campaign_id)}>Evaluate review</Button> : null}
         </div>
         {portable?.issued && !portable.response_completed ? <p>Send the assignment to the reviewer and import their completed response to evaluate.</p> : null}
@@ -546,17 +566,24 @@ export function GoldReviewRuns({ campaignId }: { campaignId: string }) {
         <div className="card stack">
           <h2>Results</h2>
           <p>Scores use the selected saved judgments and comparable depth. Check paired denominators and execution completeness before interpreting a difference. Unjudged passages and unavailable metrics are distinct from measured zero.</p>
-          <label>Saved relevance reference <select value={activeResultRun} onChange={(event) => {
-            const consensus = analyses.data?.analyses.find((item) => item.campaign_id === event.target.value && item.completed);
-            setResultRun(event.target.value); setResultSeal(consensus?.seal_id ?? "");
-          }}><option value="">Select a saved review</option>
-            {completed.filter((run) => options.some((option) => option.run_id === run.campaign_id)).map((run) => <option key={run.campaign_id} value={run.campaign_id}>{run.run_label}</option>)}
-            {analyses.data?.analyses.filter((item) => item.completed && item.campaign_id && item.seal_id).map((item) =>
-              <option key={item.campaign_id} value={item.campaign_id}>Consensus review · {item.review_sources?.length ?? 0} contributing runs</option>)}
+          <label>Saved relevance reference <select disabled={!resultReferencesReady}
+            value={selectedResultReference ? resultReferenceKeyFor(selectedResultReference) : resultReferenceKey} onChange={(event) => {
+            setResultReferenceKey(event.target.value);
+          }}><option value="">{resultReferencesReady && resultReferences.length === 1 ? "One saved reference available" : "Select a saved reference"}</option>
+            {resultReferences.map((reference) => <option key={resultReferenceKeyFor(reference)} value={resultReferenceKeyFor(reference)}>{reference.label}</option>)}
+            {unavailableResultReference ? <option value={resultReferenceKey}>Unavailable selected reference</option> : null}
           </select></label>
-          {!activeResultRun && !options.length ? <Button onClick={() => setSection("Review Runs")}>Open Review Runs to save a completed review</Button> : null}
+          {!resultReferencesReady ? <p role="status">Loading saved scientific references…</p> : null}
+          {unavailableResultReference ? <p role="alert">The selected scientific reference is unavailable. Choose that exact seal again or select another reference; Seneca will not substitute a different review.</p> : null}
+          {!selectedResultReference && !resultReferenceKey && !resultReferences.length ? <Button onClick={() => setSection("Review Runs")}>Open Review Runs to save a completed review</Button> : null}
         </div>
-        {activeResultRun ? <GoldExperimentResults key={`${activeResultRun}/${activeResultSeal}`} campaignId={activeResultRun} initialSealId={activeResultSeal} planned={description?.planned} referenceLabel={completed.find((run) => run.campaign_id === activeResultRun)?.run_label ?? "Consensus review"} /> : null}
+        {selectedResultReference ? <GoldExperimentResults
+          key={resultReferenceKeyFor(selectedResultReference)}
+          campaignId={selectedResultReference.run_id}
+          initialSealId={selectedResultReference.seal_id}
+          planned={description?.planned}
+          referenceLabel={selectedResultReference.label}
+        /> : null}
       </section> : null}
       {[study.error, create.error, transfer.error, evaluation.error, retire.error, analyze.error, approve.error, reviewers.error, analyses.error, reviewerMutation.error].filter(Boolean).map((error, i) => (
         <p role="alert" key={i}>{goldLabErrorMessage(error)}</p>
