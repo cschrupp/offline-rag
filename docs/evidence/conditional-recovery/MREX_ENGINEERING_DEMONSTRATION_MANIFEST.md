@@ -1,8 +1,10 @@
 # MReX isolated engineering demonstration — authorization manifest
 
-**Status:** isolated engineering demonstration executed 2026-12-10; evidence
-recorded below. This is not a member of the independent 72-case population
-and is not a production qualification.
+**Status:** COMPLETE / MIXED DIAGNOSTIC OUTCOME. The isolated engineering
+demonstration executed 2026-12-10; its evidence and limitations are recorded
+below. No further inference or retrieval replay is required. This is not a
+member of the independent 72-case population and is not a production
+qualification.
 
 ## Fixed case intent
 
