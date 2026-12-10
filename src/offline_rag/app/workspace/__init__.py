@@ -1,83 +1,64 @@
-"""Slice 16A/16B — workspace contracts, persistence, and lifecycle core.
+"""Workspace contracts and lifecycle helpers, exposed through lazy imports."""
 
-16A froze the durable contracts. 16B adds the application-layer lifecycle:
-publication/workspace transition coordination, source lineage history, revision
-ETag parsing, create idempotency, and desired-set projection onto Slice-15
-ingest. No HTTP routes or UI live here.
+from __future__ import annotations
 
-Lock acquisition order when both resources are required (frozen in 16A):
+from importlib import import_module
+from typing import Any
 
-    workspace lease → corpus lease
-"""
-
-from offline_rag.app.workspace.create_idempotency import (
-    WorkspaceCreateCatalog,
-    WorkspaceCreateReservation,
-    create_request_fingerprint,
-)
-from offline_rag.app.workspace.etag import format_etag, parse_if_match
-from offline_rag.app.workspace.history import SourceHistoryStore
-from offline_rag.app.workspace.journal import (
-    EmptyTransitionCoordinator,
-    EmptyTransitionJournal,
-    EmptyTransitionPhase,
-)
-from offline_rag.app.workspace.leases import (
-    WorkspaceMutationLease,
-    workspace_lease_path,
-)
-from offline_rag.app.workspace.lifecycle import (
-    SourceUpload,
-    WorkspaceLifecycleService,
-)
-from offline_rag.app.workspace.models import (
-    ManagedOperationKind,
-    ManagedOperationRecord,
-    ManagedOperationResult,
-    ManagedOperationSafeError,
-    ManagedOperationStatus,
-    OperationProgressStage,
-    SourceVersionRecord,
-    WorkspaceRecord,
-    WorkspaceRevision,
-    WorkspaceStatus,
-    advance_revision,
-    assert_empty_invariant,
-    assert_non_empty_invariant,
-    canonical_operation_fingerprint,
-    new_empty_workspace,
-    new_source_id,
-    new_workspace_id,
-    serialize_revision,
-)
-from offline_rag.app.workspace.mutation_ops import (
-    ManagedOperationStore,
-    OperationLocator,
-    assert_legal_status_transition,
-)
-from offline_rag.app.workspace.projection import (
-    DesiredSetMaterialization,
-    MaterializedSource,
-    enforce_desired_set_limits,
-    materialize_desired_sources,
-    upload_source_name,
-)
-from offline_rag.app.workspace.publication_journal import (
-    LineageDelta,
-    NonEmptyPublicationCoordinator,
-    NonEmptyPublicationJournal,
-    NonEmptyPublicationPhase,
-    PublicationMutationKind,
-    SourceVersionRef,
-)
-from offline_rag.app.workspace.retirement import (
-    PublicationRetirementRecord,
-    clear_retirement_marker,
-    restore_current_publication_pointer,
-    retire_current_publication,
-)
-from offline_rag.app.workspace.store import WorkspaceStore
-from offline_rag.app.workspace.vault import RawSourceVault, VaultObjectMeta
+_EXPORT_MODULES = {
+    "DesiredSetMaterialization": "projection",
+    "EmptyTransitionCoordinator": "journal",
+    "EmptyTransitionJournal": "journal",
+    "EmptyTransitionPhase": "journal",
+    "LineageDelta": "publication_journal",
+    "ManagedOperationKind": "models",
+    "ManagedOperationRecord": "models",
+    "ManagedOperationResult": "models",
+    "ManagedOperationSafeError": "models",
+    "ManagedOperationStatus": "models",
+    "ManagedOperationStore": "mutation_ops",
+    "MaterializedSource": "projection",
+    "NonEmptyPublicationCoordinator": "publication_journal",
+    "NonEmptyPublicationJournal": "publication_journal",
+    "NonEmptyPublicationPhase": "publication_journal",
+    "OperationLocator": "mutation_ops",
+    "OperationProgressStage": "models",
+    "PublicationMutationKind": "publication_journal",
+    "PublicationRetirementRecord": "retirement",
+    "RawSourceVault": "vault",
+    "SourceHistoryStore": "history",
+    "SourceUpload": "lifecycle",
+    "SourceVersionRecord": "models",
+    "SourceVersionRef": "publication_journal",
+    "VaultObjectMeta": "vault",
+    "WorkspaceCreateCatalog": "create_idempotency",
+    "WorkspaceCreateReservation": "create_idempotency",
+    "WorkspaceLifecycleService": "lifecycle",
+    "WorkspaceMutationLease": "leases",
+    "WorkspaceRecord": "models",
+    "WorkspaceRevision": "models",
+    "WorkspaceStatus": "models",
+    "WorkspaceStore": "store",
+    "advance_revision": "models",
+    "assert_empty_invariant": "models",
+    "assert_legal_status_transition": "mutation_ops",
+    "assert_non_empty_invariant": "models",
+    "canonical_operation_fingerprint": "models",
+    "clear_retirement_marker": "retirement",
+    "create_request_fingerprint": "create_idempotency",
+    "enforce_desired_set_limits": "projection",
+    "format_etag": "etag",
+    "materialize_desired_sources": "projection",
+    "new_empty_workspace": "models",
+    "new_source_id": "models",
+    "new_workspace_id": "models",
+    "parse_if_match": "etag",
+    "restore_current_publication_pointer": "retirement",
+    "retire_current_publication": "retirement",
+    "serialize_revision": "models",
+    "upload_source_name": "projection",
+    "workspace_lease_path": "leases",
+}
 
 __all__ = [
     "DesiredSetMaterialization",
@@ -133,3 +114,14 @@ __all__ = [
     "upload_source_name",
     "workspace_lease_path",
 ]
+
+
+def __getattr__(name: str) -> Any:
+    """Load a workspace export only when a caller requests it."""
+    module_name = _EXPORT_MODULES.get(name)
+    if module_name is None:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    module = import_module(f"{__name__}.{module_name}")
+    value = getattr(module, name)
+    globals()[name] = value
+    return value
