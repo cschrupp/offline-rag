@@ -132,12 +132,26 @@ def _generate_with_local_reset_recovery(
     timeout_seconds: float,
     checkpoint: Callable[[str], None] | None,
     remaining_seconds: Callable[[], float] | None,
+    require_first_deadline: bool = False,
 ) -> _GenerationCallOutcome:
     """Retry one exact local Ollama runner reset with the same request."""
     started = time.perf_counter()
     attempts: list[dict[str, Any]] = []
     try:
-        response = generator.generate(request)
+        if require_first_deadline:
+            if checkpoint is not None:
+                checkpoint("before_deadline_bound_generation")
+            deadline_call = getattr(generator, "generate_with_timeout", None)
+            remaining = 0.0 if remaining_seconds is None else remaining_seconds()
+            if remaining <= 0 or not callable(deadline_call):
+                raise GroundedGenerationError(
+                    "experimental recovery requires a live deadline and timeout-capable generator"
+                )
+            response = deadline_call(
+                request, timeout_seconds=min(timeout_seconds, remaining)
+            )
+        else:
+            response = generator.generate(request)
     except OpenAICompatibleGeneratorError as first_error:
         first_ms = int((time.perf_counter() - started) * 1000)
         attempts.append(_provider_attempt_record(1, first_error, first_ms))
@@ -997,6 +1011,9 @@ class GroundedGenerationExecutor:
             timeout_seconds=float(gen.timeout_seconds),
             checkpoint=checkpoint,
             remaining_seconds=remaining_seconds,
+            require_first_deadline=(
+                self.settings.retrieval_recovery.experimental_strategy is not None
+            ),
         )
         gen_ms = generation_call.elapsed_ms
         if generation_call.failure is not None:
