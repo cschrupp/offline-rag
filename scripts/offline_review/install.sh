@@ -139,12 +139,17 @@ if [[ -e "$APP_LINK" && ! -L "$APP_LINK" ]]; then
   printf 'Refusing to replace the existing Offline Review application directory.\n' >&2
   exit 1
 fi
-if [[ -L "$REVIEW_ROOT/data" || -L "$REVIEW_ROOT/models" ]]; then
-  printf 'Refusing symlinked reviewer data/model roots; verify the isolated paths first.\n' >&2
+if [[ -L "$REVIEW_ROOT" || -L "$RELEASES_DIR" \
+  || -L "$REVIEW_ROOT/data" || -L "$REVIEW_ROOT/models" ]]; then
+  printf 'Refusing symlinked reviewer application/data roots; verify the isolated paths first.\n' >&2
   exit 1
 fi
 
 mkdir -p "$REVIEW_ROOT/data" "$REVIEW_ROOT/models" "$RELEASES_DIR" "$BIN_HOME"
+if [[ -L "$RELEASE_DIR" ]]; then
+  printf 'A symlinked release path already exists at %s; it was left untouched.\n' "$RELEASE_DIR" >&2
+  exit 1
+fi
 if [[ -e "$RELEASE_DIR" ]]; then
   installed_sha="$(sed -nE 's/^[[:space:]]*"source_sha": "([0-9a-f]{40})",?$/\1/p' \
     "$RELEASE_DIR/RELEASE.json" 2>/dev/null || true)"
@@ -154,7 +159,7 @@ if [[ -e "$RELEASE_DIR" ]]; then
   }
 else
   STAGE="$RELEASES_DIR/.install-$source_sha-$$"
-  [[ ! -e "$STAGE" ]] || {
+  [[ ! -e "$STAGE" && ! -L "$STAGE" ]] || {
     printf 'A package installation staging path already exists; it was left untouched.\n' >&2
     exit 1
   }
@@ -175,11 +180,28 @@ mv -Tf -- "$link_stage" "$APP_LINK"
 
 COMMAND="$BIN_HOME/seneca-offline-review"
 LAUNCH_NAME="seneca-offline-review"
-if [[ -e "$COMMAND" ]] && ! grep -q 'SENECA_OFFLINE_REVIEW_LAUNCHER' "$COMMAND" 2>/dev/null; then
-  LAUNCH_NAME="seneca-offline-review-${source_sha:0:12}"
-  COMMAND="$BIN_HOME/$LAUNCH_NAME"
+CREATE_LAUNCHER=0
+if [[ -e "$COMMAND" || -L "$COMMAND" ]]; then
+  if [[ -f "$COMMAND" ]] \
+    && grep -q 'SENECA_OFFLINE_REVIEW_LAUNCHER' "$COMMAND" 2>/dev/null; then
+    CREATE_LAUNCHER=0
+  else
+    LAUNCH_NAME="seneca-offline-review-${source_sha:0:12}"
+    COMMAND="$BIN_HOME/$LAUNCH_NAME"
+    if [[ -e "$COMMAND" || -L "$COMMAND" ]]; then
+      if [[ ! -f "$COMMAND" ]] \
+        || ! grep -q 'SENECA_OFFLINE_REVIEW_LAUNCHER' "$COMMAND" 2>/dev/null; then
+        printf 'A conflicting launcher already exists at %s; it was left untouched.\n' "$COMMAND" >&2
+        exit 1
+      fi
+    else
+      CREATE_LAUNCHER=1
+    fi
+  fi
+else
+  CREATE_LAUNCHER=1
 fi
-if [[ ! -e "$COMMAND" ]]; then
+if [[ "$CREATE_LAUNCHER" == 1 ]]; then
   cat > "$COMMAND" <<'COMMAND_SCRIPT'
 #!/usr/bin/env bash
 # SENECA_OFFLINE_REVIEW_LAUNCHER
@@ -192,7 +214,7 @@ fi
 
 SENECA_COMMAND="$BIN_HOME/seneca"
 CREATED_SENECA_COMMAND=0
-if [[ ! -e "$SENECA_COMMAND" ]]; then
+if [[ ! -e "$SENECA_COMMAND" && ! -L "$SENECA_COMMAND" ]]; then
   cat > "$SENECA_COMMAND" <<'COMMAND_SCRIPT'
 #!/usr/bin/env bash
 # SENECA_OFFLINE_REVIEW_COMMAND
