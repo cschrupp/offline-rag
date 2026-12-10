@@ -802,6 +802,19 @@ authority. See
 
 ## 4. Registered later candidates
 
+### SSC01–SSC05 — Semantic source catalog and corpus-aware retrieval
+
+**Status:** SSC01 bounded read-only metadata assessment complete; SSC02–SSC05
+planned / implementation not authorized
+**Beads:** `seneca-4ip` (linked from `seneca-cw2` and `seneca-8yh`)
+**Scope:** [`SEMANTIC_SOURCE_CATALOG.md`](SEMANTIC_SOURCE_CATALOG.md)
+
+Preserve the MReX engineering demonstration as a mixed diagnostic outcome.
+No additional inference, query tuning, retrieval replay, reingestion, index
+mutation, production retrieval change, recovery activation, or GraphRAG is
+authorized. This work does not block the independent `seneca-mal` closeout or
+`seneca-7yk` model-free reviewer packaging gates.
+
 ### POST-M7-01 — Answer-level user feedback / continuous evaluation
 
 **Status:** PLANNING REGISTERED / DESIGN NOT OPEN / IMPLEMENTATION NOT AUTHORIZED\

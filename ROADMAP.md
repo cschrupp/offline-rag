@@ -617,6 +617,22 @@ Recovery remains disabled by default. LangGraph was not added and is
 **Post-Slice-12 / NOT AUTHORIZED** unless a future evaluation separately
 justifies conditional orchestration.
 
+### SSC01–SSC05 — Semantic source catalog and corpus-aware retrieval
+
+**Status:** HUMAN PRIORITIZED / SSC01 READ-ONLY ASSESSMENT COMPLETE / SSC02–SSC05 PLANNED — IMPLEMENTATION NOT AUTHORIZED
+**Beads:** `seneca-4ip`, discovered from `seneca-cw2` and `seneca-8yh`
+**Scope:** [`docs/SEMANTIC_SOURCE_CATALOG.md`](docs/SEMANTIC_SOURCE_CATALOG.md)
+
+The revision-10 Well Logging metadata audit confirmed the MReX passage is
+present in the parsed source and bound indexes; the incident is consistent
+with a terminology mismatch and pre-RRF candidate-recall deficiency. Existing
+diagnostic ranks were read from retained QDI artifacts, not recomputed. The
+separate live R2 engineering demonstration is a mixed outcome: it returned a
+grounded MR Scanner answer but did not admit the MReX target. No further
+inference, retrieval replay, corpus reingestion, index change, production
+setting change, recovery activation, or GraphRAG work is authorized here.
+SSC02–SSC05 remain planned pending their specified authority gates.
+
 ## Milestone 7 — Productization, Performance and Portfolio UI
 
 **Status:** Milestone **7 IN PROGRESS** (closeout **NOT AUTHORIZED**)
