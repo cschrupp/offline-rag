@@ -371,7 +371,13 @@ class GroundedAnswerOrchestrator:
                 if result.abstention_reason == "empty_context"
                 else "validated-insufficient-support-v1"
             )
-            recovery_block = {"trigger": trigger, "strategy": strategy}
+            recovery_block = {
+                "trigger": trigger,
+                "strategy": strategy,
+                "rewrite_calls": 0,
+                "retrieval_attempts": 0,
+                "additional_generation_submissions": 0,
+            }
             _cp("before_recovery_rewrite")
             budget = remaining_seconds()
             if budget < 10:
@@ -379,6 +385,7 @@ class GroundedAnswerOrchestrator:
             else:
                 rewriter = OpenAICompatibleRecoveryRewriter(self.settings)
                 try:
+                    recovery_block["rewrite_calls"] = 1
                     rewritten = rewriter.rewrite_bound_query(
                         retrieval_q, budget
                     ).strip()
@@ -401,6 +408,7 @@ class GroundedAnswerOrchestrator:
                     recovery_block["rewritten_query_sha256"] = hashlib.sha256(
                         rewritten.encode("utf-8")
                     ).hexdigest()
+                    recovery_block["retrieval_attempts"] = 1
                     recovered, recovered_ms = assemble(
                         search_query=rewritten,
                         original_pool=original_pool if strategy == "r2" else (),
@@ -412,6 +420,7 @@ class GroundedAnswerOrchestrator:
                     elif remaining_seconds() < 10:
                         recovery_block["skip_reason"] = "insufficient_remaining_budget"
                     else:
+                        recovery_block["additional_generation_submissions"] = 1
                         second = generate(recovered, recovered_ms)
                         if second.status != "insufficient_evidence":
                             result = second
@@ -419,6 +428,13 @@ class GroundedAnswerOrchestrator:
         if recovery_block is not None:
             diagnostics = dict(result.diagnostics or {})
             diagnostics["retrieval_recovery"] = recovery_block
+            if strategy is not None and isinstance(
+                diagnostics.get("trace_diagnostics"), dict
+            ):
+                diagnostics["trace_diagnostics"] = {
+                    **diagnostics["trace_diagnostics"],
+                    "conditional_recovery": recovery_block,
+                }
             result = result.model_copy(update={"diagnostics": diagnostics})
         return result
 

@@ -157,6 +157,18 @@ class ProductTraceGenerationAttempt(BaseModel):
     latency_ms: int = Field(ge=0)
 
 
+class ProductTraceConditionalRecovery(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    trigger: Literal["empty-context-v1", "validated-insufficient-support-v1"]
+    strategy: Literal["r1", "r2"]
+    rewrite_calls: int = Field(ge=0, le=1)
+    retrieval_attempts: int = Field(ge=0, le=1)
+    additional_generation_submissions: int = Field(ge=0, le=1)
+    rewritten_query_sha256: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
+    skip_reason: str | None = Field(default=None, max_length=80)
+
+
 class ProductTraceDiagnosticSummary(BaseModel):
     """Bounded local-only diagnostics; excluded from the public trace API."""
 
@@ -199,6 +211,7 @@ class ProductTraceDiagnosticSummary(BaseModel):
     generation_attempts: list[ProductTraceGenerationAttempt] = Field(
         default_factory=list, max_length=2
     )
+    conditional_recovery: ProductTraceConditionalRecovery | None = None
     recovered_after_local_runner_reset: bool = False
     retry_skipped: str | None = Field(default=None, max_length=80)
 
