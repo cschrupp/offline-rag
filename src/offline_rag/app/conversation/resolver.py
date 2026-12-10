@@ -509,9 +509,13 @@ def resolve_conversation_context(
             bounded_rejected_response_excerpt(response.content, gen.api_key)
         )
     if parsed.outcome == "resolved":
+        if not parsed.context_used and parsed.retrieval_question != current_question:
+            trace_diagnostics["validation_failure_detail"] = "query_changed_without_context"
         return ResolverResult(
             outcome=parsed.outcome,
-            retrieval_question=parsed.retrieval_question,
+            retrieval_question=(
+                parsed.retrieval_question if parsed.context_used else current_question
+            ),
             context_used=parsed.context_used,
             resolver_invoked=True,
             diagnostics=trace_diagnostics,
