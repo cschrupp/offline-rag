@@ -378,9 +378,10 @@ export function AskPanel({
                   <p className="conversation-role">Seneca</p>
                   {turn.status === "pending" ? (
                     <p className="muted" role="status">
-                      Searching your selected sources… If the local generator
-                      reports the known runner connection reset, Seneca retries
-                      once using the same evidence.
+                      Searching your selected sources. When conditional recovery
+                      is enabled, an initial insufficient-support result can
+                      trigger one additional search before this turn returns a
+                      single final answer.
                     </p>
                   ) : (
                     <>

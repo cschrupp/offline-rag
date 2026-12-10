@@ -28,10 +28,12 @@ class RecoveryRewriteError(RuntimeError):
         *,
         failure_reason: str = "provider_error",
         provenance: RecoveryRewriteProvenanceV1 | None = None,
+        provider_http_status: int | None = None,
     ) -> None:
         super().__init__(message)
         self.failure_reason = failure_reason
         self.provenance = provenance
+        self.provider_http_status = provider_http_status
 
 
 class RecoveryRewriteInputV1(BaseModel):

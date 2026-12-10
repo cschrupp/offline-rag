@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 from unittest.mock import MagicMock
 
+import httpx
 import pytest
 from pydantic import ValidationError
 
@@ -303,6 +304,43 @@ def test_network_policy_enforced_independently_of_allowlist() -> None:
         network_policy="localhost_only",
     )
     OpenAICompatibleRecoveryRewriter(docker_host)._assert_authorized()
+
+
+def test_bound_rewrite_sends_valid_attempt_correlation_header() -> None:
+    from offline_rag.recovery.rewrite_provider import OpenAICompatibleRecoveryRewriter
+
+    settings = _settings(recovery_enabled=True)
+    captured: dict[str, str] = {}
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        captured["request_id"] = request.headers.get("X-Seneca-Request-ID", "")
+        return httpx.Response(
+            200,
+            json={
+                "choices": [
+                    {
+                        "message": {
+                            "content": json.dumps({"rewritten_query": "expanded terms"})
+                        }
+                    }
+                ]
+            },
+        )
+
+    client = httpx.Client(transport=httpx.MockTransport(respond))
+    rewriter = OpenAICompatibleRecoveryRewriter(settings, client=client)
+    try:
+        attempt_id = "rra_" + "a" * 32
+        assert rewriter.rewrite_bound_query("q", 30, attempt_id=attempt_id) == (
+            "expanded terms"
+        )
+        assert captured["request_id"] == attempt_id
+        assert rewriter.rewrite_bound_query("q", 30, attempt_id="bad") == (
+            "expanded terms"
+        )
+        assert captured["request_id"] == ""
+    finally:
+        client.close()
 
     left = _rewriter_settings(network_policy="localhost_only")
     right = _rewriter_settings(network_policy="private_network")
@@ -622,6 +660,7 @@ def test_bound_model_abstention_gets_one_scoped_recovery(
     from offline_rag.domain.generation import GroundedAnswerResult
 
     settings = _settings()
+    settings.retrieval_recovery.enabled = True
     settings.retrieval_recovery.experimental_strategy = strategy
     orchestrator, _, _, assembler = _orchestrator(settings, initial_units=[_unit()])
     assembler.assemble.side_effect = [_context([_unit()]), _context([_unit("ev_B")])]
@@ -674,7 +713,10 @@ def test_bound_model_abstention_gets_one_scoped_recovery(
     assert result.diagnostics["retrieval_recovery"]["trigger"] == (
         "validated-insufficient-support-v1"
     )
-    rewriter.rewrite_bound_query.assert_called_once_with("pressure?", 60.0)
+    attempt_id = result.diagnostics["retrieval_recovery"]["attempt_id"]
+    rewriter.rewrite_bound_query.assert_called_once_with(
+        "pressure?", 60.0, attempt_id=attempt_id
+    )
     assert assembler.assemble.call_count == executor.call_count == 2
     for call in assembler.assemble.call_args_list:
         assert {key: call.kwargs[key] for key in binding} == binding

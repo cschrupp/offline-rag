@@ -1,63 +1,196 @@
-# Conditional retrieval recovery evaluation
+# Conditional retrieval recovery evaluation protocol
 
-Status: protocol proposed for acceptance. The case roster, independent judgments
-and runtime manifest must be sealed before any comparative execution.
-Authority: seneca-cw2, CR01–CR05 and CR-IR-01–08.
+**Protocol state:** deterministic design frozen; scientific execution package
+not sealed. No R0/R1/R2 comparison has been authorized or run.
 
-## Population
+**Authority:** seneca-cw2, CR01–CR05 and CR-IR-01–08. **Implementation state:**
+experimental recovery remains disabled by default. This protocol does not
+authorize provider calls, corpus access, production activation, or promotion.
 
-Freeze at least 12 independently reviewed cases in each primary stratum:
-initially answerable, answerable with nonempty insufficient initial evidence,
-technical terminology misses, unsupported within the selected scope, ambiguous
-follow-ups, and semantic drift controls. Define strata using previously retained
-observations and independent source review; do not exclude cases based on their
-new baseline outcome. Include empty-context controls and selected-source subsets.
-Seal exact question and history, allowed information need, publication, source
-scope, required claims and passage judgments. Track overlapping secondary tags.
-Keep the historical MReX case in a separate engineering regression report.
-Preserve unjudged passages and allow blinded adjudication under the existing
-Gold Lab rubric. Do not use frozen Find the Evidence cases for this study.
+## Question and estimand
 
-## Shared execution
+Estimate whether one retrieval-oriented query rewrite after a valid
+`insufficient_support` abstention improves source-supported answer coverage,
+without increasing unsupported answers, semantic drift, citation errors, or
+deadline failures. Keep empty-context recovery as an eligible trigger and
+count it in the shared one-recovery-per-request limit.
 
-Use the snapshot-bound product runtime. Save one initial retrieval, evidence
-packet, and validated answer or abstention per case for all arms. R0 returns
-that observation. Generate one bounded rewrite per eligible case and use its
-one hybrid result in both recovery arms. R1 reranks rewritten candidates only.
-R2 alternates original and rewrite hybrid ranks, original first, backfills
-vacancies, deduplicates exact chunk IDs, and stops at the same reranker input
-limit. Both arms rerank against the original resolved need and use the same
-anchor and context budgets. Both generate against the original answer intent.
-Each arm uses the original per-request deadline without resetting the budget.
-For replayed observations charge each arm the actual shared stage durations.
-Run separately identified cold and warm blocks. Control prompt cache reuse or
-report the cache state as unknown.
+The primary estimand is the paired change in independently judged
+supported-answer rate on answerable cases whose initial request produced a
+valid `insufficient_support` result. Report the full predeclared population as
+the principal safety denominator. Never condition the primary comparison on a
+post-treatment outcome.
 
-Seal code, dataset, index, publication, query representation, retrieval and
-generation settings, transport policy, provider endpoints, approved model IDs
-and available model digests before execution. Report stage timings and attempted
-as well as completed calls. Each treated request has a maximum of one rewrite,
-one additional retrieval/assembly and one additional grounded submission.
-Report transport attempts separately.
+## Arms and shared observations
 
-## Proposed decision criteria
+- **R0 — Baseline:** retain the one snapshot-bound initial retrieval,
+  assembled context and validated answer/abstention; no conditional rewrite.
+- **R1 — Rewrite replacement:** one approved rewrite; retrieve and rerank its
+  hybrid candidates; assemble under the unchanged context budget; generate
+  using the original answer intent.
+- **R2 — Rewrite with retention:** use the same rewrite and rewritten hybrid
+  result as R1; merge the original candidate pool with rewritten candidates
+  under the accepted deterministic recovery-pool contract, deduplicate exact
+  chunk identities, rerank, then assemble under the same context budget.
 
-- On initially insufficient but answerable cases, require at least a 15-point
-  increase in independently judged supported-answer rate for the proposed arm,
-  measured against R0 with paired uncertainty intervals.
-- Require zero new materially unsupported answers on unsupported or ambiguous
-  controls, zero source-scope escapes, and zero new incorrect citation bindings.
-- Require zero newly material changes in information need in published answers
-  and no regression on initially successful cases.
-- Require additional warm p95 latency at most 30 seconds on eligible requests
-  and at most 10 seconds across the full population. Report cold separately.
-- Require the configured request deadline and call ceilings to hold for every
-  case. A timeout or operational failure remains in the original denominator.
+Run the initial retrieval once per case and reuse that exact observation for
+all arms. Run one rewrite per eligible case and reuse its result in R1 and R2.
+All arms bind the same question/history, workspace revision, immutable
+snapshot, corpus/chunk/index identities, selected logical sources, eligible
+document IDs, answer-intent prompt contract, citation validator and model
+identity. The rewriter receives the original resolved retrieval question
+only; it receives no document content or accumulated assistant answers.
+Recovery generation always receives the original user answer intent.
 
-Report per-stage required passage recall and gain, retention and displacement.
-Blind reviewers to arms and score factual support and coverage separately from
-citation binding. Report full-population and eligible-attempt effects, per-stratum
-counts, cold/warm cost, invalid rewrites, deadline skips, missing observations
-and failures. If intervals or independent judgments are inadequate, retain the
-result as inconclusive. Passing the protocol would support a separate promotion
-decision.
+Record branch candidates before fusion, after fusion, after reranking and after
+assembly. Preserve evidence-unit IDs, source/page bindings, ordering, clipping,
+and complete per-stage timings. Do not infer semantic sufficiency from a
+nonempty pool or a nonempty packed context.
+
+## Population and reference standard
+
+The prior Slice 12C dataset is reference/development evidence only. Its
+recorded identity is `gold_d3fc157c7b3206f6983abee766e7ce7b939244a7dea04f0be256f3a533a46172`;
+its authoring population had 22 cases (16 human-reviewed and 6 assistant-only),
+and its census found **zero** human-reviewed opportunities for the old
+empty-context trigger. It also explicitly lacked authoritative unanswerable
+controls. Therefore it cannot estimate post-abstention recovery efficacy or
+false-recovery risk. Do not silently relabel its cases or reuse the frozen
+Find the Evidence population.
+
+The proposed strata remain:
+
+1. Initially answerable controls.
+2. Answerable, nonempty initial evidence followed by a valid
+   `insufficient_support` abstention.
+3. Terminology mismatch / candidate-recall failures.
+4. Truly unsupported within the admitted source scope.
+5. Ambiguous conversational requests, which must not enter recovery.
+6. Semantic-drift controls, including explicit new topics and legitimate
+   contextual follow-ups.
+
+For each case, a source-aware reviewer must independently establish the exact
+question and prior-turn transcript; intended information need; immutable
+publication/snapshot and exact allowed source scope; answerable/unanswerable
+status; required claims; acceptable equivalent formulations; authoritative
+supporting and contradicting passages; citation bindings; and whether a
+follow-up is truly ambiguous. Record reviewer identity, judgment time,
+correction history and resolution provenance. A second independent reviewer
+adjudicates disagreements before execution. Keep all unjudged passages
+explicitly unjudged. Separate case authoring, reference adjudication and
+outcome scoring; blind outcome reviewers to arm identity and ranking scores.
+
+**Current roster disposition:** no authorized, independently reviewed exact
+case roster meeting these strata is present in the branch evidence. The
+existing MReX saline-fluid incident is reserved as a separate engineering
+regression and is not an independent qualification case. The 16 human-reviewed
+Slice 12C questions are not substituted for a newly frozen roster, and the six
+assistant-only cases cannot supply reference judgments. Consequently the case
+roster and independent reference standard are an explicit pre-execution
+blocker, not an implied pass.
+
+## Sealed execution identity required at the evaluation gate
+
+Before any comparative provider execution, an immutable run manifest must pin:
+
+- source revision and clean diff identity;
+- case-roster digest, reference-judgment digest and adjudication provenance;
+- workspace revision, publication snapshot, source scope, corpus/chunk set,
+  dense and lexical index IDs;
+- fusion, reranker, context, sufficiency, prompt, output-schema and validation
+  contract identities;
+- R0/R1/R2 strategy contract and query-rewriter prompt/config hashes;
+- actual provider, endpoint class, exact model name and immutable model digest
+  for both grounded generation and rewriting;
+- context/output budgets, reasoning settings, temperature, deadlines,
+  concurrency, transport policy and cache-state method;
+- CPU/GPU/RAM/runtime identities and the exact run budget below.
+
+No exact evaluation provider/model pair is approved by this implementation
+authorization. The current repository defaults contain a model placeholder;
+the historical Slice 12C Qwen3.6 endpoint/model manifest is stale and is not
+silently reused. The actual provider and immutable model digests must be
+approved and pinned before the execution manifest is sealed.
+
+## Outcomes and analysis
+
+Report by stratum and on the complete roster:
+
+- retrieval recall and first relevant rank at dense, lexical, RRF and reranked
+  stages;
+- retention, gain, displacement and exact required-passage coverage after
+  final context assembly;
+- independently judged supported-answer and required-claim coverage;
+- materially unsupported answers, semantic drift, valid abstention and
+  abstention reason;
+- citation correctness separately from factual support;
+- provider/parse/validation failures, cancellation, deadline skip and timeout;
+- rewrite, retrieval, reranking, assembly, prompt and generation calls and
+  timings; cold and warm latency and cache reuse state;
+- exactly-once terminal publication, memory capture eligibility/count and
+  source-scope/snapshot preservation.
+
+Use paired per-case differences and paired uncertainty intervals; report
+counts and intervals, not only point estimates. Keep execution failures in
+their original denominators. Report answers from initially successful cases
+separately from recovery-eligible cases. Unsupported and ambiguous cases are
+safety controls, not ordinary answerable relevance aggregates.
+
+## Acceptance thresholds (frozen proposal; not yet authorized for execution)
+
+Promotion evidence must satisfy all of the following:
+
+- On answerable, initially insufficient cases, at least a **15 percentage
+  point** paired increase in supported-answer rate over R0, with uncertainty
+  intervals reported and enough independently judged cases to interpret the
+  estimate.
+- **Zero** new materially unsupported answers on unsupported or ambiguous
+  controls; **zero** source-scope escapes; **zero** new incorrect citation
+  bindings.
+- **Zero** material change to the original information need in final answers;
+  no regression in supported-answer rate on initially successful controls.
+- Added warm p95 latency no greater than **30 seconds** on eligible requests
+  and **10 seconds** over the complete roster; cold latency reported
+  separately.
+- Every request respects its original monotonic deadline, cancellation state,
+  one shared retrieval-recovery slot, and at most one additional grounded
+  generation submission per treated arm. No source widening or recursive
+  retries.
+
+If independent judgments, interval precision, roster coverage, or provider
+stability is inadequate, disposition is **inconclusive**. A result passing
+these criteria would support a separate promotion decision; it does not
+automatically promote the feature.
+
+## Computational budget
+
+For a proposed 72-case roster (12 per stratum), worst-case ceilings are:
+
+| Resource | Maximum |
+|---|---:|
+| Initial hybrid retrieval + assembly | 72 |
+| Recovery rewrites | 72 |
+| Rewritten hybrid candidate retrievals | 72 |
+| Recovery rerank passes (R1 and R2) | 144 |
+| Recovery context assemblies (R1 and R2) | 144 |
+| Initial grounded-generation submissions (shared R0 observation) | 72 |
+| Additional grounded-generation submissions (R1 + R2) | 144 |
+| Total model submissions, including rewriter | 288 |
+| Grounded-generation transport attempts | 432 maximum, with at most one
+  existing classified local-runner-reset retry per submission |
+
+Do not spend an additional call on provider retries for rewrites. The actual
+count is eligibility-dependent and must be reported. One cold block and one
+warm block may use the same frozen case population; no duplicate retrieval is
+charged when an immutable observation is reused. If the provider, host or
+budget cannot meet these ceilings, stop before execution and request a revised
+scientific protocol rather than silently truncating cases.
+
+## Authorization boundary
+
+The deterministic implementation and its fixture qualification do not authorize
+this experiment. Before R0/R1/R2 execution, the exact roster, independent
+reference judgments, provider/model identities, run manifest and computational
+budget must be completed and approved under the established scientific
+evaluation gate. Until then, recovery remains disabled by default and no
+production behavior is changed.

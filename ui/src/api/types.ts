@@ -475,6 +475,15 @@ export type ConversationRecoveryDiagnostics = {
   source_count?: number;
   evidence_unit_count?: number;
   generator_invoked?: boolean;
+  conditional_recovery?: {
+    trigger?: "empty-context-v1" | "validated-insufficient-support-v1";
+    strategy?: "r1" | "r2";
+    rewrite_calls?: number;
+    retrieval_attempts?: number;
+    additional_generation_submissions?: number;
+    skip_reason?: string;
+    outcome?: string;
+  };
 };
 
 export type RetrievedEvidenceLead = {
@@ -512,6 +521,7 @@ export type ConversationTurnResponse = {
   citations: WorkspaceCitation[];
   answer_blocks: AnswerBlock[];
   recovery_diagnostics?: ConversationRecoveryDiagnostics;
+  conditional_recovery?: ConversationRecoveryDiagnostics["conditional_recovery"];
   recovery_notice?: string;
   retrieved_leads?: RetrievedEvidenceLead[];
   memory_capture_status?: "captured" | "already_captured" | "paused" | "not_captured" | "unavailable";

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import time
+import uuid
 from collections.abc import Callable, Mapping
 
 from offline_rag.config.models import AppSettings
@@ -26,6 +27,9 @@ from offline_rag.generation.status import (
 )
 from offline_rag.ingestion.discovery import validate_corpus_name
 from offline_rag.recovery.coordinator import RecoveryCoordinator, RecoveryRuntimeError
+from offline_rag.recovery.rewrite_config_hash import (
+    build_recovery_rewriter_config_hash,
+)
 from offline_rag.recovery.rewrite_contracts import (
     RecoveryRewriteError,
     RecoveryRewriter,
@@ -138,6 +142,8 @@ class GroundedAnswerOrchestrator:
         document_ids: frozenset[str] | None = None,
         checkpoint: Callable[[str], None] | None = None,
         remaining_seconds: Callable[[], float] | None = None,
+        provider_invocation_started: Callable[[], None] | None = None,
+        provider_correlation_id: str | None = None,
         product_v2: bool = False,
     ) -> GroundedAnswerResult:
         """Legacy single-query entrypoint; delegates to shared core (A2-D05a)."""
@@ -157,6 +163,8 @@ class GroundedAnswerOrchestrator:
             document_ids=document_ids,
             checkpoint=checkpoint,
             remaining_seconds=remaining_seconds,
+            provider_invocation_started=provider_invocation_started,
+            provider_correlation_id=provider_correlation_id,
             product_v2=product_v2,
         )
 
@@ -177,6 +185,8 @@ class GroundedAnswerOrchestrator:
         document_ids: frozenset[str] | None = None,
         checkpoint: Callable[[str], None] | None = None,
         remaining_seconds: Callable[[], float] | None = None,
+        provider_invocation_started: Callable[[], None] | None = None,
+        provider_correlation_id: str | None = None,
         product_v2: bool = False,
     ) -> GroundedAnswerResult:
         """Shared grounded core: retrieval_question for assembly; answer_intent for generation."""
@@ -196,11 +206,22 @@ class GroundedAnswerOrchestrator:
             if checkpoint is not None:
                 checkpoint(where)
 
+        def recovery_checkpoint(where: str, recovery: dict) -> None:
+            try:
+                _cp(where)
+            except Exception as exc:
+                try:
+                    exc.recovery_trace = dict(recovery)
+                except AttributeError:
+                    pass
+                raise
+
         retrieval_q = retrieval_question.strip()
         answer_q = answer_intent.strip()
+        recovery_settings = self.settings.retrieval_recovery
         strategy = (
-            self.settings.retrieval_recovery.experimental_strategy
-            if product_v2
+            recovery_settings.experimental_strategy
+            if product_v2 and recovery_settings.enabled
             else None
         )
         if strategy is not None and (
@@ -224,19 +245,21 @@ class GroundedAnswerOrchestrator:
         def assemble(**options):
             _cp("before_context")
             context_t0 = time.perf_counter()
+            assemble_args = {
+                "query": retrieval_q,
+                "corpus_name": name,
+                "check_ready": check_ready,
+                "dense_index_id": dense_index_id,
+                "dense_collection_name": dense_collection_name,
+                "lexical_index_id": lexical_index_id,
+                "chunk_set_id": chunk_set_id,
+                "corpus_id": corpus_id,
+                "document_ids": document_ids,
+            }
+            if strategy is not None:
+                assemble_args.update(options)
             try:
-                context = self._assembler.assemble(
-                    query=retrieval_q,
-                    corpus_name=name,
-                    check_ready=check_ready,
-                    dense_index_id=dense_index_id,
-                    dense_collection_name=dense_collection_name,
-                    lexical_index_id=lexical_index_id,
-                    chunk_set_id=chunk_set_id,
-                    corpus_id=corpus_id,
-                    document_ids=document_ids,
-                    **options,
-                )
+                context = self._assembler.assemble(**assemble_args)
             except HybridRerankContextError as exc:
                 raise GroundedAnswerError(str(exc)) from exc
             if strategy is not None and (
@@ -355,6 +378,8 @@ class GroundedAnswerOrchestrator:
                         product_v2=True,
                         checkpoint=checkpoint,
                         remaining_seconds=remaining_seconds,
+                        provider_invocation_started=provider_invocation_started,
+                        provider_correlation_id=provider_correlation_id,
                     )
                 else:
                     # Legacy v1: generation answers answer_intent (historically = query).
@@ -385,13 +410,19 @@ class GroundedAnswerOrchestrator:
                 else "validated-insufficient-support-v1"
             )
             recovery_block = {
+                "attempt_id": f"rra_{uuid.uuid4().hex}",
                 "trigger": trigger,
                 "strategy": strategy,
                 "rewrite_calls": 0,
                 "retrieval_attempts": 0,
                 "additional_generation_submissions": 0,
             }
-            _cp("before_recovery_rewrite")
+            recovery_block["rewriter_provider"] = "openai_compatible"
+            recovery_block["rewriter_model"] = recovery_settings.rewriter.model
+            recovery_block["rewriter_config_hash"] = (
+                build_recovery_rewriter_config_hash(recovery_settings.rewriter)
+            )
+            recovery_checkpoint("before_recovery_rewrite", recovery_block)
             budget = remaining_seconds()
             if budget < 10:
                 recovery_block["skip_reason"] = "insufficient_remaining_budget"
@@ -400,15 +431,24 @@ class GroundedAnswerOrchestrator:
                 try:
                     recovery_block["rewrite_calls"] = 1
                     rewritten = rewriter.rewrite_bound_query(
-                        retrieval_q, budget
+                        retrieval_q,
+                        budget,
+                        attempt_id=recovery_block["attempt_id"],
                     ).strip()
                 except RecoveryRewriteError as exc:
+                    recovery_block["failure_stage"] = "rewrite"
+                    recovery_block["failure_class"] = exc.failure_reason
+                    if exc.provider_http_status is not None:
+                        recovery_block["provider_http_status"] = (
+                            exc.provider_http_status
+                        )
                     raise GroundedAnswerError(
-                        "experimental recovery rewrite failed"
+                        "experimental recovery rewrite failed",
+                        recovery_trace=recovery_block,
                     ) from exc
                 finally:
                     rewriter.close()
-                _cp("after_recovery_rewrite")
+                recovery_checkpoint("after_recovery_rewrite", recovery_block)
                 if (
                     not rewritten
                     or len(rewritten) > 512
@@ -422,11 +462,20 @@ class GroundedAnswerOrchestrator:
                         rewritten.encode("utf-8")
                     ).hexdigest()
                     recovery_block["retrieval_attempts"] = 1
-                    recovered, recovered_ms = assemble(
-                        search_query=rewritten,
-                        original_pool=original_pool if strategy == "r2" else (),
-                        checkpoint=checkpoint,
-                    )
+                    try:
+                        recovered, recovered_ms = assemble(
+                            search_query=rewritten,
+                            original_pool=original_pool if strategy == "r2" else (),
+                            checkpoint=checkpoint,
+                        )
+                    except Exception as exc:
+                        recovery_block["failure_stage"] = "retrieval_or_assembly"
+                        recovery_block["failure_class"] = type(exc).__name__
+                        try:
+                            exc.recovery_trace = dict(recovery_block)
+                        except AttributeError:
+                            pass
+                        raise
                     self._assert_context_invariants(recovered)
                     if not recovered.evidence_units:
                         recovery_block["skip_reason"] = "empty_recovered_context"
@@ -434,11 +483,61 @@ class GroundedAnswerOrchestrator:
                         recovery_block["skip_reason"] = "insufficient_remaining_budget"
                     else:
                         recovery_block["additional_generation_submissions"] = 1
-                        second = generate(recovered, recovered_ms)
-                        if second.status != "insufficient_evidence":
+                        try:
+                            second = generate(recovered, recovered_ms)
+                        except Exception as exc:
+                            recovery_block["failure_stage"] = "generation"
+                            recovery_block["failure_class"] = type(exc).__name__
+                            try:
+                                exc.recovery_trace = dict(recovery_block)
+                            except AttributeError:
+                                pass
+                            raise
+                        if second.status == "answered":
                             result = second
+                            recovery_block["outcome"] = "recovered_answer"
+                        elif second.status == "insufficient_evidence":
+                            recovery_block["outcome"] = "insufficient_support_remained"
+                        else:
+                            result = second
+                            recovery_block["outcome"] = second.status
+                            recovery_block["failure_stage"] = (
+                                "generation_validation"
+                                if second.status == "citation_invalid"
+                                else "generation"
+                            )
+                            recovery_block["failure_class"] = (
+                                second.generation_failure_reason or second.status
+                            )
+                        second_diagnostics = second.diagnostics or {}
+                        second_trace = second_diagnostics.get("trace_diagnostics")
+                        if isinstance(second_trace, dict):
+                            attempts = second_trace.get("generation_attempts")
+                            if isinstance(attempts, list):
+                                recovery_block["generation_attempts"] = attempts
+                            provider_http_status = second_trace.get(
+                                "provider_http_status"
+                            )
+                            if isinstance(provider_http_status, int):
+                                recovery_block["provider_http_status"] = (
+                                    provider_http_status
+                                )
+                            provider_failure = second_trace.get(
+                                "provider_failure_class"
+                            )
+                            if isinstance(provider_failure, str):
+                                recovery_block["failure_stage"] = "generation"
+                                recovery_block["failure_class"] = provider_failure
+                        else:
+                            recovery_block["outcome"] = "insufficient_support_remained"
 
         if recovery_block is not None:
+            if recovery_block.get("outcome") is None:
+                recovery_block["outcome"] = (
+                    "skipped"
+                    if recovery_block.get("skip_reason") is not None
+                    else "completed_without_replacement"
+                )
             diagnostics = dict(result.diagnostics or {})
             diagnostics["retrieval_recovery"] = recovery_block
             if strategy is not None and isinstance(

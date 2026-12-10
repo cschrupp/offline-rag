@@ -106,7 +106,8 @@ class BoundSnapshotQueryOutcome:
     citations: list[dict[str, Any]]
     answer_blocks: list[dict[str, Any]]
     abstention_reason: str | None
-    recovery_diagnostics: dict[str, int | bool] | None = None
+    recovery_diagnostics: dict[str, Any] | None = None
+    conditional_recovery: dict[str, Any] | None = None
     transient_generation_recovered: bool = False
     evidence_unit_texts: dict[str, str] | None = None
     retrieved_leads: list[dict[str, Any]] | None = None
@@ -322,6 +323,7 @@ def _execute_snapshot_query(
     retrieval_question: str,
     answer_intent: str,
     control: OperationHandle | None = None,
+    provider_correlation_id: str | None = None,
     document_ids: frozenset[str] | None = None,
 ) -> GroundedAnswerResult:
     """Execute grounded query against an already-bound snapshot runtime."""
@@ -331,11 +333,15 @@ def _execute_snapshot_query(
         answer_intent=answer_intent,
         checkpoint=checkpoint,
         remaining_seconds=(None if control is None else control.remaining_seconds),
+        provider_invocation_started=(
+            None if control is None else control.mark_provider_invocation_started
+        ),
+        provider_correlation_id=provider_correlation_id,
         document_ids=document_ids,
     )
 
 
-def _recovery_diagnostics(result: GroundedAnswerResult) -> dict[str, int | bool]:
+def _recovery_diagnostics(result: GroundedAnswerResult) -> dict[str, Any]:
     """Expose only observed retrieval and generation facts needed for recovery."""
     details: dict[str, int | bool] = {"generator_invoked": result.generator_invoked}
     diagnostics = result.diagnostics
@@ -346,14 +352,26 @@ def _recovery_diagnostics(result: GroundedAnswerResult) -> dict[str, int | bool]
     )
     if type(count) is int and count >= 0:
         details["evidence_unit_count"] = count
+    conditional = (
+        diagnostics.get("retrieval_recovery") if isinstance(diagnostics, dict) else None
+    )
+    if isinstance(conditional, dict):
+        details["conditional_recovery"] = conditional
     return details
 
 
 def _execution_summary(
     result: GroundedAnswerResult | None,
+    *,
+    provider_invocation_count: int = 0,
+    provider_correlation_id: str | None = None,
 ) -> ProductTraceExecutionSummary:
     if result is None:
-        return ProductTraceExecutionSummary()
+        return ProductTraceExecutionSummary(
+            generator_invoked=provider_invocation_count > 0,
+            attempt_count=provider_invocation_count,
+            provider_correlation_id=provider_correlation_id,
+        )
     citations = list(result.citations)
     diagnostics = result.diagnostics if isinstance(result.diagnostics, dict) else {}
     return ProductTraceExecutionSummary(
@@ -361,21 +379,31 @@ def _execution_summary(
         citation_document_ids=[c.document_id for c in citations],
         citation_chunk_ids=[c.source_chunk_id for c in citations],
         citation_count=len(citations),
-        generator_invoked=bool(result.generator_invoked),
-        attempt_count=int(result.attempt_count),
         context_latency_ms=_latency_int(diagnostics, "context"),
         generation_latency_ms=_latency_int(diagnostics, "generation"),
         total_latency_ms=_latency_int(diagnostics, "total"),
+        generator_invoked=(
+            bool(result.generator_invoked) or provider_invocation_count > 0
+        ),
+        attempt_count=max(int(result.attempt_count), provider_invocation_count),
+        provider_correlation_id=provider_correlation_id,
     )
 
 
 def _internal_trace_diagnostics(
     result: GroundedAnswerResult | None,
+    *,
+    recovery_diagnostics: dict[str, Any] | None = None,
 ) -> ProductTraceDiagnosticSummary | None:
-    if result is None or not isinstance(result.diagnostics, dict):
-        return None
-    raw = result.diagnostics.get("trace_diagnostics")
-    if not isinstance(raw, dict):
+    raw: dict[str, Any] = {}
+    if result is not None and isinstance(result.diagnostics, dict):
+        trace_raw = result.diagnostics.get("trace_diagnostics")
+        if isinstance(trace_raw, dict):
+            raw.update(trace_raw)
+    if recovery_diagnostics is not None:
+        raw.setdefault("phase", "grounded_generation")
+        raw["conditional_recovery"] = recovery_diagnostics
+    if not raw:
         return None
     allowed = set(ProductTraceDiagnosticSummary.model_fields)
     payload = {key: value for key, value in raw.items() if key in allowed}
@@ -479,6 +507,8 @@ def run_bound_snapshot_query(
             control.checkpoint("pre_trace")
         # Execution begins — allocate durable trace identity (D11).
         trace_id = allocate_trace_id()
+        if control is not None:
+            control.bind_provider_correlation(trace_id)
         store = ProductTraceStore(runtime.settings)
         created_at = datetime.now(tz=UTC)
         gencfg = build_product_v2_generation_config_hash(runtime.settings)
@@ -493,6 +523,7 @@ def run_bound_snapshot_query(
         result: GroundedAnswerResult | None = None
         mapped_error: AppError | None = None
         caught_fault: BaseException | None = None
+        recovery_diagnostics: dict[str, Any] | None = None
         stage_breadcrumb: StageBreadcrumb = "execution"
         try:
             if control is not None:
@@ -502,6 +533,7 @@ def run_bound_snapshot_query(
                 retrieval_question=retrieval,
                 answer_intent=intent,
                 control=control,
+                provider_correlation_id=trace_id,
                 document_ids=document_ids,
             )
             if control is not None:
@@ -521,6 +553,9 @@ def run_bound_snapshot_query(
                 runtime.operations.claim_query_terminal(control)
         except AppError as exc:
             caught_fault = exc
+            raw_recovery = getattr(exc, "recovery_trace", None)
+            if isinstance(raw_recovery, dict):
+                recovery_diagnostics = raw_recovery
             mapped_error = exc
             status = None
             answer = None
@@ -529,6 +564,8 @@ def run_bound_snapshot_query(
             abstention_reason = None
         except GroundedAnswerError as exc:
             caught_fault = exc
+            if isinstance(exc.recovery_trace, dict):
+                recovery_diagnostics = exc.recovery_trace
             mapped_error = AppError(
                 ErrorCode.INTERNAL_ERROR,
                 details=SafeErrorDetails(reason="orchestration_fault"),
@@ -574,9 +611,17 @@ def run_bound_snapshot_query(
                 identity=identity,
                 status=None,
                 error_code=str(mapped_error.code),
-                execution=_execution_summary(result),
+                execution=_execution_summary(
+                    result,
+                    provider_invocation_count=(
+                        0 if control is None else control.provider_invocation_count
+                    ),
+                    provider_correlation_id=trace_id,
+                ),
                 internal_failure=internal_failure,
-                internal_diagnostics=_internal_trace_diagnostics(result),
+                internal_diagnostics=_internal_trace_diagnostics(
+                    result, recovery_diagnostics=recovery_diagnostics
+                ),
             )
             _commit_terminal_trace(store, record, stage_breadcrumb=stage_breadcrumb)
             raise AppError(
@@ -597,7 +642,13 @@ def run_bound_snapshot_query(
             identity=identity,
             status=status,
             error_code=None,
-            execution=_execution_summary(result),
+            execution=_execution_summary(
+                result,
+                provider_invocation_count=(
+                    0 if control is None else control.provider_invocation_count
+                ),
+                provider_correlation_id=trace_id,
+            ),
             internal_failure=None,
             internal_diagnostics=_internal_trace_diagnostics(result),
         )
@@ -614,6 +665,13 @@ def run_bound_snapshot_query(
             recovery_diagnostics=(
                 _recovery_diagnostics(result)
                 if result is not None and status != "answered"
+                else None
+            ),
+            conditional_recovery=(
+                result.diagnostics.get("retrieval_recovery")
+                if result is not None
+                and isinstance(result.diagnostics, dict)
+                and isinstance(result.diagnostics.get("retrieval_recovery"), dict)
                 else None
             ),
             transient_generation_recovered=bool(

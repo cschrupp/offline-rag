@@ -124,6 +124,9 @@ class ProductTraceExecutionSummary(BaseModel):
     context_latency_ms: int | None = None
     generation_latency_ms: int | None = None
     total_latency_ms: int | None = None
+    provider_correlation_id: str | None = Field(
+        default=None, pattern=r"^trace_[a-f0-9]{32}$"
+    )
 
 
 class ProductTraceCandidateScore(BaseModel):
@@ -165,8 +168,19 @@ class ProductTraceConditionalRecovery(BaseModel):
     rewrite_calls: int = Field(ge=0, le=1)
     retrieval_attempts: int = Field(ge=0, le=1)
     additional_generation_submissions: int = Field(ge=0, le=1)
+    attempt_id: str | None = Field(default=None, pattern=r"^rra_[a-f0-9]{32}$")
     rewritten_query_sha256: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
     skip_reason: str | None = Field(default=None, max_length=80)
+    outcome: str | None = Field(default=None, max_length=80)
+    failure_stage: str | None = Field(default=None, max_length=80)
+    failure_class: str | None = Field(default=None, max_length=80)
+    rewriter_provider: str | None = Field(default=None, max_length=80)
+    rewriter_model: str | None = Field(default=None, max_length=256)
+    rewriter_config_hash: str | None = Field(default=None, max_length=128)
+    provider_http_status: int | None = Field(default=None, ge=100, le=599)
+    generation_attempts: list[ProductTraceGenerationAttempt] = Field(
+        default_factory=list, max_length=2
+    )
 
 
 class ProductTraceDiagnosticSummary(BaseModel):
