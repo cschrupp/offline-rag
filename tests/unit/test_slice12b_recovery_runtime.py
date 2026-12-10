@@ -607,7 +607,18 @@ def test_structured_output_model_forbids_extra_keys() -> None:
 
 
 @pytest.mark.parametrize("strategy", ["r1", "r2"])
-def test_bound_model_abstention_gets_one_scoped_recovery(strategy, monkeypatch):
+@pytest.mark.parametrize(
+    ("reason", "remaining", "expect_recovery"),
+    [
+        ("insufficient_support", 60.0, True),
+        ("conflicting_evidence", 60.0, False),
+        ("model_declined", 60.0, False),
+        ("insufficient_support", 9.0, False),
+    ],
+)
+def test_bound_model_abstention_gets_one_scoped_recovery(
+    strategy, reason, remaining, expect_recovery, monkeypatch
+):
     from offline_rag.domain.generation import GroundedAnswerResult
 
     settings = _settings()
@@ -618,7 +629,7 @@ def test_bound_model_abstention_gets_one_scoped_recovery(strategy, monkeypatch):
         query="pressure?",
         status="insufficient_evidence",
         abstention_reason="model_abstain",
-        product_abstention_reason="insufficient_support",
+        product_abstention_reason=reason,
         generation_config_hash="gen_test",
     )
     terminal = initial.model_copy(
@@ -651,9 +662,14 @@ def test_bound_model_abstention_gets_one_scoped_recovery(strategy, monkeypatch):
         check_ready=False,
         allow_recovery=False,
         checkpoint=lambda stage: None,
-        remaining_seconds=lambda: 60.0,
+        remaining_seconds=lambda: remaining,
         **binding,
     )
+    if not expect_recovery:
+        rewriter.rewrite_bound_query.assert_not_called()
+        assert assembler.assemble.call_count == executor.call_count == 1
+        assert result.product_abstention_reason == reason
+        return
     assert result.status == "answered"
     assert result.diagnostics["retrieval_recovery"]["trigger"] == (
         "validated-insufficient-support-v1"

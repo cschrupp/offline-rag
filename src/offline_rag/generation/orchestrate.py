@@ -239,6 +239,19 @@ class GroundedAnswerOrchestrator:
                 )
             except HybridRerankContextError as exc:
                 raise GroundedAnswerError(str(exc)) from exc
+            if strategy is not None and (
+                context.dense_index_id != dense_index_id
+                or context.lexical_index_id != lexical_index_id
+                or context.metadata.get("corpus_id") != corpus_id
+                or context.metadata.get("chunk_set_id") != chunk_set_id
+                or any(
+                    unit.document_id not in document_ids
+                    for unit in context.evidence_units
+                )
+            ):
+                raise GroundedAnswerError(
+                    "experimental recovery context binding mismatch"
+                )
             return context, int((time.perf_counter() - context_t0) * 1000)
 
         original_pool: tuple[HybridCandidate, ...] = ()
