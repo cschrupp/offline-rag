@@ -60,6 +60,9 @@ app = create_app(settings=settings, runtime=runtime)
 with TestClient(app) as client:
     assert client.get("/health/ready").json() == {"status": "ready"}
     assert client.get("/v1/gold-lab/portable-assignments").json()["review_only"] is True
+    assert client.get("/v1/runtime/revision").json() == {
+        "source_sha": "f" * 40
+    }
     assert client.get("/v1/workspaces").status_code == 404
     assert runtime.is_ready
     assert "torch" not in sys.modules
@@ -68,6 +71,7 @@ with TestClient(app) as client:
 """
     environment = os.environ.copy()
     environment["PYTHONPATH"] = str(repository_root / "src")
+    environment["SENECA_SOURCE_SHA"] = "f" * 40
     subprocess.run(
         [
             sys.executable,

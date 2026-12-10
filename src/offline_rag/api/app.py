@@ -122,7 +122,10 @@ def create_app(
         @app.middleware("http")
         async def restrict_review_api(request: Request, call_next):
             path = request.url.path
-            if path.startswith("/v1/") and path != "/v1/gold-lab/portable-assignments":
+            if path.startswith("/v1/") and path not in {
+                "/v1/gold-lab/portable-assignments",
+                "/v1/runtime/revision",
+            }:
                 route = _REVIEW_ONLY_ROUTE.fullmatch(path)
                 if route is None or (
                     path.endswith("/portable-response") and request.method != "GET"
