@@ -7,7 +7,7 @@ import {
   type ReactNode,
   type SetStateAction,
 } from "react";
-import { Outlet, useLocation, useOutletContext } from "react-router-dom";
+import { Outlet, useLocation } from "react-router-dom";
 import {
   GoldLabGuideContext,
   type GoldLabGuideKey,
@@ -20,6 +20,83 @@ type GuideContent = {
 };
 
 const GUIDE_CONTENT: Record<GoldLabGuideKey, GuideContent> = {
+  gold_home: {
+    goal: "Choose what you want to do in Gold Lab.",
+    steps: ["Open Scientific studies to manage independent reviews and evaluate retrieval.", "Open My review assignments to work on an assignment. Use Import response to return judgments to the scientist."],
+  },
+  study_list: {
+    goal: "Find the experiment you want to review or evaluate.",
+    steps: ["Open a study to inspect its scope, review runs and results.", "A held study can be inspected while its review actions are unavailable."],
+  },
+  study_held: {
+    goal: "Inspect this study while it is held for qualification.",
+    steps: ["Review the recorded scope and frozen observations.", "Review Run creation becomes available when the study is released."],
+  },
+  study_empty: {
+    goal: "Start independent review of this study.",
+    steps: ["Create a Review Run and choose a reviewer and scope.", "Review locally or export an assignment before entering local judgments."],
+  },
+  study_review_ready: {
+    goal: "Evaluate a completed independent review.",
+    steps: [
+      "Choose an available Evaluate action to save that run for retrieval comparison.",
+      "You can also continue collecting other independent reviews.",
+    ],
+  },
+  study_awaiting_response: {
+    goal: "Bring offline review judgments back to the originating run.",
+    steps: [
+      "Use the import action for the run whose assignment you issued.",
+      "Import a completed response when the reviewer finishes. A progress response can be extended.",
+    ],
+  },
+  study_analysis_blocked: {
+    goal: "Prepare the inputs for your selected operation.",
+    steps: [
+      "Read the prerequisite beside the action. Open Review Runs if you need to save another completed review.",
+      "Individual evaluation can begin with one saved review. Agreement, calibration and consensus require additional inputs.",
+    ],
+  },
+  study_runs: {
+    goal: "Collect independent judgments for the frozen experiment.",
+    steps: ["Choose a run to start, resume, export or import a response.", "A completed run can be evaluated on its own."],
+  },
+  study_analysis: {
+    goal: "Measure agreement over jointly judged evidence.",
+    steps: ["Choose distinct runs. Compare runs by the same reviewer for repeatability or different reviewers for consistency.", "Check the overlap before interpreting exact agreement or weighted kappa."],
+  },
+  study_calibration: {
+    goal: "Compare a saved review against a designated reference.",
+    steps: ["Choose a distinct approved reference. If none is available, designate an appropriate saved review first.", "Interpret agreement in light of the overlap and the quality of the reference."],
+  },
+  study_consensus: {
+    goal: "Create a shared relevance reference.",
+    steps: ["Use one saved run per reviewer. Select a separate completed adjudication run if there are disagreements to resolve.", "Open Results once the shared reference is saved."],
+  },
+  study_analysis_report: {
+    goal: "Interpret the human judgment report.",
+    steps: ["Check which reviews contributed and how much evidence they share.", "Inspect disagreements and exclusions. Open Results to evaluate retrieval against a saved individual or consensus reference."],
+  },
+  study_results: {
+    goal: "Interpret a retrieval comparison for the selected saved review.",
+    steps: ["Select a saved individual or consensus review, then choose a baseline and candidate.", "Check comparable depth, denominators, missing observations and timing provenance."],
+  },
+  offline_assignments: {
+    goal: "Open or resume an offline assignment.",
+    steps: ["Import the assignment file from the scientist or open a previously imported assignment.", "Review the frozen questions and passages, then return your exported response."],
+  },
+  offline_review: {
+    goal: "Complete the assigned question decisions and evidence judgments.",
+    steps: ["Check question suitability and grade passages for accepted questions.", "End the session to pause. Complete the review when all eligible tasks are finished."],
+  },
+  offline_complete: {
+    goal: "Return your completed review.",
+    steps: ["Download the completed response and send the file to the scientist who issued the assignment."],
+  },
+  response_import: {
+    goal: "Return judgments to the Review Run that issued the assignment.",
+    steps: ["Choose the response file and confirm it came from the assigned reviewer.", "A progress response can be extended later. Use the originating scientist installation."],
+  },
   quick_play_ready: {
     goal: "Create a small activity deck from this workspace’s published sources.",
     steps: [
@@ -114,6 +191,15 @@ const GUIDE_CONTENT: Record<GoldLabGuideKey, GuideContent> = {
       "End the session when you are ready to return.",
     ],
     tip: "The confirmation reflects a saved judgment, not a correctness grade.",
+  },
+  evidence_sweep_active: {
+    goal: "Judge each passage in the batch against its question.",
+    steps: [
+      "Use the same 0–2 relevance rubric as Rapid Fire.",
+      "A saved grade counts immediately. Resolve the batch to open the next one.",
+      "Return to your review to pause. Saved grades remain available when you resume.",
+    ],
+    tip: "A zero is a saved judgment. A passage without a grade remains unjudged.",
   },
   rapid_fire_active: {
     goal: "Judge how strongly this passage supports the question.",
@@ -297,7 +383,11 @@ function readStoredBoolean(key: string, fallback: boolean): boolean {
 function guideKeyForPath(pathname: string): GoldLabGuideKey {
   const routePath = pathname.replace(/\/+$/, "") || "/";
   if (routePath === "/gold-lab/quick-play") return "quick_play_ready";
-  if (routePath.startsWith("/gold-lab/studies")) return "scientific_study";
+  if (routePath === "/gold-lab") return "gold_home";
+  if (routePath === "/gold-lab/assignments") return "offline_assignments";
+  if (routePath === "/gold-lab/responses/import") return "response_import";
+  if (routePath === "/gold-lab/studies") return "study_list";
+  if (routePath.startsWith("/gold-lab/studies/")) return "scientific_study";
   if (routePath === "/gold-lab/advanced") return "advanced_home";
   if (routePath.includes("/training/scenario")) return "training_scenario";
   if (routePath.endsWith("/presentation-review")) return "presentation_review";
@@ -359,6 +449,8 @@ export function GoldLabGuideLayout({
 }) {
   const id = useId();
   const content = GUIDE_CONTENT[guideKey];
+  const analysisGuide = (["study_analysis", "study_analysis_blocked", "study_calibration", "study_consensus", "study_analysis_report"] as GoldLabGuideKey[]).includes(guideKey);
+  const guideTitle = analysisGuide ? "Scientific Analysis Guide" : guideKey === "study_results" ? "Results Guide" : "How to play";
   const guideIsExpanded = guideExpanded ?? true;
   const contributionIsExpanded = contributionExpanded ?? true;
   const setGuideExpanded = onGuideExpandedChange ?? (() => undefined);
@@ -469,7 +561,7 @@ export function GoldLabGuideLayout({
           }}
         >
           <summary>
-            {isQuickPlay ? "How to play" : "How to play / What do I do here?"}
+            {isQuickPlay || guideTitle !== "How to play" ? guideTitle : "How to play / What do I do here?"}
           </summary>
           <section
             aria-label="Gold Lab instructions"
@@ -482,18 +574,18 @@ export function GoldLabGuideLayout({
       </div>
       <aside
         className="gold-lab-guide-desktop"
-        aria-label="How to play"
+        aria-label={guideTitle}
       >
         {guideIsExpanded ? (
           <>
             <div className="gold-lab-rail-heading">
-              <h2 id={`${id}-heading`}>How to play</h2>
+              <h2 id={`${id}-heading`}>{guideTitle}</h2>
               <button
                 type="button"
                 className="gold-lab-rail-toggle"
                 aria-expanded={true}
                 aria-controls={`${id}-guide-content`}
-                aria-label="Collapse How to play"
+                aria-label={`Collapse ${guideTitle}`}
                 onClick={() => setGuideExpanded(false)}
               >
                 «
@@ -510,10 +602,10 @@ export function GoldLabGuideLayout({
               className="gold-lab-rail-toggle gold-lab-rail-toggle-collapsed"
               aria-expanded={false}
               aria-controls={`${id}-guide-content`}
-              aria-label="Expand How to play"
+              aria-label={`Expand ${guideTitle}`}
               onClick={() => setGuideExpanded(true)}
             >
-              How to play
+              {guideTitle}
             </button>
             <div id={`${id}-guide-content`} hidden>
               <GuideText content={content} />
@@ -527,7 +619,6 @@ export function GoldLabGuideLayout({
 
 export function GoldLabGuideRoute() {
   const location = useLocation();
-  const role = useOutletContext<{ reviewer: boolean } | null>();
   const [quickPlayContribution, setQuickPlayContribution] = useState<ReactNode>(null);
   const [guideExpanded, setGuideExpanded] = useState(readGuideRailExpanded);
   const [contributionExpanded, setContributionExpanded] = useState(
@@ -603,14 +694,6 @@ export function GoldLabGuideRoute() {
     } catch {
       // Mobile disclosures remain operable when browser storage is unavailable.
     }
-  }
-
-  const path = location.pathname;
-  const hideGuide = ["/gold-lab", "/gold-lab/assignments", "/gold-lab/responses/import"].includes(path)
-    || /^\/gold-lab\/studies(?:\/|$)/.test(path)
-    || (role?.reviewer && /^\/gold-lab\/campaigns\/[^/]+$/.test(path));
-  if (hideGuide) {
-    return <GoldLabGuideContext.Provider value={value}><Outlet /></GoldLabGuideContext.Provider>;
   }
 
   return (

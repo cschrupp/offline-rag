@@ -20,6 +20,7 @@ import {
   EVIDENCE_SWEEP_GAME_ID,
   EVIDENCE_SWEEP_PRESENTATION_ID,
 } from "../policy/presentations";
+import { useGoldLabGuide } from "../guide/GoldLabGuideContext";
 import { goldLabQueryKeys } from "../queryKeys";
 import {
   applySessionConfig,
@@ -309,6 +310,13 @@ export function EvidenceSweepWorkSession({
     });
     setSearchParams(next, { replace: false });
   }
+
+  const { setGuideKey } = useGoldLabGuide();
+  const guide = campaignClosed ? "session_closed"
+    : tasksQuery.isError || detailQueries.some((query) => query.isError) || errorMessage ? "session_error"
+    : !windowState || detailQueries.some((query) => query.isLoading) ? "session_preparing"
+    : batchTaskIds.length ? "evidence_sweep_active" : "session_complete";
+  useEffect(() => setGuideKey(guide), [guide, setGuideKey]);
 
   if (tasksQuery.isLoading || (tasksQuery.isSuccess && !windowState)) {
     return <p className="muted">Preparing Evidence Sweep session…</p>;

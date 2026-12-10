@@ -226,6 +226,19 @@ def test_portable_exchange(tmp_path, monkeypatch):
                 headers=headers,
             )
             assert wrong_study.status_code == 409
+            assert (
+                wrong_study.json()["details"]["reason"]
+                == "portable_response_wrong_study"
+            )
+            wrong_run = scientist.post(
+                f"{root}/campaigns/{study_id}/portable-response",
+                content=final.content,
+                headers=headers,
+            )
+            assert wrong_run.status_code == 409
+            assert (
+                wrong_run.json()["details"]["reason"] == "portable_response_wrong_study"
+            )
             assert judgment_state(scientist) == current
             receipt = scientist.post(
                 root + "/portable-responses", content=final.content, headers=headers

@@ -1,0 +1,44 @@
+{
+  "schema": "seneca-study-description-v1",
+  "experiment_sha256": "1331cf3c8e81786871fba9ce0e43d405f48fb6c7d81930e5036e872bd912416c",
+  "authority": "Human-approved Find the Evidence qualification freeze, 2026-12-03",
+  "campaign_plan_sha256": "f98ce7ed82d38b84c9858b62ac9b195b3b243aa0c91162975ff5e522c8c402c3",
+  "objective": "Does instruction-aware retrieval improve evidence acquisition, and what do fusion and reranking add for their cost?",
+  "contrasts": [
+    "A → B: raw versus prompted dense retrieval (primary)",
+    "B → C: contribution of hybrid fusion with prompted embeddings",
+    "C → D: contribution of BGE reranking with prompted embeddings",
+    "E → D: current raw hybrid and reranking versus the prompted alternative"
+  ],
+  "planned": {
+    "arms": {
+      "A": "Raw query · dense retrieval",
+      "B": "Prompted query · dense retrieval",
+      "C": "Prompted query · hybrid fusion",
+      "D": "Prompted query · hybrid fusion and BGE reranking",
+      "E": "Raw query · hybrid fusion and BGE reranking"
+    },
+    "contrasts": [
+      {
+        "baseline": "A",
+        "candidate": "B",
+        "question": "Does query prompting improve dense retrieval?"
+      },
+      {
+        "baseline": "B",
+        "candidate": "C",
+        "question": "What does hybrid fusion contribute?"
+      },
+      {
+        "baseline": "C",
+        "candidate": "D",
+        "question": "What does BGE reranking contribute?"
+      },
+      {
+        "baseline": "E",
+        "candidate": "D",
+        "question": "Does query prompting improve the full retrieval pipeline?"
+      }
+    ]
+  }
+}

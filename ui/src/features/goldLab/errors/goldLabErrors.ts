@@ -79,7 +79,7 @@ function isMissingResourceCode(code: string): boolean {
   return code === "not_found" || code.endsWith("_unknown");
 }
 
-function safeReasonFromError(error: unknown): string | null {
+export function safeReasonFromError(error: unknown): string | null {
   if (!isApiError(error) || !error.details || typeof error.details !== "object") {
     return null;
   }

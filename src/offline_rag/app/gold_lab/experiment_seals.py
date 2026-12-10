@@ -327,6 +327,25 @@ class ExperimentSealService:
             for item in sorted(directory.iterdir()):
                 if _SEAL_ID.fullmatch(item.name):
                     companion = self._load_seal(campaign, item.name)
+                    approval_path = (
+                        directory.parent / "approved-references" / f"{item.name}.json"
+                    )
+                    approval = None
+                    if approval_path.is_file() and campaign.review_run is not None:
+                        record = json.loads(
+                            read_confined_artifact(
+                                directory.parent,
+                                f"approved-references/{item.name}.json",
+                            )
+                        )
+                        reference = {
+                            "run_id": campaign_id,
+                            "seal_id": item.name,
+                            "reviewer_id": campaign.review_run.reviewer_id,
+                            "ledger_watermark": companion["ledger_watermark"],
+                        }
+                        if record["reference"] == reference:
+                            approval = record["approved_by"]
                     seals.append(
                         {
                             "seal_id": item.name,
@@ -338,6 +357,7 @@ class ExperimentSealService:
                             ),
                             "ledger_watermark": companion["ledger_watermark"],
                             "dataset_id": companion["dataset_id"],
+                            **({"approved_by": approval} if approval else {}),
                         }
                     )
         return {

@@ -491,6 +491,10 @@ class PortableReviewService:
 
     def receive(self, run_id: str, raw: bytes) -> dict[str, bool]:
         response = load_package(raw, Response)
+        if response.run_id != run_id:
+            raise GoldLabError(
+                "portable_response_wrong_study", "Select the originating Review Run."
+            )
         probe = self._run(run_id)
         with (
             GoldLabProjectLease(self.settings, probe.project_id),
