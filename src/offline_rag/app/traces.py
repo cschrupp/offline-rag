@@ -166,6 +166,7 @@ class ProductTraceConditionalRecovery(BaseModel):
     trigger: Literal["empty-context-v1", "validated-insufficient-support-v1"]
     strategy: Literal["r1", "r2"]
     rewrite_calls: int = Field(ge=0, le=1)
+    rewrite_latency_ms: int | None = Field(default=None, ge=0)
     retrieval_attempts: int = Field(ge=0, le=1)
     additional_generation_submissions: int = Field(ge=0, le=1)
     attempt_id: str | None = Field(default=None, pattern=r"^rra_[a-f0-9]{32}$")

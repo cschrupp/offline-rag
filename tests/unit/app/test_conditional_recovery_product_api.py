@@ -282,6 +282,8 @@ def test_failed_recovery_preserves_one_terminal_error_trace_and_no_memory(
         assert recovery is not None
         assert recovery.retrieval_attempts == 1
         assert recovery.additional_generation_submissions == 1
+        assert recovery.rewrite_latency_ms is not None
+        assert recovery.rewrite_latency_ms >= 0
         assert recovery.failure_stage == "generation"
         assert recovery.attempt_id is not None
         assert recovery.failure_class == "transport_error"
