@@ -107,7 +107,6 @@ The following targeted command passed on this candidate:
 ```text
 PYTHONPATH=src:. python -m pytest -q \
   tests/unit/app/test_conditional_recovery_product_api.py \
-  tests/unit/test_slice12b_recovery_runtime.py \
   tests/unit/test_grounded_generation.py \
   tests/unit/test_local_runner_reset_retry.py \
   tests/unit/test_slice12c_recovery_eval.py
