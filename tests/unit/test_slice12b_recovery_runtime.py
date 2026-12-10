@@ -604,3 +604,67 @@ def test_structured_output_model_forbids_extra_keys() -> None:
         RecoveryRewriteOutputV1.model_validate(
             {"rewritten_query": "ok", "note": "extra"}
         )
+
+
+@pytest.mark.parametrize("strategy", ["r1", "r2"])
+def test_bound_model_abstention_gets_one_scoped_recovery(strategy, monkeypatch):
+    from offline_rag.domain.generation import GroundedAnswerResult
+
+    settings = _settings()
+    settings.retrieval_recovery.experimental_strategy = strategy
+    orchestrator, _, _, assembler = _orchestrator(settings, initial_units=[_unit()])
+    assembler.assemble.side_effect = [_context([_unit()]), _context([_unit("ev_B")])]
+    initial = GroundedAnswerResult(
+        query="pressure?",
+        status="insufficient_evidence",
+        abstention_reason="model_abstain",
+        product_abstention_reason="insufficient_support",
+        generation_config_hash="gen_test",
+    )
+    terminal = initial.model_copy(
+        update={
+            "status": "answered",
+            "abstention_reason": None,
+            "product_abstention_reason": None,
+        }
+    )
+    executor = MagicMock(side_effect=[initial, terminal])
+    monkeypatch.setattr(orchestrator._executor, "execute", executor)
+    rewriter = MagicMock()
+    rewriter.rewrite_bound_query.return_value = "maximum operating pressure"
+    monkeypatch.setattr(
+        "offline_rag.generation.orchestrate.OpenAICompatibleRecoveryRewriter",
+        lambda settings: rewriter,
+    )
+    binding = {
+        "dense_index_id": "dense_x",
+        "dense_collection_name": "collection_x",
+        "lexical_index_id": "lex_x",
+        "chunk_set_id": "chunkset_test",
+        "corpus_id": "corpus_test",
+        "document_ids": frozenset({"doc1"}),
+    }
+    result = orchestrator.run_grounded_query_core(
+        retrieval_question="pressure?",
+        answer_intent="What is the pressure?",
+        product_v2=True,
+        check_ready=False,
+        allow_recovery=False,
+        checkpoint=lambda stage: None,
+        remaining_seconds=lambda: 60.0,
+        **binding,
+    )
+    assert result.status == "answered"
+    assert result.diagnostics["retrieval_recovery"]["trigger"] == (
+        "validated-insufficient-support-v1"
+    )
+    rewriter.rewrite_bound_query.assert_called_once_with("pressure?", 60.0)
+    assert assembler.assemble.call_count == executor.call_count == 2
+    for call in assembler.assemble.call_args_list:
+        assert {key: call.kwargs[key] for key in binding} == binding
+        assert call.kwargs["query"] == "pressure?"
+    assert (
+        assembler.assemble.call_args.kwargs["search_query"]
+        == "maximum operating pressure"
+    )
+    assert executor.call_args.kwargs["answer_intent"] == "What is the pressure?"

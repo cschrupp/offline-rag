@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import time
 from collections.abc import Callable, Mapping
 
@@ -11,7 +12,7 @@ from offline_rag.context.assemble import (
     HybridRerankContextError,
 )
 from offline_rag.domain.generation import GroundedAnswerResult
-from offline_rag.domain.indexing import HybridRerankContextResult
+from offline_rag.domain.indexing import HybridCandidate, HybridRerankContextResult
 from offline_rag.generation.executor import (
     GenerationContextProvenance,
     GroundedGenerationError,
@@ -25,7 +26,11 @@ from offline_rag.generation.status import (
 )
 from offline_rag.ingestion.discovery import validate_corpus_name
 from offline_rag.recovery.coordinator import RecoveryCoordinator, RecoveryRuntimeError
-from offline_rag.recovery.rewrite_contracts import RecoveryRewriter
+from offline_rag.recovery.rewrite_contracts import (
+    RecoveryRewriteError,
+    RecoveryRewriter,
+)
+from offline_rag.recovery.rewrite_provider import OpenAICompatibleRecoveryRewriter
 from offline_rag.sufficiency.policy import (
     SufficiencyPolicyError,
     evaluate_runtime_sufficiency,
@@ -193,24 +198,62 @@ class GroundedAnswerOrchestrator:
 
         retrieval_q = retrieval_question.strip()
         answer_q = answer_intent.strip()
-        _cp("before_context")
-        context_t0 = time.perf_counter()
-        try:
-            context = self._assembler.assemble(
-                query=retrieval_q,
-                corpus_name=name,
-                check_ready=check_ready,
-                dense_index_id=dense_index_id,
-                dense_collection_name=dense_collection_name,
-                lexical_index_id=lexical_index_id,
-                chunk_set_id=chunk_set_id,
-                corpus_id=corpus_id,
-                document_ids=document_ids,
+        strategy = (
+            self.settings.retrieval_recovery.experimental_strategy
+            if product_v2
+            else None
+        )
+        if strategy is not None and (
+            checkpoint is None
+            or remaining_seconds is None
+            or document_ids is None
+            or not all(
+                (
+                    dense_index_id,
+                    lexical_index_id,
+                    dense_collection_name,
+                    chunk_set_id,
+                    corpus_id,
+                )
             )
-        except HybridRerankContextError as exc:
-            raise GroundedAnswerError(str(exc)) from exc
-        context_ms = int((time.perf_counter() - context_t0) * 1000)
+        ):
+            raise GroundedAnswerError(
+                "experimental recovery requires an admitted scope and deadline"
+            )
 
+        def assemble(**options):
+            _cp("before_context")
+            context_t0 = time.perf_counter()
+            try:
+                context = self._assembler.assemble(
+                    query=retrieval_q,
+                    corpus_name=name,
+                    check_ready=check_ready,
+                    dense_index_id=dense_index_id,
+                    dense_collection_name=dense_collection_name,
+                    lexical_index_id=lexical_index_id,
+                    chunk_set_id=chunk_set_id,
+                    corpus_id=corpus_id,
+                    document_ids=document_ids,
+                    **options,
+                )
+            except HybridRerankContextError as exc:
+                raise GroundedAnswerError(str(exc)) from exc
+            return context, int((time.perf_counter() - context_t0) * 1000)
+
+        original_pool: tuple[HybridCandidate, ...] = ()
+
+        def capture_pool(pool: tuple[HybridCandidate, ...]) -> None:
+            nonlocal original_pool
+            original_pool = pool
+
+        context, context_ms = assemble(
+            **(
+                {"capture_pool": capture_pool, "checkpoint": checkpoint}
+                if strategy
+                else {}
+            )
+        )
         self._assert_context_invariants(context)
 
         # Slice 11C: formal sufficiency-v1 gate after assembly, before generation.
@@ -226,7 +269,8 @@ class GroundedAnswerOrchestrator:
         active_context_ms = context_ms
 
         if (
-            allow_recovery
+            strategy is None
+            and allow_recovery
             and not initial_decision.sufficient
             and self.settings.retrieval_recovery.enabled
         ):
@@ -251,64 +295,126 @@ class GroundedAnswerOrchestrator:
                 # Provenance latency must match the active (recovered) context.
                 active_context_ms = _context_latency_ms(active_context)
 
-        _cp("after_context")
-        provenance = GenerationContextProvenance(
-            context_config_hash=active_context.context_config_hash,
-            dense_index_id=active_context.dense_index_id,
-            lexical_index_id=active_context.lexical_index_id,
-            fusion_config_hash=active_context.fusion_config_hash,
-            reranker_config_hash=active_context.reranker_config_hash,
-            chunk_set_id=(active_context.metadata or {}).get("chunk_set_id"),
-            context_latency_ms=active_context_ms,
-            context_breakdown=(active_context.metadata or {}).get("latency_ms"),
-            reranker_execution=(active_context.metadata or {}).get(
-                "reranker_execution"
-            ),
-            candidate_chunk_ids=(active_context.metadata or {}).get(
-                "input_pool_chunk_ids"
-            ),
-            reranked_candidate_chunk_ids=(active_context.metadata or {}).get(
-                "reranked_candidate_chunk_ids"
-            ),
-            reranked_candidate_scores=(active_context.metadata or {}).get(
-                "reranked_candidate_scores"
-            ),
+        def generate(
+            active_context: HybridRerankContextResult, active_context_ms: int
+        ) -> GroundedAnswerResult:
+            _cp("after_context")
+            provenance = GenerationContextProvenance(
+                context_config_hash=active_context.context_config_hash,
+                dense_index_id=active_context.dense_index_id,
+                lexical_index_id=active_context.lexical_index_id,
+                fusion_config_hash=active_context.fusion_config_hash,
+                reranker_config_hash=active_context.reranker_config_hash,
+                chunk_set_id=(active_context.metadata or {}).get("chunk_set_id"),
+                context_latency_ms=active_context_ms,
+                context_breakdown=(active_context.metadata or {}).get("latency_ms"),
+                reranker_execution=(active_context.metadata or {}).get(
+                    "reranker_execution"
+                ),
+                candidate_chunk_ids=(active_context.metadata or {}).get(
+                    "input_pool_chunk_ids"
+                ),
+                reranked_candidate_chunk_ids=(active_context.metadata or {}).get(
+                    "reranked_candidate_chunk_ids"
+                ),
+                reranked_candidate_scores=(active_context.metadata or {}).get(
+                    "reranked_candidate_scores"
+                ),
+            )
+            _cp("before_generation")
+            scoped_names = source_name_by_document_id
+            if document_ids is not None and source_name_by_document_id is not None:
+                scoped_names = {
+                    doc_id: name
+                    for doc_id, name in source_name_by_document_id.items()
+                    if doc_id in document_ids
+                }
+            try:
+                if product_v2:
+                    result = self._executor.execute(
+                        corpus_name=name,
+                        evidence_units=list(active_context.evidence_units),
+                        context_provenance=provenance,
+                        check_ready=False,
+                        source_name_by_document_id=scoped_names,
+                        retrieval_question=retrieval_q,
+                        answer_intent=answer_q,
+                        product_v2=True,
+                        checkpoint=checkpoint,
+                        remaining_seconds=remaining_seconds,
+                    )
+                else:
+                    # Legacy v1: generation answers answer_intent (historically = query).
+                    result = self._executor.execute(
+                        query=answer_q,
+                        corpus_name=name,
+                        evidence_units=list(active_context.evidence_units),
+                        context_provenance=provenance,
+                        check_ready=False,
+                        source_name_by_document_id=scoped_names,
+                    )
+            except GroundedGenerationError as exc:
+                raise GroundedAnswerError(str(exc)) from exc
+            _cp("after_generation")
+
+            return result
+
+        result = generate(active_context, active_context_ms)
+        eligible = result.abstention_reason == "empty_context" or (
+            result.abstention_reason == "model_abstain"
+            and result.product_abstention_reason == "insufficient_support"
         )
-        _cp("before_generation")
-        scoped_names = source_name_by_document_id
-        if document_ids is not None and source_name_by_document_id is not None:
-            scoped_names = {
-                doc_id: name
-                for doc_id, name in source_name_by_document_id.items()
-                if doc_id in document_ids
-            }
-        try:
-            if product_v2:
-                result = self._executor.execute(
-                    corpus_name=name,
-                    evidence_units=list(active_context.evidence_units),
-                    context_provenance=provenance,
-                    check_ready=False,
-                    source_name_by_document_id=scoped_names,
-                    retrieval_question=retrieval_q,
-                    answer_intent=answer_q,
-                    product_v2=True,
-                    checkpoint=checkpoint,
-                    remaining_seconds=remaining_seconds,
-                )
+        if strategy is not None and eligible:
+            assert remaining_seconds is not None
+            trigger = (
+                "empty-context-v1"
+                if result.abstention_reason == "empty_context"
+                else "validated-insufficient-support-v1"
+            )
+            recovery_block = {"trigger": trigger, "strategy": strategy}
+            _cp("before_recovery_rewrite")
+            budget = remaining_seconds()
+            if budget < 10:
+                recovery_block["skip_reason"] = "insufficient_remaining_budget"
             else:
-                # Legacy v1: generation answers answer_intent (historically = query).
-                result = self._executor.execute(
-                    query=answer_q,
-                    corpus_name=name,
-                    evidence_units=list(active_context.evidence_units),
-                    context_provenance=provenance,
-                    check_ready=False,
-                    source_name_by_document_id=scoped_names,
-                )
-        except GroundedGenerationError as exc:
-            raise GroundedAnswerError(str(exc)) from exc
-        _cp("after_generation")
+                rewriter = OpenAICompatibleRecoveryRewriter(self.settings)
+                try:
+                    rewritten = rewriter.rewrite_bound_query(
+                        retrieval_q, budget
+                    ).strip()
+                except RecoveryRewriteError as exc:
+                    raise GroundedAnswerError(
+                        "experimental recovery rewrite failed"
+                    ) from exc
+                finally:
+                    rewriter.close()
+                _cp("after_recovery_rewrite")
+                if (
+                    not rewritten
+                    or len(rewritten) > 512
+                    or rewritten.casefold() == retrieval_q.casefold()
+                ):
+                    recovery_block["skip_reason"] = "invalid_or_unchanged_rewrite"
+                elif remaining_seconds() < 10:
+                    recovery_block["skip_reason"] = "insufficient_remaining_budget"
+                else:
+                    recovery_block["rewritten_query_sha256"] = hashlib.sha256(
+                        rewritten.encode("utf-8")
+                    ).hexdigest()
+                    recovered, recovered_ms = assemble(
+                        search_query=rewritten,
+                        original_pool=original_pool if strategy == "r2" else (),
+                        checkpoint=checkpoint,
+                    )
+                    self._assert_context_invariants(recovered)
+                    if not recovered.evidence_units:
+                        recovery_block["skip_reason"] = "empty_recovered_context"
+                    elif remaining_seconds() < 10:
+                        recovery_block["skip_reason"] = "insufficient_remaining_budget"
+                    else:
+                        second = generate(recovered, recovered_ms)
+                        if second.status != "insufficient_evidence":
+                            result = second
 
         if recovery_block is not None:
             diagnostics = dict(result.diagnostics or {})
