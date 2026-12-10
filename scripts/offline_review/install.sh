@@ -25,7 +25,9 @@ fi
 
 PACKAGE_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
 MANIFEST="$PACKAGE_ROOT/SHA256SUMS"
-[[ -f "$MANIFEST" && ! -L "$MANIFEST" ]] || {
+SYMLINK_MANIFEST="$PACKAGE_ROOT/SYMLINKS"
+[[ -f "$MANIFEST" && ! -L "$MANIFEST" && -f "$SYMLINK_MANIFEST" \
+  && ! -L "$SYMLINK_MANIFEST" ]] || {
   printf 'Package integrity manifest is missing.\n' >&2
   exit 1
 }
@@ -46,7 +48,7 @@ while read -r digest relative; do
   }
   relative="${relative#\*}"
   case "$relative" in
-    install.sh|RELEASE.json|payload/*) ;;
+    install.sh|RELEASE.json|SYMLINKS|payload/*) ;;
     *) printf 'Unexpected package path in integrity manifest.\n' >&2; exit 1 ;;
   esac
   [[ "$relative" != /* && "$relative" != *\\* ]] || {
@@ -68,8 +70,35 @@ sort -u -o "$EXPECTED_LIST" "$EXPECTED_LIST"
   printf 'Package integrity verification failed; nothing was installed.\n' >&2
   exit 1
 }
-find -P "$PACKAGE_ROOT" \( -type f -o -type l \) -printf '%P\n' \
+find -P "$PACKAGE_ROOT" -type f -printf '%P\n' \
   | sed '/^SHA256SUMS$/d' | sort -u > "$ACTUAL_LIST"
+while IFS=$'\t' read -r relative target; do
+  [[ -n "$relative" && -n "$target" && "$relative" != /* \
+    && "$relative" != *\\* && "$target" != /* && "$target" != *\\* ]] || {
+    printf 'Invalid package symlink manifest.\n' >&2
+    exit 1
+  }
+  case "$relative" in
+    payload/*) ;;
+    *) printf 'Unexpected symlink path in package manifest.\n' >&2; exit 1 ;;
+  esac
+  IFS='/' read -r -a components <<< "$relative"
+  for component in "${components[@]}"; do
+    [[ "$component" != ".." && -n "$component" ]] || {
+      printf 'Unsafe symlink path in package manifest.\n' >&2
+      exit 1
+    }
+  done
+  [[ -L "$PACKAGE_ROOT/$relative" \
+    && "$(readlink -- "$PACKAGE_ROOT/$relative")" == "$target" ]] || {
+    printf 'Package symlinks do not match their integrity manifest.\n' >&2
+    exit 1
+  }
+  printf '%s\n' "$relative" >> "$ACTUAL_LIST"
+  printf '%s\n' "$relative" >> "$EXPECTED_LIST"
+done < "$SYMLINK_MANIFEST"
+sort -u -o "$EXPECTED_LIST" "$EXPECTED_LIST"
+sort -u -o "$ACTUAL_LIST" "$ACTUAL_LIST"
 cmp -s "$EXPECTED_LIST" "$ACTUAL_LIST" || {
   printf 'Package contents do not match the integrity manifest.\n' >&2
   exit 1

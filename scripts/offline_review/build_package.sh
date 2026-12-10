@@ -91,8 +91,15 @@ target.write_text(
 )
 PYTHON
 
-(cd "$ROOT" && find -P install.sh RELEASE.json payload \( -type f -o -type l \) \
-  -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS)
+(cd "$ROOT" && {
+  find -P install.sh RELEASE.json payload -type f -print0 \
+    | sort -z | xargs -0 sha256sum
+  find -P install.sh RELEASE.json payload -type l -print0 \
+    | sort -z | while IFS= read -r -d '' path; do
+      printf '%s\t%s\n' "$path" "$(readlink -- "$path")"
+    done > SYMLINKS
+  sha256sum SYMLINKS
+} > SHA256SUMS)
 ARCHIVE="$OUTPUT/$NAME.tar.gz"
 tar -czf "$ARCHIVE" -C "$BUILD" "$NAME"
 (cd "$OUTPUT" && sha256sum "$(basename "$ARCHIVE")" > "$(basename "$ARCHIVE").sha256")
