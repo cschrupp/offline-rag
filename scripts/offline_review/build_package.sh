@@ -64,6 +64,22 @@ cp "$SOURCE/scripts/offline_review/launcher.sh" \
 cp "$SOURCE/scripts/offline_review/install.sh" "$ROOT/install.sh"
 chmod 0755 "$ROOT/install.sh" "$ROOT/payload/scripts/offline_review/launcher.sh"
 
+# uv installs one version alias as an absolute link into its installation
+# directory. Normalize package-internal absolute links before hashing so the
+# extracted bundle remains relocatable.
+while IFS= read -r -d '' link; do
+  resolved="$(realpath -e -- "$link")"
+  [[ "$resolved" == "$ROOT"/* ]] || {
+    printf 'Bundled runtime contains a link that escapes its package.\n' >&2
+    exit 1
+  }
+  target="$(readlink -- "$link")"
+  if [[ "$target" == /* ]]; then
+    relative_target="$(realpath --relative-to="$(dirname -- "$link")" "$resolved")"
+    ln -sfn -- "$relative_target" "$link"
+  fi
+done < <(find -P "$ROOT/payload" -type l -print0)
+
 python3 - "$ROOT/RELEASE.json" "$VERSION" "$SOURCE_SHA" <<'PYTHON'
 import json
 import sys
