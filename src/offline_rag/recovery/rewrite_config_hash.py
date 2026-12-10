@@ -7,9 +7,11 @@ from typing import Any
 from offline_rag.config.models import AppSettings, RecoveryRewriterSettings
 from offline_rag.core.ids import recovery_rewriter_config_hash
 from offline_rag.recovery.rewrite_contracts import (
+    CONDITIONAL_RECOVERY_REWRITE_PROMPT_V1,
     RECOVERY_REWRITE_OUTPUT_V1,
     RECOVERY_REWRITE_PROMPT_V1,
 )
+from offline_rag.recovery.rewrite_prompt import conditional_recovery_prompt_sha256
 
 
 def build_recovery_rewriter_semantic_payload(
@@ -53,4 +55,29 @@ def build_recovery_rewriter_config_hash(
 ) -> str:
     return recovery_rewriter_config_hash(
         build_recovery_rewriter_semantic_payload(settings)
+    )
+
+
+def build_conditional_recovery_rewriter_semantic_payload(
+    settings: AppSettings | RecoveryRewriterSettings,
+) -> dict[str, Any]:
+    """Return the identity surface for the post-abstention rewrite contract."""
+    payload = build_recovery_rewriter_semantic_payload(settings)
+    payload.update(
+        {
+            "prompt_contract": CONDITIONAL_RECOVERY_REWRITE_PROMPT_V1,
+            "prompt_contract_literal": CONDITIONAL_RECOVERY_REWRITE_PROMPT_V1,
+            "prompt_template_sha256": conditional_recovery_prompt_sha256(),
+            "input_contract": "conditional-recovery-query-input-v1",
+        }
+    )
+    return payload
+
+
+def build_conditional_recovery_rewriter_config_hash(
+    settings: AppSettings | RecoveryRewriterSettings,
+) -> str:
+    """Hash settings and the distinct post-abstention prompt contract."""
+    return recovery_rewriter_config_hash(
+        build_conditional_recovery_rewriter_semantic_payload(settings)
     )

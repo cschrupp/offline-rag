@@ -27,6 +27,7 @@ from offline_rag.domain.indexing import (
     HybridRerankContextResult,
     HybridRerankRetrievalResult,
 )
+from offline_rag.hybrid.retrieve import RetrievalObservationFn
 from offline_rag.ingestion.discovery import validate_corpus_name
 from offline_rag.rerank.retrieve import (
     HybridRerankRetrievalError,
@@ -108,6 +109,7 @@ class HybridRerankContextAssembler:
         search_query: str | None = None,
         original_pool: tuple[HybridCandidate, ...] = (),
         capture_pool: Callable[[tuple[HybridCandidate, ...]], None] | None = None,
+        capture_retrieval: RetrievalObservationFn | None = None,
         checkpoint: Callable[[str], None] | None = None,
     ) -> HybridRerankContextResult:
         if not query or not query.strip():
@@ -141,9 +143,18 @@ class HybridRerankContextAssembler:
                         "search_query": search_query,
                         "original_pool": original_pool,
                         "capture_pool": capture_pool,
+                        **(
+                            {"capture_retrieval": capture_retrieval}
+                            if capture_retrieval is not None
+                            else {}
+                        ),
                         "checkpoint": checkpoint,
                     }
-                    if search_query is not None or capture_pool is not None
+                    if (
+                        search_query is not None
+                        or capture_pool is not None
+                        or capture_retrieval is not None
+                    )
                     else {}
                 ),
             )

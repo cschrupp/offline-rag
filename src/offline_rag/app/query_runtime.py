@@ -21,6 +21,7 @@ from offline_rag.context.store import (
 from offline_rag.dense.retrieve import DenseRetriever
 from offline_rag.domain.generation import GroundedAnswerResult
 from offline_rag.domain.indexing import HybridRerankContextResult
+from offline_rag.generation.attempt_observation import GenerationAttemptEventV1
 from offline_rag.generation.orchestrate import GroundedAnswerOrchestrator
 from offline_rag.hybrid.retrieve import HybridRetriever
 from offline_rag.lexical.retrieve import LexicalRetriever
@@ -60,6 +61,7 @@ class _SnapshotQueryRuntimeEntry:
         remaining_seconds: RemainingSecondsFn | None = None,
         provider_invocation_started: Callable[[], None] | None = None,
         provider_correlation_id: str | None = None,
+        attempt_observer: Callable[[GenerationAttemptEventV1], None] | None = None,
         document_ids: frozenset[str] | None = None,
     ) -> GroundedAnswerResult:
         if self.closed:
@@ -71,24 +73,29 @@ class _SnapshotQueryRuntimeEntry:
             retrieval_question if retrieval_question is not None else question
         ) or ""
         intent = (answer_intent if answer_intent is not None else question) or ""
+        execution = {
+            "retrieval_question": retrieval,
+            "answer_intent": intent,
+            "corpus_name": binding.corpus_name,
+            "check_ready": False,
+            "allow_recovery": False,
+            "source_name_by_document_id": binding.source_name_by_document_id(),
+            "dense_index_id": binding.dense_index_id,
+            "dense_collection_name": binding.dense_collection_name,
+            "lexical_index_id": binding.lexical_index_id,
+            "chunk_set_id": binding.chunk_set_id,
+            "corpus_id": binding.corpus_id,
+            "document_ids": document_ids,
+            "checkpoint": checkpoint,
+            "remaining_seconds": remaining_seconds,
+            "provider_invocation_started": provider_invocation_started,
+            "provider_correlation_id": provider_correlation_id,
+            "product_v2": True,
+        }
+        if attempt_observer is not None:
+            execution["attempt_observer"] = attempt_observer
         return self.orchestrator.run_grounded_query_core(
-            retrieval_question=retrieval,
-            answer_intent=intent,
-            corpus_name=binding.corpus_name,
-            check_ready=False,
-            allow_recovery=False,
-            source_name_by_document_id=binding.source_name_by_document_id(),
-            dense_index_id=binding.dense_index_id,
-            dense_collection_name=binding.dense_collection_name,
-            lexical_index_id=binding.lexical_index_id,
-            chunk_set_id=binding.chunk_set_id,
-            corpus_id=binding.corpus_id,
-            document_ids=document_ids,
-            checkpoint=checkpoint,
-            remaining_seconds=remaining_seconds,
-            provider_invocation_started=provider_invocation_started,
-            provider_correlation_id=provider_correlation_id,
-            product_v2=True,
+            **execution,
         )
 
     def close(self) -> None:
@@ -159,18 +166,21 @@ class SnapshotQueryRuntimeHandle:
         remaining_seconds: RemainingSecondsFn | None = None,
         provider_invocation_started: Callable[[], None] | None = None,
         provider_correlation_id: str | None = None,
+        attempt_observer: Callable[[GenerationAttemptEventV1], None] | None = None,
         document_ids: frozenset[str] | None = None,
     ) -> GroundedAnswerResult:
-        return self._entry.answer(
-            question,
-            retrieval_question=retrieval_question,
-            answer_intent=answer_intent,
-            checkpoint=checkpoint,
-            remaining_seconds=remaining_seconds,
-            provider_invocation_started=provider_invocation_started,
-            provider_correlation_id=provider_correlation_id,
-            document_ids=document_ids,
-        )
+        execution = {
+            "retrieval_question": retrieval_question,
+            "answer_intent": answer_intent,
+            "checkpoint": checkpoint,
+            "remaining_seconds": remaining_seconds,
+            "provider_invocation_started": provider_invocation_started,
+            "provider_correlation_id": provider_correlation_id,
+            "document_ids": document_ids,
+        }
+        if attempt_observer is not None:
+            execution["attempt_observer"] = attempt_observer
+        return self._entry.answer(question, **execution)
 
 
 @dataclass

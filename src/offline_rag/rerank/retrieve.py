@@ -20,7 +20,11 @@ from offline_rag.domain.indexing import (
     HybridRerankProvenance,
     HybridRerankRetrievalResult,
 )
-from offline_rag.hybrid.retrieve import HybridRetrievalError, HybridRetriever
+from offline_rag.hybrid.retrieve import (
+    HybridRetrievalError,
+    HybridRetriever,
+    RetrievalObservationFn,
+)
 from offline_rag.ingestion.discovery import validate_corpus_name
 from offline_rag.observability.logging import log_event
 from offline_rag.rerank.config_hash import build_reranker_config_hash
@@ -158,6 +162,7 @@ class HybridRerankRetriever:
         search_query: str | None = None,
         original_pool: tuple[HybridCandidate, ...] = (),
         capture_pool: Callable[[tuple[HybridCandidate, ...]], None] | None = None,
+        capture_retrieval: RetrievalObservationFn | None = None,
         checkpoint: Callable[[str], None] | None = None,
     ) -> HybridRerankRetrievalResult:
         if not query or not query.strip():
@@ -196,18 +201,21 @@ class HybridRerankRetriever:
         if checkpoint is not None:
             checkpoint("before_hybrid_retrieval")
         t_hybrid = time.perf_counter()
+        hybrid_kwargs = {
+            "query": (search_query if search_query is not None else query).strip(),
+            "corpus_name": name,
+            "top_k": input_k,
+            "dense_index_id": dense_index_id,
+            "dense_collection_name": dense_collection_name,
+            "lexical_index_id": lexical_index_id,
+            "chunk_set_id": chunk_set_id,
+            "corpus_id": corpus_id,
+            "document_ids": document_ids,
+        }
+        if capture_retrieval is not None:
+            hybrid_kwargs["capture_retrieval"] = capture_retrieval
         try:
-            hybrid_result = self._hybrid.retrieve(
-                query=(search_query if search_query is not None else query).strip(),
-                corpus_name=name,
-                top_k=input_k,
-                dense_index_id=dense_index_id,
-                dense_collection_name=dense_collection_name,
-                lexical_index_id=lexical_index_id,
-                chunk_set_id=chunk_set_id,
-                corpus_id=corpus_id,
-                document_ids=document_ids,
-            )
+            hybrid_result = self._hybrid.retrieve(**hybrid_kwargs)
         except HybridRetrievalError as exc:
             raise HybridRerankRetrievalError(str(exc)) from exc
         hybrid_s = time.perf_counter() - t_hybrid

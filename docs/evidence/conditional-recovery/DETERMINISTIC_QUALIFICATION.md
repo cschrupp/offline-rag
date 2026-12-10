@@ -140,3 +140,69 @@ ceilings, plus why the old Slice 12C cohort cannot qualify post-abstention
 recovery. The exact independent case roster/reference standard and exact
 approved provider/model digests remain unresolved; therefore the evaluation
 protocol is not represented as sealed for execution. R0/R1/R2 remains gated.
+
+## Bounded review follow-up: identity and attempt-level observations
+
+The post-abstention bound-query rewriter now has the distinct
+`conditional-recovery-rewrite-v1` prompt contract, a system-template digest,
+its own input-contract identity, and a separate configuration hash. Historical
+`recovery-query-rewrite-v1` prompt construction and hash functions remain
+unchanged. Focused regressions verify that the two identities differ and that
+bound rewriting emits the new identity.
+
+An opt-in `GenerationAttemptEventV1` hook now emits separate initial and
+recovery observations through the snapshot-bound runtime. The isolated
+conditional-recovery evaluation executor checks the declared snapshot, corpus,
+chunk-set, index, and selected-document identities against the acquired runtime
+before calling the existing orchestrator. Its local collector retains separate
+retrieval query hashes, candidate-pool identities, BGE-ordered candidates,
+packed evidence text/identities and hashes, attempt outcomes, supported token
+and timing diagnostics, sanitized provider failure class/status, and rewrite
+identity. It separately retains dense, lexical, fused and final reranker-input
+candidate records, including IDs, source bindings, ranks and scores. It bounds
+each case to two attempts and caps retained evidence/candidate sizes. The
+normal product path passes no observer and receives no passage or answer body
+in its conversation trace. The observer does not change publication, Knowledge
+Memory, or recovery eligibility.
+
+A focused regression exercises the actual orchestrator observer for both a
+recovered answer and a persistent insufficient-support abstention, and checks
+that the two independent contexts/outcomes remain available even when the
+public result preserves the initial abstention. A source-scope mismatch is
+rejected by the collector. The opt-in evaluation executor returns the
+observation to its caller. An explicit evaluation driver may persist that
+record atomically in a caller-selected private directory; no default product
+path persists it.
+For each attempt, the record stores bounded dense and lexical branch candidate
+lists (up to the existing 1,000-candidate adapter safety limit), the fused
+hybrid candidates, and the exact post-retention reranker input pool. Candidate
+identities carry their source document, ranks and scores. The evaluator also
+retains the stage timing summaries returned by the canonical hybrid adapter.
+
+On the successor candidate, the bounded focused regression run completed with
+**76 passed, 29 skipped, and 9 deselected**. The nine deselected cases are the
+same baseline fixture incompatibilities listed above; no new failure was
+introduced by the attempt-observation changes. Fourteen product API cases were
+among the skipped tests because the local `tiktoken` artifacts were not
+provisioned. The test run used the project Python 3.14 environment and set
+`PYTHONPATH` to the candidate source and root so local modules resolve from
+this worktree. The run emitted the existing Starlette/httpx deprecation
+warning; invoking the externally located virtualenv also emitted Python
+`sys.prefix` warnings.
+
+The complete successor `test_slice12b_recovery_runtime.py` run reported **29
+passed, 9 failed**. The failures are the same nine mock-assembler keyword
+contract incompatibilities described above; they remain documented and
+unmodified. The new observer and snapshot-bound execution regressions were
+included among the passing tests.
+
+Additional successor checks passed: the conditional-recovery observer,
+identity, and snapshot-executor selection completed with **17 passed, 21
+deselected**; the hybrid retrieval, reranker, and context-expansion suites
+completed with **36 passed**. The latter includes a direct callback regression
+showing that dense, lexical, and fused candidate lists are captured separately
+without changing ranking output.
+
+The experimental path and all production defaults remain unchanged. No live
+inference, MReX execution, R0/R1/R2 comparison, external call, or scientific
+record mutation was performed in this follow-up.

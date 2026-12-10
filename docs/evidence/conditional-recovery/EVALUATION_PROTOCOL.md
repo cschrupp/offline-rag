@@ -1,7 +1,9 @@
 # Conditional retrieval recovery evaluation protocol
 
 **Protocol state:** deterministic design frozen; scientific execution package
-not sealed. No R0/R1/R2 comparison has been authorized or run.
+not sealed. No R0/R1/R2 comparison has been authorized or run. This revision
+clarifies shared-observation and statistical planning; it does not freeze the
+independent case roster or authorize execution.
 
 **Authority:** seneca-cw2, CR01–CR05 and CR-IR-01–08. **Implementation state:**
 experimental recovery remains disabled by default. This protocol does not
@@ -29,12 +31,26 @@ post-treatment outcome.
   hybrid candidates; assemble under the unchanged context budget; generate
   using the original answer intent.
 - **R2 — Rewrite with retention:** use the same rewrite and rewritten hybrid
-  result as R1; merge the original candidate pool with rewritten candidates
-  under the accepted deterministic recovery-pool contract, deduplicate exact
-  chunk identities, rerank, then assemble under the same context budget.
+  result as R1; interleave the original and rewritten hybrid candidate lists
+  by rank, taking the original-list candidate first at each rank, skip only
+  exact duplicate `chunk_id` values (the first occurrence retains its original
+  rank/score provenance), and stop when the configured reranker input budget is
+  full. The resulting pool is passed through one canonical reranking pass and
+  then assembled under the unchanged context budget. This is deterministic
+  round-robin rank interleaving, not score fusion, consensus, or global
+  reranking of the two lists. The maximum candidate budget is the existing
+  configured `reranker.input_k` (30 in the qualified default); it is not
+  increased for R2. Preserve both constituent ranks and the interleaved pool
+  order in provenance.
 
-Run the initial retrieval once per case and reuse that exact observation for
-all arms. Run one rewrite per eligible case and reuse its result in R1 and R2.
+Run the initial retrieval, initial assembly, and initial generation once per
+case in each execution block and reuse that exact observation for all arms.
+Run one rewrite and one rewritten candidate acquisition per eligible case and
+reuse both exact artifacts in R1 and R2. R1 reranks the rewritten list; R2
+reranks the deterministic interleaved pool. Rerank and assembly outputs remain
+arm-specific. The evaluator retains these immutable inputs as separate case
+artifacts before producing arm results; it must not rerun retrieval to
+reconstruct a missing arm input.
 All arms bind the same question/history, workspace revision, immutable
 snapshot, corpus/chunk/index identities, selected logical sources, eligible
 document IDs, answer-intent prompt contract, citation validator and model
@@ -131,7 +147,11 @@ Report by stratum and on the complete roster:
   source-scope/snapshot preservation.
 
 Use paired per-case differences and paired uncertainty intervals; report
-counts and intervals, not only point estimates. Keep execution failures in
+counts and intervals, not only point estimates. For binary supported-answer
+outcomes, report paired differences and a paired score interval (Newcombe
+interval from paired proportions and discordant-pair counts, or a predeclared
+paired bootstrap over cases as sensitivity analysis). Publish the method
+before unblinding. Keep execution failures in
 their original denominators. Report answers from initially successful cases
 separately from recovery-eligible cases. Unsupported and ambiguous cases are
 safety controls, not ordinary answerable relevance aggregates.
@@ -162,6 +182,29 @@ stability is inadequate, disposition is **inconclusive**. A result passing
 these criteria would support a separate promotion decision; it does not
 automatically promote the feature.
 
+### Minimum evidence for interpreting the 15-point threshold
+
+The proposed 72-case set (12 cases in each of six strata) is a bounded initial
+qualification cohort, not a powered promotion population. It is expected to
+contain at most 12 cases in the primary initially-insufficient/answerable
+stratum, which is too small to interpret a 15-point paired improvement
+reliably. With binary paired outcomes and no reliable prior discordance rate,
+a conservative normal-approximation planning bound uses variance no greater
+than 1 for the per-case paired difference. At two-sided alpha 0.05 and 80%
+power to detect a 0.15 difference, this requires approximately 349
+independently adjudicated eligible cases. This is a planning estimate, not an
+acceptance threshold or evidence that the 72-case cohort meets it. Report the
+final interval width and observed discordant pairs. If the interval includes
+material benefit and harm, call the result inconclusive and seek a separately
+authorized extension rather than interpreting the point estimate alone.
+
+For zero observed errors to support a one-sided 95% upper bound below 5% in a
+distinct control stratum, at least 59 independent cases in that stratum are
+needed (exact binomial bound). The proposed 12 unsupported and 12 ambiguous
+cases cannot establish that population-level bound. Report their observed
+outcomes and exact intervals as safety observations only; a larger control
+population requires its own frozen roster and authorization.
+
 ## Computational budget
 
 For a proposed 72-case roster (12 per stratum), worst-case ceilings are:
@@ -175,16 +218,24 @@ For a proposed 72-case roster (12 per stratum), worst-case ceilings are:
 | Recovery context assemblies (R1 and R2) | 144 |
 | Initial grounded-generation submissions (shared R0 observation) | 72 |
 | Additional grounded-generation submissions (R1 + R2) | 144 |
-| Total model submissions, including rewriter | 288 |
+| Total model submissions, including rewriter, for one complete execution block | 288 |
 | Grounded-generation transport attempts | 432 maximum, with at most one
   existing classified local-runner-reset retry per submission |
 
 Do not spend an additional call on provider retries for rewrites. The actual
-count is eligibility-dependent and must be reported. One cold block and one
-warm block may use the same frozen case population; no duplicate retrieval is
-charged when an immutable observation is reused. If the provider, host or
-budget cannot meet these ceilings, stop before execution and request a revised
-scientific protocol rather than silently truncating cases.
+count is eligibility-dependent and must be reported. The 288 ceiling applies
+to one complete R0/R1/R2 model-execution block, not a repeated cold/warm
+comparison. A full cold block can make up to 288 submissions. A warm generation
+block that reuses the exact initial retrieval, rewrite, and rewritten candidate
+artifacts can make up to 216 additional grounded-generation submissions (one
+initial outcome plus two recovery-arm outcomes per case), for a maximum of 504
+submissions across that cold/warm pair. If the warm block also repeats all 72
+rewriter calls, the ceiling is 576. State which warm-block design is selected
+in the sealed manifest. Retrieval, reranking, and context assembly observations
+remain reused; only explicitly repeated inference calls are counted again. No
+single block may exceed 288. If the provider, host or budget cannot meet the
+selected ceiling, stop before execution and request a revised scientific
+protocol rather than silently truncating cases.
 
 ## Authorization boundary
 

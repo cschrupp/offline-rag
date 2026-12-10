@@ -286,7 +286,15 @@ def test_hybrid_sequential_branch_depths_and_truncation() -> None:
 
     retriever = HybridRetriever(settings, dense=dense, lexical=lexical, fusion=fusion)
     retriever._require_ready = lambda _name: None  # type: ignore[method-assign]
-    result = retriever.retrieve(query="q", corpus_name="default", top_k=2)
+    captured = []
+    result = retriever.retrieve(
+        query="q",
+        corpus_name="default",
+        top_k=2,
+        capture_retrieval=lambda dense_hits, lexical_hits, fused_hits: captured.append(
+            (dense_hits, lexical_hits, fused_hits)
+        ),
+    )
 
     assert order == ["dense", "lexical", "fusion"]
     assert dense_kwargs["top_k"] == 30
@@ -300,6 +308,14 @@ def test_hybrid_sequential_branch_depths_and_truncation() -> None:
     assert result.metadata["latency_ms"]["lexical"] >= 0
     assert result.metadata["latency_ms"]["fusion"] >= 0
     assert result.metadata["latency_ms"]["total"] >= 0
+    assert len(captured) == 1
+    assert [candidate.chunk_id for candidate in captured[0][0]] == [
+        f"c{i}" for i in range(1, 31)
+    ]
+    assert [candidate.chunk_id for candidate in captured[0][1]] == [
+        f"c{i}" for i in range(1, 6)
+    ]
+    assert [candidate.chunk_id for candidate in captured[0][2]] == ["c1", "c2"]
 
 
 def test_hybrid_valid_empty_branches() -> None:

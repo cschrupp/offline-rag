@@ -3,14 +3,17 @@
 from __future__ import annotations
 
 import time
+from collections.abc import Callable
 
 from offline_rag.config.models import AppSettings
 from offline_rag.dense.persistence import index_state_path, try_load_index_state
 from offline_rag.dense.retrieve import DenseRetriever
 from offline_rag.domain.indexing import (
+    DenseCandidate,
     FusionProvenance,
     HybridCandidate,
     HybridRetrievalResult,
+    LexicalCandidate,
 )
 from offline_rag.hybrid.config_hash import build_fusion_config_hash
 from offline_rag.hybrid.fusion import RankedBranchHit, ReciprocalRankFusion
@@ -18,6 +21,15 @@ from offline_rag.hybrid.status import describe_hybrid_status, hybrid_status_for_
 from offline_rag.ingestion.discovery import validate_corpus_name
 from offline_rag.lexical.retrieve import LexicalRetriever
 from offline_rag.retrieval.scope import assert_document_scope
+
+RetrievalObservationFn = Callable[
+    [
+        tuple[DenseCandidate, ...],
+        tuple[LexicalCandidate, ...],
+        tuple[HybridCandidate, ...],
+    ],
+    None,
+]
 
 
 class HybridRetrievalError(RuntimeError):
@@ -78,6 +90,7 @@ class HybridRetriever:
         chunk_set_id: str | None = None,
         corpus_id: str | None = None,
         document_ids: frozenset[str] | None = None,
+        capture_retrieval: RetrievalObservationFn | None = None,
     ) -> HybridRetrievalResult:
         if not query or not query.strip():
             raise HybridRetrievalError("query must be non-empty")
@@ -148,6 +161,7 @@ class HybridRetriever:
         dense_latency = dense_result.metadata.get("latency_ms", {})
 
         t1 = time.perf_counter()
+        lexical_candidates: tuple[LexicalCandidate, ...] = ()
         try:
             if bound:
                 lexical_result = self._lexical.retrieve(
@@ -167,6 +181,7 @@ class HybridRetriever:
                 )
             lexical_s = time.perf_counter() - t1
             lexical_ms = int(lexical_s * 1000)
+            lexical_candidates = tuple(lexical_result.candidates)
             lexical_branch_hits = [
                 RankedBranchHit(
                     chunk_id=candidate.chunk_id,
@@ -286,7 +301,7 @@ class HybridRetriever:
 
         total_s = time.perf_counter() - wall_t0
         total_ms = int(total_s * 1000)
-        return HybridRetrievalResult(
+        result = HybridRetrievalResult(
             query=query.strip(),
             method="hybrid",
             top_k=final_k,
@@ -318,3 +333,10 @@ class HybridRetriever:
                 },
             },
         )
+        if capture_retrieval is not None:
+            capture_retrieval(
+                tuple(dense_result.candidates),
+                lexical_candidates,
+                tuple(candidates),
+            )
+        return result

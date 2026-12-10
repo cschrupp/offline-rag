@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import httpx
@@ -13,8 +14,20 @@ from pydantic import ValidationError
 from offline_rag.config.models import AppSettings, RecoveryRewriterSettings
 from offline_rag.domain.indexing import (
     ContextAssemblyDiagnostics,
+    DenseCandidate,
     EvidenceUnit,
+    FusionProvenance,
+    HybridCandidate,
     HybridRerankContextResult,
+    LexicalCandidate,
+)
+from offline_rag.evaluation.conditional_recovery_execution import (
+    execute_conditional_recovery_case,
+    persist_conditional_recovery_observation,
+)
+from offline_rag.evaluation.conditional_recovery_observations import (
+    ConditionalRecoveryAttemptCollector,
+    EvaluationSnapshotBindingV1,
 )
 from offline_rag.generation.fake import FakeGenerator
 from offline_rag.generation.orchestrate import (
@@ -22,6 +35,7 @@ from offline_rag.generation.orchestrate import (
     GroundedAnswerOrchestrator,
 )
 from offline_rag.recovery import (
+    CONDITIONAL_RECOVERY_REWRITE_PROMPT_V1,
     RECOVERY_REWRITE_OUTPUT_V1,
     RECOVERY_REWRITE_PROMPT_V1,
     FakeRecoveryRewriter,
@@ -31,6 +45,7 @@ from offline_rag.recovery import (
     RecoveryRewriteInputV1,
     RecoveryRewriteOutputV1,
     RecoveryTerminalOutcomeV1,
+    build_conditional_recovery_rewriter_config_hash,
     build_recovery_rewriter_config_hash,
     parse_recovery_rewrite_output,
     sufficiency_ref_from_decision,
@@ -226,6 +241,69 @@ def test_rewriter_config_hash_deterministic_and_excludes_api_key() -> None:
         left
     ) != build_recovery_rewriter_config_hash(changed)
     assert build_recovery_rewriter_config_hash(left).startswith("rrwcfg_")
+
+
+def test_conditional_rewriter_has_distinct_versioned_identity() -> None:
+    from offline_rag.recovery.rewrite_provenance import (
+        build_conditional_recovery_rewrite_attempt_provenance,
+        build_recovery_rewrite_attempt_provenance,
+    )
+
+    settings = _rewriter_settings()
+    historical = build_recovery_rewrite_attempt_provenance(settings)
+    conditional = build_conditional_recovery_rewrite_attempt_provenance(settings)
+
+    assert historical.prompt_contract == RECOVERY_REWRITE_PROMPT_V1
+    assert conditional.prompt_contract == CONDITIONAL_RECOVERY_REWRITE_PROMPT_V1
+    assert historical.rewriter_config_hash == build_recovery_rewriter_config_hash(
+        settings
+    )
+    assert conditional.rewriter_config_hash == (
+        build_conditional_recovery_rewriter_config_hash(settings)
+    )
+    assert conditional.rewriter_config_hash != historical.rewriter_config_hash
+
+
+def test_bound_rewrite_uses_conditional_provenance_and_prompt() -> None:
+    from offline_rag.recovery.rewrite_provider import OpenAICompatibleRecoveryRewriter
+
+    settings = _settings(recovery_enabled=True)
+    captured: dict[str, object] = {}
+
+    def respond(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "choices": [
+                    {"message": {"content": '{"rewritten_query":"expanded terms"}'}}
+                ]
+            },
+        )
+
+    client = httpx.Client(transport=httpx.MockTransport(respond))
+    rewriter = OpenAICompatibleRecoveryRewriter(settings, client=client)
+    original_rewrite = rewriter._rewrite
+
+    def capture(messages, **kwargs):
+        captured["messages"] = messages
+        captured["provenance"] = kwargs.get("provenance")
+        return original_rewrite(messages, **kwargs)
+
+    rewriter._rewrite = capture  # type: ignore[method-assign]
+    try:
+        assert rewriter.rewrite_bound_query("saline fluid", 30) == "expanded terms"
+    finally:
+        client.close()
+
+    messages = captured["messages"]
+    assert isinstance(messages, list)
+    assert "Preserve its information need" in messages[0]["content"]
+    provenance = captured["provenance"]
+    assert provenance.prompt_contract == CONDITIONAL_RECOVERY_REWRITE_PROMPT_V1
+    assert (
+        provenance.rewriter_config_hash
+        == build_conditional_recovery_rewriter_config_hash(settings)
+    )
 
 
 def test_unapproved_endpoint_and_model_fail_closed() -> None:
@@ -726,3 +804,383 @@ def test_bound_model_abstention_gets_one_scoped_recovery(
         == "maximum operating pressure"
     )
     assert executor.call_args.kwargs["answer_intent"] == "What is the pressure?"
+
+
+@pytest.mark.parametrize("recovery_status", ["answered", "insufficient_evidence"])
+def test_opt_in_attempt_observer_retains_initial_and_recovery_observations(
+    monkeypatch, recovery_status
+):
+    from offline_rag.domain.generation import GroundedAnswerResult
+
+    settings = _settings(recovery_enabled=True)
+    settings.retrieval_recovery.experimental_strategy = "r1"
+    orchestrator, _, _, assembler = _orchestrator(
+        settings,
+        initial_units=[_unit("initial_unit", "initial passage")],
+    )
+    contexts = [
+        _context([_unit("initial_unit", "initial passage")]),
+        _context([_unit("recovery_unit", "recovery passage")]),
+    ]
+    candidate_pools = [
+        (
+            HybridCandidate(
+                rank=1,
+                score=0.9,
+                chunk_id="initial_candidate",
+                document_id="doc1",
+                text="initial candidate",
+                fusion=FusionProvenance(
+                    rrf_score=0.9,
+                    dense_rank=1,
+                    dense_score=0.91,
+                    lexical_rank=2,
+                    lexical_score=0.71,
+                ),
+            ),
+        ),
+        (
+            HybridCandidate(
+                rank=1,
+                score=0.8,
+                chunk_id="recovery_candidate",
+                document_id="doc1",
+                text="recovery candidate",
+                fusion=FusionProvenance(rrf_score=0.8),
+            ),
+        ),
+    ]
+
+    def assemble_with_pool(**kwargs):
+        pool = candidate_pools.pop(0)
+        kwargs["capture_pool"](pool)
+        retrieval_callback = kwargs["capture_retrieval"]
+        candidate = pool[0]
+        retrieval_callback(
+            (
+                DenseCandidate(
+                    rank=1,
+                    score=0.91,
+                    chunk_id=candidate.chunk_id,
+                    document_id=candidate.document_id,
+                    text=candidate.text,
+                ),
+            ),
+            (
+                LexicalCandidate(
+                    rank=2,
+                    score=0.71,
+                    chunk_id=candidate.chunk_id,
+                    document_id=candidate.document_id,
+                    text=candidate.text,
+                ),
+            ),
+            pool,
+        )
+        return contexts.pop(0)
+
+    assembler.assemble.side_effect = assemble_with_pool
+    initial = GroundedAnswerResult(
+        query="original intent",
+        status="insufficient_evidence",
+        abstention_reason="model_abstain",
+        product_abstention_reason="insufficient_support",
+        generation_config_hash="generation-config-v1",
+        generator_invoked=True,
+    )
+    recovered = GroundedAnswerResult(
+        query="original intent",
+        status=recovery_status,
+        answer_text="supported answer" if recovery_status == "answered" else None,
+        abstention_reason=(None if recovery_status == "answered" else "model_abstain"),
+        product_abstention_reason=(
+            None if recovery_status == "answered" else "insufficient_support"
+        ),
+        generation_config_hash="generation-config-v1",
+        generator_invoked=True,
+    )
+    monkeypatch.setattr(
+        orchestrator._executor,
+        "execute",
+        MagicMock(side_effect=[initial, recovered]),
+    )
+    rewriter = MagicMock()
+    rewriter.rewrite_bound_query.return_value = "expanded retrieval terms"
+    monkeypatch.setattr(
+        "offline_rag.generation.orchestrate.OpenAICompatibleRecoveryRewriter",
+        lambda _settings: rewriter,
+    )
+    bindings = EvaluationSnapshotBindingV1(
+        workspace_id="workspace-test",
+        workspace_revision=4,
+        snapshot_id="snapshot-test",
+        corpus_id="corpus_test",
+        chunk_set_id="chunkset_test",
+        dense_index_id="dense_x",
+        lexical_index_id="lex_x",
+        selected_document_ids=["doc1"],
+    )
+    collector = ConditionalRecoveryAttemptCollector(
+        case_id="case-test",
+        original_question="original intent",
+        bindings=bindings,
+    )
+    result = orchestrator.run_grounded_query_core(
+        retrieval_question="original intent",
+        answer_intent="original intent",
+        product_v2=True,
+        check_ready=False,
+        allow_recovery=False,
+        checkpoint=lambda _stage: None,
+        remaining_seconds=lambda: 60.0,
+        provider_correlation_id="request-test",
+        attempt_observer=collector.observe,
+        dense_index_id="dense_x",
+        dense_collection_name="collection-test",
+        lexical_index_id="lex_x",
+        corpus_id="corpus_test",
+        chunk_set_id="chunkset_test",
+        document_ids=frozenset({"doc1"}),
+    )
+
+    observation = collector.seal()
+    assert result.status == recovery_status
+    assert [attempt.role for attempt in observation.attempts] == [
+        "initial",
+        "recovery",
+    ]
+    assert [attempt.generation.status for attempt in observation.attempts] == [
+        "insufficient_evidence",
+        recovery_status,
+    ]
+    assert [
+        attempt.evidence_units[0].evidence_unit_id for attempt in observation.attempts
+    ] == ["initial_unit", "recovery_unit"]
+    assert observation.attempts[1].retrieval_query == "expanded retrieval terms"
+    assert observation.attempts[0].input_candidate_chunk_ids == ["initial_candidate"]
+    assert observation.attempts[1].input_candidate_chunk_ids == ["recovery_candidate"]
+    assert observation.attempts[0].input_candidates[0].dense_rank == 1
+    assert observation.attempts[1].input_candidates[0].fused_score == 0.8
+    assert observation.attempts[1].fused_candidates[0].chunk_id == "recovery_candidate"
+    assert observation.attempts[0].dense_candidates[0].rank == 1
+    assert observation.attempts[1].lexical_candidates[0].rank == 2
+    assert observation.attempts[1].rewrite_prompt_contract == (
+        CONDITIONAL_RECOVERY_REWRITE_PROMPT_V1
+    )
+    assert observation.request_id == "request-test"
+
+
+def test_attempt_observation_rejects_evidence_outside_frozen_scope():
+    from offline_rag.generation.attempt_observation import GenerationAttemptEventV1
+
+    collector = ConditionalRecoveryAttemptCollector(
+        case_id="case-test",
+        original_question="question",
+        bindings=EvaluationSnapshotBindingV1(
+            workspace_id="workspace-test",
+            workspace_revision=4,
+            snapshot_id="snapshot-test",
+            corpus_id="corpus_test",
+            chunk_set_id="chunkset_test",
+            dense_index_id="dense_x",
+            lexical_index_id="lex_x",
+            selected_document_ids=["doc1"],
+        ),
+    )
+    context = _context([_unit("foreign_unit", "foreign passage")])
+    context.evidence_units[0].document_id = "doc2"
+    with pytest.raises(ValueError, match="escaped the frozen source scope"):
+        collector.observe(
+            GenerationAttemptEventV1(
+                request_id="request-test",
+                attempt_id="initial",
+                role="initial",
+                retrieval_query="question",
+                context=context,
+                result=None,
+                input_candidate_chunk_ids=(),
+                input_candidates=(),
+                fused_candidates=(),
+                dense_candidates=(),
+                lexical_candidates=(),
+                context_latency_ms=1,
+                generation_latency_ms=None,
+            )
+        )
+
+
+def test_attempt_observation_retains_sanitized_generation_failure_diagnostics():
+    from offline_rag.domain.generation import GroundedAnswerResult
+    from offline_rag.generation.attempt_observation import GenerationAttemptEventV1
+
+    collector = ConditionalRecoveryAttemptCollector(
+        case_id="case-test",
+        original_question="question",
+        bindings=EvaluationSnapshotBindingV1(
+            workspace_id="workspace-test",
+            workspace_revision=4,
+            snapshot_id="snapshot-test",
+            corpus_id="corpus_test",
+            chunk_set_id="chunkset_test",
+            dense_index_id="dense_x",
+            lexical_index_id="lex_x",
+            selected_document_ids=["doc1"],
+        ),
+    )
+    result = GroundedAnswerResult(
+        query="question",
+        status="generation_failed",
+        generation_failure_reason="provider_error",
+        generation_config_hash="generation-config-v1",
+        generator_invoked=True,
+        diagnostics={
+            "trace_diagnostics": {
+                "provider_failure_class": "provider_error",
+                "provider_http_status": 503,
+                "provider_error_type": "HTTPStatusError",
+                "provider_error_code": "overloaded",
+                "stage_latency_ms": {"prompt_assembly": 12, "generation": 31},
+            }
+        },
+    )
+    collector.observe(
+        GenerationAttemptEventV1(
+            request_id="request-test",
+            attempt_id="initial",
+            role="initial",
+            retrieval_query="question",
+            context=_context([_unit("unit", "passage")]),
+            result=result,
+            input_candidate_chunk_ids=(),
+            input_candidates=(),
+            fused_candidates=(),
+            dense_candidates=(),
+            lexical_candidates=(),
+            context_latency_ms=9,
+            generation_latency_ms=43,
+        )
+    )
+
+    generation = collector.seal().attempts[0].generation
+    assert generation is not None
+    assert generation.provider_failure_class == "provider_error"
+    assert generation.provider_http_status == 503
+    assert generation.provider_error_type == "HTTPStatusError"
+    assert generation.provider_error_code == "overloaded"
+    assert generation.stage_timings_ms == {"prompt_assembly": 12, "generation": 31}
+
+
+def test_snapshot_bound_evaluation_executor_retains_attempt_result(tmp_path):
+    from offline_rag.domain.generation import GroundedAnswerResult
+    from offline_rag.generation.attempt_observation import GenerationAttemptEventV1
+
+    settings = _settings(recovery_enabled=True)
+    settings.retrieval_recovery.experimental_strategy = "r1"
+    binding = SimpleNamespace(
+        snapshot_id="snapshot-test",
+        corpus_id="corpus_test",
+        chunk_set_id="chunkset_test",
+        dense_index_id="dense_x",
+        lexical_index_id="lex_x",
+        source_name_by_document_id=lambda: {"doc1": "source.pdf"},
+    )
+    result = GroundedAnswerResult(
+        query="original intent",
+        status="insufficient_evidence",
+        abstention_reason="model_abstain",
+        product_abstention_reason="insufficient_support",
+        generation_config_hash="generation-config-v1",
+        generator_invoked=True,
+    )
+    runtime = SimpleNamespace(binding=binding, settings=settings)
+
+    def answer(**kwargs):
+        kwargs["attempt_observer"](
+            GenerationAttemptEventV1(
+                request_id=kwargs["provider_correlation_id"],
+                attempt_id="initial",
+                role="initial",
+                retrieval_query=kwargs["retrieval_question"],
+                context=_context([_unit("initial_unit", "initial passage")]),
+                result=result,
+                input_candidate_chunk_ids=("candidate-1", "candidate-2"),
+                input_candidates=(),
+                fused_candidates=(),
+                dense_candidates=(),
+                lexical_candidates=(),
+                context_latency_ms=10,
+                generation_latency_ms=20,
+            )
+        )
+        return result
+
+    runtime.answer = answer
+    case_bindings = EvaluationSnapshotBindingV1(
+        workspace_id="workspace-test",
+        workspace_revision=4,
+        snapshot_id="snapshot-test",
+        corpus_id="corpus_test",
+        chunk_set_id="chunkset_test",
+        dense_index_id="dense_x",
+        lexical_index_id="lex_x",
+        selected_document_ids=["doc1"],
+    )
+    execution = execute_conditional_recovery_case(
+        runtime,
+        case_id="case-test",
+        original_question="original intent",
+        bindings=case_bindings,
+        document_ids=frozenset({"doc1"}),
+        checkpoint=lambda _stage: None,
+        remaining_seconds=lambda: 60.0,
+    )
+    assert execution.result is result
+    assert execution.observation is not None
+    assert execution.observation.attempts[0].input_candidate_chunk_ids == [
+        "candidate-1",
+        "candidate-2",
+    ]
+    stored = persist_conditional_recovery_observation(
+        execution.observation,
+        tmp_path / "isolated-run",
+    )
+    persisted = json.loads(stored.read_text(encoding="utf-8"))
+    assert persisted["attempts"][0]["evidence_units"][0]["text"] == ("initial passage")
+    assert "prompt" not in persisted["attempts"][0]
+
+
+def test_snapshot_bound_evaluation_executor_rejects_wrong_snapshot():
+    settings = _settings(recovery_enabled=True)
+    settings.retrieval_recovery.experimental_strategy = "r1"
+    runtime = SimpleNamespace(
+        binding=SimpleNamespace(
+            snapshot_id="snapshot-actual",
+            corpus_id="corpus_test",
+            chunk_set_id="chunkset_test",
+            dense_index_id="dense_x",
+            lexical_index_id="lex_x",
+            source_name_by_document_id=lambda: {"doc1": "source.pdf"},
+        ),
+        settings=settings,
+        answer=MagicMock(),
+    )
+    with pytest.raises(ValueError, match="does not match acquired snapshot"):
+        execute_conditional_recovery_case(
+            runtime,
+            case_id="case-test",
+            original_question="original intent",
+            bindings=EvaluationSnapshotBindingV1(
+                workspace_id="workspace-test",
+                workspace_revision=4,
+                snapshot_id="snapshot-other",
+                corpus_id="corpus_test",
+                chunk_set_id="chunkset_test",
+                dense_index_id="dense_x",
+                lexical_index_id="lex_x",
+                selected_document_ids=["doc1"],
+            ),
+            document_ids=frozenset({"doc1"}),
+            checkpoint=lambda _stage: None,
+            remaining_seconds=lambda: 60.0,
+        )
+    runtime.answer.assert_not_called()
