@@ -153,7 +153,10 @@ fi
 if [[ -e "$RELEASE_DIR" ]]; then
   installed_sha="$(sed -nE 's/^[[:space:]]*"source_sha": "([0-9a-f]{40})",?$/\1/p' \
     "$RELEASE_DIR/RELEASE.json" 2>/dev/null || true)"
-  [[ "$installed_sha" == "$source_sha" && -x "$RELEASE_DIR/runtime/python/$(basename "$python_bin")" ]] || {
+  installed_python="$(find "$RELEASE_DIR/runtime/python" -type f \
+    -name python3.14 -perm /111 -print -quit 2>/dev/null || true)"
+  [[ "$installed_sha" == "$source_sha" && -n "$installed_python" \
+    && -x "$installed_python" ]] || {
     printf 'A conflicting or incomplete release already exists at %s; it was left untouched.\n' "$RELEASE_DIR" >&2
     exit 1
   }
