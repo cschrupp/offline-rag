@@ -126,7 +126,10 @@ Frontend qualification on this candidate: `npm --prefix ui test --
 `npm --prefix ui run lint` completed with **0 errors and 1 existing
 react-refresh warning**; `npm --prefix ui run build` succeeded with the
 existing large-chunk advisory. Ruff check passed for all changed Python files,
-and Ruff format check passed for the four files formatted in this slice.
+and Ruff format check passed for the four files formatted in this slice. A
+format check of `tests/unit/test_grounded_generation.py` reports existing
+formatting differences also present in the 9945eaa baseline; the changed hunk
+does not overlap those lines, so the file was not reformatted wholesale.
 
 ## Scientific gate status
 
