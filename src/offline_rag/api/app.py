@@ -10,26 +10,11 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 from starlette.concurrency import run_in_threadpool
 
-from offline_rag.api.authoring_settings import router as authoring_settings_router
 from offline_rag.api.bind_policy import is_loopback_bind_host
-from offline_rag.api.capabilities import router as capabilities_router
-from offline_rag.api.compute_settings import router as compute_settings_router
-from offline_rag.api.diag_gpu_probe import (
-    DiagGpuSession,
-    probe_flag_enabled,
-    probe_token,
-)
-from offline_rag.api.documents import router as documents_router
 from offline_rag.api.errors import register_app_error_handler
 from offline_rag.api.frontend import mount_frontend
 from offline_rag.api.gold_lab import router as gold_lab_router
 from offline_rag.api.health import router as health_router
-from offline_rag.api.ingest import router as ingest_router
-from offline_rag.api.operations import router as operations_router
-from offline_rag.api.query import router as query_router
-from offline_rag.api.settings import router as settings_router
-from offline_rag.api.traces import router as traces_router
-from offline_rag.api.workspaces import router as workspaces_router
 from offline_rag.app.gold_lab.errors import GoldLabError
 from offline_rag.app.gold_lab.store import GoldLabStore
 from offline_rag.app.runtime import (
@@ -37,7 +22,6 @@ from offline_rag.app.runtime import (
     ResourceFactories,
     default_resource_factories,
 )
-from offline_rag.config import load_settings
 from offline_rag.config.models import AppSettings
 
 _REVIEW_ONLY_ROUTE = re.compile(
@@ -53,6 +37,12 @@ class DiagGpuProbeConfigError(RuntimeError):
 
 def _mount_diag_gpu_probe_if_enabled(app: FastAPI, settings: AppSettings) -> None:
     """Mount env-gated diag routes; fail closed when enabled but unsafe."""
+    from offline_rag.api.diag_gpu_probe import (
+        DiagGpuSession,
+        probe_flag_enabled,
+        probe_token,
+    )
+
     if not probe_flag_enabled():
         return
     if not probe_token():
@@ -99,7 +89,12 @@ def create_app(
         raise ValueError("pass runtime or factories, not both")
 
     if runtime is None:
-        resolved_settings = settings if settings is not None else load_settings()
+        if settings is None:
+            from offline_rag.config import load_settings
+
+            resolved_settings = load_settings()
+        else:
+            resolved_settings = settings
         resolved_factories = (
             factories if factories is not None else default_resource_factories()
         )
@@ -146,6 +141,21 @@ def create_app(
                     )
             return await call_next(request)
     else:
+        from offline_rag.api.authoring_settings import (
+            router as authoring_settings_router,
+        )
+        from offline_rag.api.capabilities import router as capabilities_router
+        from offline_rag.api.compute_settings import (
+            router as compute_settings_router,
+        )
+        from offline_rag.api.documents import router as documents_router
+        from offline_rag.api.ingest import router as ingest_router
+        from offline_rag.api.operations import router as operations_router
+        from offline_rag.api.query import router as query_router
+        from offline_rag.api.settings import router as settings_router
+        from offline_rag.api.traces import router as traces_router
+        from offline_rag.api.workspaces import router as workspaces_router
+
         app.include_router(capabilities_router)
         app.include_router(settings_router)
         app.include_router(authoring_settings_router)
