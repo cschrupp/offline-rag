@@ -86,7 +86,7 @@ class ConversationTurnResponse:
     citations: list[dict[str, Any]]
     answer_origin: Literal["sources", "conversation"] = "sources"
 
-    recovery_diagnostics: dict[str, int | bool] | None = None
+    recovery_diagnostics: dict[str, Any] | None = None
     recovery_notice: str | None = None
     memory_capture_status: (
         Literal["captured", "already_captured", "paused", "not_captured", "unavailable"]
@@ -94,6 +94,7 @@ class ConversationTurnResponse:
     ) = None
     bound_evidence_texts: dict[str, str] | None = None
     retrieved_leads: list[dict[str, Any]] | None = None
+    conditional_recovery: dict[str, Any] | None = None
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -130,6 +131,11 @@ class ConversationTurnResponse:
             **(
                 {"retrieved_leads": self.retrieved_leads}
                 if self.retrieved_leads is not None
+                else {}
+            ),
+            **(
+                {"conditional_recovery": self.conditional_recovery}
+                if self.conditional_recovery is not None
                 else {}
             ),
         }
@@ -517,7 +523,13 @@ def execute_prepared_conversation_turn(
             "A brief local model connection issue occurred. Seneca retried once "
             "using the same selected-source evidence."
             if outcome.transient_generation_recovered
-            else None
+            else (
+                "The initial answer was insufficient, so Seneca ran one additional "
+                "search within the same selected sources before completing this turn."
+                if outcome.conditional_recovery
+                and outcome.conditional_recovery.get("retrieval_attempts") == 1
+                else None
+            )
         ),
         memory_capture_status=memory_capture_status,
         question=normalized_question,
@@ -533,6 +545,7 @@ def execute_prepared_conversation_turn(
             selected_document_ids=document_scope,
             workspace_revision=int(admitted_revision),
         ),
+        conditional_recovery=outcome.conditional_recovery,
     )
 
 

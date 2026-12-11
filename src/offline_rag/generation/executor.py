@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import time
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -132,12 +132,34 @@ def _generate_with_local_reset_recovery(
     timeout_seconds: float,
     checkpoint: Callable[[str], None] | None,
     remaining_seconds: Callable[[], float] | None,
+    require_first_deadline: bool = False,
+    on_attempt_start: Callable[[int], None] | None = None,
 ) -> _GenerationCallOutcome:
     """Retry one exact local Ollama runner reset with the same request."""
     started = time.perf_counter()
     attempts: list[dict[str, Any]] = []
+    if require_first_deadline:
+        if checkpoint is not None:
+            # A control-plane cancellation/deadline must keep its application
+            # error identity; it is not a provider execution failure.
+            checkpoint("before_deadline_bound_generation")
+        deadline_call = getattr(generator, "generate_with_timeout", None)
+        remaining = 0.0 if remaining_seconds is None else remaining_seconds()
+        if remaining <= 0 or not callable(deadline_call):
+            raise GroundedGenerationError(
+                "experimental recovery requires a live deadline and timeout-capable generator"
+            )
     try:
-        response = generator.generate(request)
+        if require_first_deadline:
+            if on_attempt_start is not None:
+                on_attempt_start(1)
+            response = deadline_call(
+                request, timeout_seconds=min(timeout_seconds, remaining)
+            )
+        else:
+            if on_attempt_start is not None:
+                on_attempt_start(1)
+            response = generator.generate(request)
     except OpenAICompatibleGeneratorError as first_error:
         first_ms = int((time.perf_counter() - started) * 1000)
         attempts.append(_provider_attempt_record(1, first_error, first_ms))
@@ -166,6 +188,8 @@ def _generate_with_local_reset_recovery(
             )
         retry_started = time.perf_counter()
         try:
+            if on_attempt_start is not None:
+                on_attempt_start(2)
             response = retry(request, timeout_seconds=retry_timeout)
         except OpenAICompatibleGeneratorError as retry_error:
             retry_ms = int((time.perf_counter() - retry_started) * 1000)
@@ -354,6 +378,8 @@ class GroundedGenerationExecutor:
         product_v2: bool = False,
         checkpoint: Callable[[str], None] | None = None,
         remaining_seconds: Callable[[], float] | None = None,
+        provider_invocation_started: Callable[[], None] | None = None,
+        provider_correlation_id: str | None = None,
     ) -> GroundedAnswerResult:
         """Execute grounded generation from fixed EvidenceUnit[].
 
@@ -380,6 +406,8 @@ class GroundedGenerationExecutor:
                 source_name_by_document_id=source_name_by_document_id,
                 checkpoint=checkpoint,
                 remaining_seconds=remaining_seconds,
+                provider_invocation_started=provider_invocation_started,
+                provider_correlation_id=provider_correlation_id,
             )
 
         if not query or not query.strip():
@@ -880,6 +908,8 @@ class GroundedGenerationExecutor:
         source_name_by_document_id: Mapping[str, str] | None,
         checkpoint: Callable[[str], None] | None,
         remaining_seconds: Callable[[], float] | None,
+        provider_invocation_started: Callable[[], None] | None,
+        provider_correlation_id: str | None,
     ) -> GroundedAnswerResult:
         name = validate_corpus_name(corpus_name)
         if check_ready:
@@ -943,6 +973,14 @@ class GroundedGenerationExecutor:
                 temperature=float(gen.temperature),
                 max_output_tokens=int(gen.max_output_tokens),
             )
+            if provider_correlation_id is not None:
+                request = replace(
+                    request,
+                    metadata={
+                        **request.metadata,
+                        "seneca_request_id": provider_correlation_id,
+                    },
+                )
         except PromptProvenanceUnavailable as exc:
             prompt_ms = int((time.perf_counter() - prompt_t0) * 1000)
             return self._failed(
@@ -997,6 +1035,15 @@ class GroundedGenerationExecutor:
             timeout_seconds=float(gen.timeout_seconds),
             checkpoint=checkpoint,
             remaining_seconds=remaining_seconds,
+            require_first_deadline=(
+                self.settings.retrieval_recovery.enabled
+                and self.settings.retrieval_recovery.experimental_strategy is not None
+            ),
+            on_attempt_start=(
+                None
+                if provider_invocation_started is None
+                else lambda _attempt: provider_invocation_started()
+            ),
         )
         gen_ms = generation_call.elapsed_ms
         if generation_call.failure is not None:

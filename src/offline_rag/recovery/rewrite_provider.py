@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from typing import Any
 
 import httpx
@@ -24,8 +25,12 @@ from offline_rag.recovery.rewrite_contracts import (
     RecoveryRewriteOutputV1,
     RecoveryRewriteProvenanceV1,
 )
-from offline_rag.recovery.rewrite_prompt import build_recovery_rewrite_messages
+from offline_rag.recovery.rewrite_prompt import (
+    build_conditional_recovery_rewrite_messages,
+    build_recovery_rewrite_messages,
+)
 from offline_rag.recovery.rewrite_provenance import (
+    build_conditional_recovery_rewrite_attempt_provenance,
     build_recovery_rewrite_attempt_provenance,
 )
 
@@ -91,6 +96,7 @@ def _with_provenance(
         str(exc),
         failure_reason=exc.failure_reason,
         provenance=provenance,
+        provider_http_status=exc.provider_http_status,
     )
 
 
@@ -173,14 +179,42 @@ class OpenAICompatibleRecoveryRewriter:
     def rewrite(
         self, rewrite_input: RecoveryRewriteInputV1
     ) -> tuple[RecoveryRewriteOutputV1, RecoveryRewriteProvenanceV1]:
-        attempt = build_recovery_rewrite_attempt_provenance(
+        return self._rewrite(build_recovery_rewrite_messages(rewrite_input))
+
+    def rewrite_bound_query(
+        self,
+        question: str,
+        remaining_seconds: float,
+        *,
+        attempt_id: str | None = None,
+    ) -> str:
+        """Produce one retrieval query without document text or answer history."""
+        messages = build_conditional_recovery_rewrite_messages(question)
+        output, _ = self._rewrite(
+            messages,
+            remaining_seconds=remaining_seconds,
+            attempt_id=attempt_id,
+            provenance=build_conditional_recovery_rewrite_attempt_provenance(
+                self.settings
+            ),
+        )
+        return output.rewritten_query
+
+    def _rewrite(
+        self,
+        messages: list[dict[str, str]],
+        *,
+        remaining_seconds: float | None = None,
+        attempt_id: str | None = None,
+        provenance: RecoveryRewriteProvenanceV1 | None = None,
+    ) -> tuple[RecoveryRewriteOutputV1, RecoveryRewriteProvenanceV1]:
+        attempt = provenance or build_recovery_rewrite_attempt_provenance(
             self.settings, rewrite_call_count=1
         )
         try:
             self._assert_authorized()
             self.rewrite_calls += 1
             rewriter = self.settings.retrieval_recovery.rewriter
-            messages = build_recovery_rewrite_messages(rewrite_input)
             body: dict[str, Any] = {
                 "model": rewriter.model,
                 "temperature": float(rewriter.temperature),
@@ -191,9 +225,25 @@ class OpenAICompatibleRecoveryRewriter:
             }
             _ = DIRECT_OUTPUT_V1
             url = f"{self.base_url}/chat/completions"
+            headers = _auth_headers(rewriter.api_key)
+            if isinstance(attempt_id, str) and re.fullmatch(
+                r"rra_[a-f0-9]{32}", attempt_id
+            ):
+                headers["X-Seneca-Request-ID"] = attempt_id
             try:
                 response = self._client.post(
-                    url, json=body, headers=_auth_headers(rewriter.api_key)
+                    url,
+                    json=body,
+                    headers=headers,
+                    **(
+                        {
+                            "timeout": min(
+                                float(rewriter.timeout_seconds), remaining_seconds
+                            )
+                        }
+                        if remaining_seconds is not None
+                        else {}
+                    ),
                 )
             except httpx.TimeoutException as exc:
                 raise RecoveryRewriteError(
@@ -212,6 +262,7 @@ class OpenAICompatibleRecoveryRewriter:
                     f"recovery rewriter provider error: HTTP {response.status_code}",
                     failure_reason="provider_error",
                     provenance=attempt,
+                    provider_http_status=response.status_code,
                 )
             try:
                 payload = response.json()

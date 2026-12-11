@@ -34,6 +34,7 @@ export function AbstentionRecovery({
 }: RecoveryProps & { entry: ConversationHistoryEntry }) {
   const response = entry.response;
   const diagnostics = response.recovery_diagnostics;
+  const conditionalRecovery = diagnostics?.conditional_recovery ?? response.conditional_recovery;
   const isClarification = response.status === "clarification_required";
   const needsSourceReview =
     response.abstention_reason === "no_evidence" ||
@@ -85,6 +86,15 @@ export function AbstentionRecovery({
               {diagnostics.generator_invoked
                 ? "Answer generation was attempted."
                 : "Answer generation did not run."}
+            </li>
+          ) : null}
+          {conditionalRecovery ? (
+            <li>
+              {conditionalRecovery.retrieval_attempts === 1
+                ? "Seneca completed one additional retrieval attempt within this request."
+                : conditionalRecovery.skip_reason
+                  ? `Additional retrieval was skipped (${conditionalRecovery.skip_reason.replaceAll("_", " ")}).`
+                  : "A conditional retrieval recovery was evaluated for this request."}
             </li>
           ) : null}
           {!isClarification && !observedCount(diagnostics?.evidence_unit_count) ? (
