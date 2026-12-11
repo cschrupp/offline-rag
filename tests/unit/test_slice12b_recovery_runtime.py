@@ -184,7 +184,7 @@ def _orchestrator(
     assembler = MagicMock()
     calls: list[str] = []
 
-    def _assemble(*, query: str, corpus_name: str = "default"):
+    def _assemble(*, query: str, corpus_name: str = "default", **_assemble_options):
         calls.append(query)
         if len(calls) == 1:
             return _context(
@@ -667,7 +667,7 @@ def test_lineage_mismatch_fails_closed() -> None:
     assembler = MagicMock()
     calls = {"n": 0}
 
-    def _assemble(*, query: str, corpus_name: str = "default"):
+    def _assemble(*, query: str, corpus_name: str = "default", **_assemble_options):
         calls["n"] += 1
         if calls["n"] == 1:
             return _context([], query=query)
