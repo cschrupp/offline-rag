@@ -16,6 +16,9 @@ from offline_rag.sufficiency.contracts import ExactNonBlankStr
 
 RECOVERY_REWRITE_PROMPT_V1 = "recovery-query-rewrite-v1"
 CONDITIONAL_RECOVERY_REWRITE_PROMPT_V1 = "conditional-recovery-rewrite-v1"
+CATALOG_CONDITIONAL_RECOVERY_REWRITE_PROMPT_V1 = (
+    "catalog-conditional-recovery-rewrite-v1"
+)
 RECOVERY_REWRITE_OUTPUT_V1 = "recovery-rewrite-output-v1"
 RECOVERY_REWRITER_ADAPTER_V1 = "openai-compatible-recovery-rewriter-v1"
 
@@ -63,7 +66,9 @@ class RecoveryRewriteProvenanceV1(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     prompt_contract: Literal[
-        "recovery-query-rewrite-v1", "conditional-recovery-rewrite-v1"
+        "recovery-query-rewrite-v1",
+        "conditional-recovery-rewrite-v1",
+        "catalog-conditional-recovery-rewrite-v1",
     ] = RECOVERY_REWRITE_PROMPT_V1
     output_contract: Literal["recovery-rewrite-output-v1"] = RECOVERY_REWRITE_OUTPUT_V1
     adapter_contract: ExactNonBlankStr

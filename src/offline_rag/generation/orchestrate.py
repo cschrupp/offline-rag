@@ -38,6 +38,7 @@ from offline_rag.recovery.rewrite_config_hash import (
     build_conditional_recovery_rewriter_config_hash,
 )
 from offline_rag.recovery.rewrite_contracts import (
+    CATALOG_CONDITIONAL_RECOVERY_REWRITE_PROMPT_V1,
     CONDITIONAL_RECOVERY_REWRITE_PROMPT_V1,
     RecoveryRewriteError,
     RecoveryRewriter,
@@ -147,12 +148,14 @@ class GroundedAnswerOrchestrator:
         lexical_index_id: str | None = None,
         chunk_set_id: str | None = None,
         corpus_id: str | None = None,
+        snapshot_id: str | None = None,
         document_ids: frozenset[str] | None = None,
         checkpoint: Callable[[str], None] | None = None,
         remaining_seconds: Callable[[], float] | None = None,
         provider_invocation_started: Callable[[], None] | None = None,
         provider_correlation_id: str | None = None,
         attempt_observer: Callable[[GenerationAttemptEventV1], None] | None = None,
+        semantic_catalog_provider: Callable[[], dict[str, object]] | None = None,
         product_v2: bool = False,
     ) -> GroundedAnswerResult:
         """Legacy single-query entrypoint; delegates to shared core (A2-D05a)."""
@@ -169,12 +172,14 @@ class GroundedAnswerOrchestrator:
             lexical_index_id=lexical_index_id,
             chunk_set_id=chunk_set_id,
             corpus_id=corpus_id,
+            snapshot_id=snapshot_id,
             document_ids=document_ids,
             checkpoint=checkpoint,
             remaining_seconds=remaining_seconds,
             provider_invocation_started=provider_invocation_started,
             provider_correlation_id=provider_correlation_id,
             attempt_observer=attempt_observer,
+            semantic_catalog_provider=semantic_catalog_provider,
             product_v2=product_v2,
         )
 
@@ -192,12 +197,14 @@ class GroundedAnswerOrchestrator:
         lexical_index_id: str | None = None,
         chunk_set_id: str | None = None,
         corpus_id: str | None = None,
+        snapshot_id: str | None = None,
         document_ids: frozenset[str] | None = None,
         checkpoint: Callable[[str], None] | None = None,
         remaining_seconds: Callable[[], float] | None = None,
         provider_invocation_started: Callable[[], None] | None = None,
         provider_correlation_id: str | None = None,
         attempt_observer: Callable[[GenerationAttemptEventV1], None] | None = None,
+        semantic_catalog_provider: Callable[[], dict[str, object]] | None = None,
         product_v2: bool = False,
     ) -> GroundedAnswerResult:
         """Shared grounded core: retrieval_question for assembly; answer_intent for generation."""
@@ -226,6 +233,8 @@ class GroundedAnswerOrchestrator:
                 except AttributeError:
                     pass
                 raise
+
+        catalog_attempt_provenance: dict[str, object] = {}
 
         def observe_attempt(
             *,
@@ -282,12 +291,26 @@ class GroundedAnswerOrchestrator:
                     else None
                 ),
                 rewrite_prompt_contract=(
-                    CONDITIONAL_RECOVERY_REWRITE_PROMPT_V1
+                    (
+                        CATALOG_CONDITIONAL_RECOVERY_REWRITE_PROMPT_V1
+                        if recovery_settings.rewriter.catalog_aware_query_rewrite
+                        else CONDITIONAL_RECOVERY_REWRITE_PROMPT_V1
+                    )
                     if role == "recovery"
                     else None
                 ),
                 rewriter_model=(
                     recovery_settings.rewriter.model if role == "recovery" else None
+                ),
+                semantic_catalog_id=catalog_attempt_provenance.get("catalog_id"),
+                semantic_catalog_snapshot_id=catalog_attempt_provenance.get(
+                    "snapshot_id"
+                ),
+                semantic_catalog_document_count=catalog_attempt_provenance.get(
+                    "catalog_document_count"
+                ),
+                rewrite_input_tokens=catalog_attempt_provenance.get(
+                    "catalog_input_tokens"
                 ),
                 failure_stage=failure_stage,
                 failure_class=failure_class,
@@ -318,6 +341,14 @@ class GroundedAnswerOrchestrator:
         ):
             raise GroundedAnswerError(
                 "experimental recovery requires an admitted scope and deadline"
+            )
+        if (
+            strategy is not None
+            and recovery_settings.rewriter.catalog_aware_query_rewrite
+            and (semantic_catalog_provider is None or snapshot_id is None)
+        ):
+            raise GroundedAnswerError(
+                "catalog-aware recovery requires a snapshot-bound workspace scope"
             )
 
         def assemble(**options):
@@ -653,6 +684,47 @@ class GroundedAnswerOrchestrator:
                 except AttributeError:
                     pass
                 raise
+            catalog_arguments: dict[str, object] = {}
+            if recovery_settings.rewriter.catalog_aware_query_rewrite:
+                if semantic_catalog_provider is None:
+                    recovery_block["skip_reason"] = "catalog_scope_unavailable"
+                else:
+                    try:
+                        catalog_context = semantic_catalog_provider()
+                        required_catalog_keys = {
+                            "catalog_metadata",
+                            "catalog_id",
+                            "snapshot_id",
+                            "catalog_document_count",
+                        }
+                        if not required_catalog_keys.issubset(catalog_context):
+                            raise ValueError("catalog context is incomplete")
+                        if catalog_context["snapshot_id"] != snapshot_id:
+                            raise ValueError("catalog context snapshot mismatch")
+                        if type(catalog_context["catalog_document_count"]) is not int:
+                            raise ValueError("catalog document count is invalid")
+                        catalog_arguments = catalog_context
+                        recovery_block["semantic_catalog_id"] = catalog_context[
+                            "catalog_id"
+                        ]
+                        recovery_block["semantic_catalog_snapshot_id"] = (
+                            catalog_context["snapshot_id"]
+                        )
+                        recovery_block["semantic_catalog_document_count"] = (
+                            catalog_context["catalog_document_count"]
+                        )
+                        catalog_attempt_provenance.update(
+                            {
+                                "catalog_id": catalog_context["catalog_id"],
+                                "snapshot_id": catalog_context["snapshot_id"],
+                                "catalog_document_count": catalog_context[
+                                    "catalog_document_count"
+                                ],
+                            }
+                        )
+                    except Exception as exc:  # noqa: BLE001 - optional metadata fails closed
+                        recovery_block["skip_reason"] = "catalog_metadata_unavailable"
+                        recovery_block["catalog_failure_class"] = type(exc).__name__
             budget = remaining_seconds()
             if budget < 10:
                 recovery_block["skip_reason"] = "insufficient_remaining_budget"
@@ -666,6 +738,19 @@ class GroundedAnswerOrchestrator:
                     failure_stage="rewrite_skipped",
                     failure_class="insufficient_remaining_budget",
                 )
+            elif recovery_block.get("skip_reason") is not None:
+                recovery_block["rewrite_latency_ms"] = int(
+                    (time.perf_counter() - rewrite_started) * 1000
+                )
+                observe_attempt(
+                    attempt_id=recovery_block["attempt_id"],
+                    role="recovery",
+                    retrieval_query=retrieval_q,
+                    context=None,
+                    rewrite_latency_ms=recovery_block["rewrite_latency_ms"],
+                    failure_stage="catalog_metadata",
+                    failure_class=str(recovery_block["skip_reason"]),
+                )
             else:
                 rewriter = OpenAICompatibleRecoveryRewriter(self.settings)
                 try:
@@ -674,7 +759,14 @@ class GroundedAnswerOrchestrator:
                         retrieval_q,
                         budget,
                         attempt_id=recovery_block["attempt_id"],
+                        **catalog_arguments,
                     ).strip()
+                    rewrite_catalog_provenance = getattr(
+                        rewriter, "last_catalog_provenance", {}
+                    )
+                    if isinstance(rewrite_catalog_provenance, dict):
+                        recovery_block.update(rewrite_catalog_provenance)
+                        catalog_attempt_provenance.update(rewrite_catalog_provenance)
                     recovery_block["rewrite_latency_ms"] = int(
                         (time.perf_counter() - rewrite_started) * 1000
                     )

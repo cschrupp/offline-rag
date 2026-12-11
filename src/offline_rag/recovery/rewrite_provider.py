@@ -9,6 +9,7 @@ from typing import Any
 import httpx
 from pydantic import ValidationError
 
+from offline_rag.chunking.tokenize import TiktokenTokenCounter
 from offline_rag.config.models import AppSettings
 from offline_rag.core.ids import DIRECT_OUTPUT_V1
 from offline_rag.core.network_policy import destination_satisfies_policy_no_dns
@@ -26,6 +27,7 @@ from offline_rag.recovery.rewrite_contracts import (
     RecoveryRewriteProvenanceV1,
 )
 from offline_rag.recovery.rewrite_prompt import (
+    build_catalog_conditional_recovery_rewrite_messages,
     build_conditional_recovery_rewrite_messages,
     build_recovery_rewrite_messages,
 )
@@ -141,6 +143,7 @@ class OpenAICompatibleRecoveryRewriter:
         headers = _auth_headers(rewriter.api_key)
         self._client = client or httpx.Client(timeout=timeout, headers=headers)
         self.rewrite_calls = 0
+        self.last_catalog_provenance: dict[str, Any] = {}
 
     def close(self) -> None:
         if self._owned_client:
@@ -187,9 +190,55 @@ class OpenAICompatibleRecoveryRewriter:
         remaining_seconds: float,
         *,
         attempt_id: str | None = None,
+        catalog_metadata: str | None = None,
+        catalog_id: str | None = None,
+        snapshot_id: str | None = None,
+        catalog_document_count: int | None = None,
     ) -> str:
-        """Produce one retrieval query without document text or answer history."""
-        messages = build_conditional_recovery_rewrite_messages(question)
+        """Produce one retrieval query, optionally grounded in scoped catalog metadata."""
+        rewriter_settings = self.settings.retrieval_recovery.rewriter
+        catalog_provenance: dict[str, Any] = {}
+        if rewriter_settings.catalog_aware_query_rewrite:
+            if not all((catalog_metadata, catalog_id, snapshot_id)):
+                raise RecoveryRewriteError(
+                    "catalog-aware rewriting requires bound source metadata",
+                    failure_reason="catalog_metadata_unavailable",
+                )
+            messages = build_catalog_conditional_recovery_rewrite_messages(
+                question, catalog_metadata or ""
+            )
+            counter = TiktokenTokenCounter(
+                encoding=self.settings.chunking.tokenizer.encoding,
+                artifacts_path=self.settings.paths.tokenizer_artifacts,
+            )
+            serialized_messages = "\n".join(
+                f"{message['role']}\n{message['content']}" for message in messages
+            )
+            try:
+                input_tokens = counter.count(serialized_messages)
+            except Exception as exc:
+                raise RecoveryRewriteError(
+                    "catalog-aware rewrite tokenizer is unavailable",
+                    failure_reason="catalog_tokenizer_unavailable",
+                ) from exc
+            if input_tokens > rewriter_settings.catalog_input_token_budget:
+                raise RecoveryRewriteError(
+                    "catalog-aware rewrite exceeds its configured input token budget",
+                    failure_reason="prompt_budget_exceeded",
+                )
+            catalog_provenance = {
+                "catalog_id": catalog_id,
+                "snapshot_id": snapshot_id,
+                "catalog_document_count": catalog_document_count,
+                "catalog_input_tokens": input_tokens,
+            }
+        else:
+            if catalog_metadata is not None:
+                raise RecoveryRewriteError(
+                    "catalog metadata supplied to a non-catalog rewrite contract",
+                    failure_reason="configuration_error",
+                )
+            messages = build_conditional_recovery_rewrite_messages(question)
         output, _ = self._rewrite(
             messages,
             remaining_seconds=remaining_seconds,
@@ -198,6 +247,7 @@ class OpenAICompatibleRecoveryRewriter:
                 self.settings
             ),
         )
+        self.last_catalog_provenance = catalog_provenance
         return output.rewritten_query
 
     def _rewrite(

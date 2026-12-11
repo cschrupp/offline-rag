@@ -63,6 +63,7 @@ class _SnapshotQueryRuntimeEntry:
         provider_correlation_id: str | None = None,
         attempt_observer: Callable[[GenerationAttemptEventV1], None] | None = None,
         document_ids: frozenset[str] | None = None,
+        semantic_catalog_provider: Callable[[], dict[str, Any]] | None = None,
     ) -> GroundedAnswerResult:
         if self.closed:
             raise AppError(ErrorCode.RUNTIME_NOT_READY)
@@ -85,6 +86,7 @@ class _SnapshotQueryRuntimeEntry:
             "lexical_index_id": binding.lexical_index_id,
             "chunk_set_id": binding.chunk_set_id,
             "corpus_id": binding.corpus_id,
+            "snapshot_id": binding.snapshot_id,
             "document_ids": document_ids,
             "checkpoint": checkpoint,
             "remaining_seconds": remaining_seconds,
@@ -94,6 +96,8 @@ class _SnapshotQueryRuntimeEntry:
         }
         if attempt_observer is not None:
             execution["attempt_observer"] = attempt_observer
+        if semantic_catalog_provider is not None:
+            execution["semantic_catalog_provider"] = semantic_catalog_provider
         return self.orchestrator.run_grounded_query_core(
             **execution,
         )

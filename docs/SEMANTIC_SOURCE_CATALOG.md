@@ -1,7 +1,7 @@
 # Semantic source catalog and corpus-aware retrieval recovery (SSC01–SSC05)
 
 **Recorded:** 2026-12-10
-**Status:** Human-prioritized next retrieval-quality roadmap item; planning only.
+**Status:** SSC02–SSC04 implementation in progress on the authorized research branch. Runtime use, live inference, corpus reindexing, and retrieval promotion remain gated.
 **Related work:** `seneca-4ip` (SSC01–SSC05; discovered from `seneca-cw2` candidate recall and `seneca-8yh` observability). SSC01–SSC05 are workstream identifiers, not separate Beads issue IDs.
 **Inspected research revision:** `5a43e68474115e4ae29ba691a28bce54209bfe1c` on `research/conditional-retrieval-recovery`.
 
@@ -13,13 +13,17 @@ The subsequent isolated conditional R2 demonstration exercised one automatic rew
 
 The Human's proposal is to enrich documents once at ingestion, reuse that enrichment to improve indexing, and give the recovery rewriter metadata from **all authorized selected sources** so its reformulation is informed by the actual library rather than generic language-model associations.
 
-This is the next retrieval-quality workstream after the outstanding conditional-recovery product-trace regression is closed and the bounded existing-metadata audit is recorded. It does not block independent Guided Scientific Workflow closeout (`seneca-mal`) or model-free expert packaging (`seneca-7yk`). Local inference residency/performance (`seneca-opd`) and the existing recovery scientific gate remain separate. No implementation, live model execution, reingestion, index rebuild, promotion, or production setting change is authorized by this roadmap registration.
+The Human authorized SSC02–SSC04 implementation after conditional-recovery stabilization and the SSC01 metadata audit. The implementation must remain separate from Guided Scientific Workflow closeout (`seneca-mal`) and model-free expert packaging (`seneca-7yk`). Local inference residency/performance (`seneca-opd`) and the existing recovery scientific gate remain separate. This authorization does not authorize live model execution, existing-corpus reingestion, index rebuild, recovery activation, promotion, or production setting changes.
 
 ## 2. Existing seams and first task (SSC01)
 
 At the inspected revision, `ingestion/docling_parser.py` derives the PDF document title from the file stem and records parser provenance. `domain/documents.py` carries document/chunk metadata, section paths, page locators and parent/child identity. `dense/text.py`, `lexical/text.py` and `retrieval/ranking_text.py` implement plain text and the existing `title-section-text-v1` ranking envelope. `config/base.yaml` defaults to plain indexing in both branches; `config/experiments/title_section_ranking.yaml` is an existing metadata-aware experiment. The technical lexical analyzer does not expand acronyms or synonyms. These are repository observations, not a claim about the effective representation of a particular published snapshot.
 
-The bounded, read-only audit is recorded below. It used existing revision-10 artifacts and prior QDI evidence; it did not rerun retrieval or inference. SSC01 is complete within this audit scope. SSC02–SSC05 remain planning items and are not implementation authority.
+The bounded, read-only audit is recorded below. It used existing revision-10 artifacts and prior QDI evidence; it did not rerun retrieval or inference. SSC01 is complete within this audit scope.
+
+### Authorized implementation boundary
+
+The research branch adds deterministic ingestion-time profiles, snapshot-bound catalog persistence and inspection, and an opt-in catalog-aware R2 rewriter. The default recovery configuration remains disabled, raw-query-v1 remains unchanged, and existing published indexes are untouched. Generated semantic summaries and semantic ranking-text enrichment are not represented as complete merely because their schema fields exist: generated fields remain unavailable until a separately authorized inference qualification, and enriched index text remains deferred until corpus-aware rewriting is qualified with unchanged passage indexes. No live inference or corpus reindexing is part of the present work.
 
 ### SSC01 read-only metadata assessment — 2026-12-10
 
@@ -37,7 +41,7 @@ The passage itself identifies the 3218 MReX tool; says highly conductive borehol
 
 ## 3. Ingestion-time semantic profiles (SSC02)
 
-Create a reusable, versioned semantic profile for each source version, separate from the immutable source bytes and parsed source evidence. Capture both compact discovery metadata and detailed content metadata, not merely a flat list of tags. Enrichment should scale with document length, structure and subject complexity; do not impose a single tiny summary on an extensive technical manual or generate a long repetitive profile for a brief bulletin.
+Create a reusable, versioned semantic profile for each source version, separate from the immutable source bytes and parsed source evidence. Capture both compact discovery metadata and detailed content metadata, not merely a flat list of tags. Enrichment should scale with document length, structure and subject complexity; do not impose a single tiny summary on an extensive technical manual or generate a long repetitive profile for a brief bulletin. The current deterministic tranche records parsed structure and literal terminology with explicit provenance; generated summaries and section descriptions remain `unavailable` until inference is separately authorized and qualified.
 
 | Field | Intended contents and constraints |
 | --- | --- |

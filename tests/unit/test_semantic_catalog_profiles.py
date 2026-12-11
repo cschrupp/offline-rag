@@ -1,0 +1,319 @@
+import json
+from datetime import UTC, datetime
+from types import SimpleNamespace
+
+from offline_rag.app.workspace.semantic_catalog import (
+    build_scoped_rewrite_catalog_metadata,
+    load_or_build_semantic_catalog,
+)
+from offline_rag.chunking.tokenize import TiktokenTokenCounter
+from offline_rag.config.models import AppSettings, PathSettings
+from offline_rag.core.ids import artifact_bytes_hash
+from offline_rag.domain.blocks import ContentBlock, ContentType, ParsedDocument
+from offline_rag.domain.corpus import CorpusDocumentEntry, CorpusManifest
+from offline_rag.domain.documents import Document
+from offline_rag.ingestion.persistence import (
+    processed_artifact_relpath,
+    write_parsed_document,
+)
+from offline_rag.ingestion.semantic_catalog import (
+    SemanticCatalogStore,
+    build_semantic_source_profile,
+)
+
+
+def _parsed_document() -> ParsedDocument:
+    document_id = "doc_" + "a" * 64
+    blocks = [
+        ContentBlock(
+            id="b0",
+            document_id=document_id,
+            order=0,
+            content_type=ContentType.HEADING,
+            text="Contents",
+            section_path=["Contents"],
+            page_number=1,
+        ),
+        ContentBlock(
+            id="b1",
+            document_id=document_id,
+            order=1,
+            content_type=ContentType.TEXT,
+            text="MReX operations ................................ 64",
+            page_number=1,
+        ),
+        ContentBlock(
+            id="b2",
+            document_id=document_id,
+            order=2,
+            content_type=ContentType.HEADING,
+            text="MReX operations",
+            section_path=["MReX operations"],
+            page_number=64,
+        ),
+        ContentBlock(
+            id="b3",
+            document_id=document_id,
+            order=3,
+            content_type=ContentType.TEXT,
+            text="NMR (nuclear magnetic resonance) measurements use SNR.",
+            section_path=["MReX operations"],
+            page_number=64,
+        ),
+    ]
+    return ParsedDocument(
+        document=Document(
+            document_id=document_id,
+            source_uri="MReX.pdf",
+            title="MReX",
+            content_hash="a" * 64,
+            ingested_at=datetime(2026, 12, 10, tzinfo=UTC),
+            parser_version="test-v1",
+        ),
+        blocks=blocks,
+        parser_name="test",
+        parser_version="test-v1",
+        parsed_artifact_id="parsed_" + "b" * 64,
+        parse_config_hash="cfg_" + "c" * 64,
+    )
+
+
+def test_profile_keeps_explicit_structure_distinct_from_generated_fields():
+    profile = build_semantic_source_profile(_parsed_document())
+
+    assert profile.fields["table_of_contents"].status == "explicit"
+    assert (
+        profile.fields["table_of_contents"]
+        .value[0]["text"]
+        .startswith("MReX operations")
+    )
+    assert profile.fields["sections"].status == "derived"
+    assert profile.fields["executive_summary"].status == "unavailable"
+    assert profile.fields["detailed_summary"].status == "unavailable"
+    assert profile.fields["acronyms"].value == [
+        {
+            "spelling": "NMR",
+            "expansion": "nuclear magnetic resonance",
+            "source_block_ids": ["b3"],
+        }
+    ]
+    assert profile.fields["technical_identifiers"].status == "derived"
+    assert (
+        profile.fields["technical_identifiers"].value[0]["definition_status"]
+        == "unknown"
+    )
+
+
+def test_profile_identity_is_bound_to_parse_and_enrichment_contract():
+    parsed = _parsed_document()
+    first = build_semantic_source_profile(parsed)
+    changed_parse = parsed.model_copy(update={"parse_config_hash": "cfg_" + "d" * 64})
+
+    assert build_semantic_source_profile(changed_parse).profile_id != first.profile_id
+
+
+def test_profile_extracts_lexical_candidates_with_explicit_provenance():
+    parsed = _parsed_document()
+    block = parsed.blocks[3].model_copy(
+        update={
+            "text": (
+                "NMR (nuclear magnetic resonance) is also known as magnetic resonance "
+                "measurement. MReX provides measurements."
+            )
+        }
+    )
+    profile = build_semantic_source_profile(
+        parsed.model_copy(update={"blocks": [*parsed.blocks[:3], block]})
+    )
+
+    assert profile.fields["acronyms"].status == "derived"
+    assert profile.fields["acronyms"].value[0]["spelling"] == "NMR"
+    assert profile.fields["acronyms"].value[0]["source_block_ids"] == ["b3"]
+    alternatives = profile.fields["alternative_terminology"]
+    assert alternatives.status == "explicit"
+    assert alternatives.value[0]["alternative_phrase"] == (
+        "magnetic resonance measurement"
+    )
+    assert alternatives.value[0]["source_block_ids"] == ["b3"]
+    assert profile.fields["keywords"].status == "derived"
+    assert profile.fields["named_entities"].status == "derived"
+    assert "unverified" in profile.fields["named_entities"].note
+
+
+def test_profile_store_reuses_same_content_addressed_profile(tmp_path):
+    profile = build_semantic_source_profile(_parsed_document())
+    store = SemanticCatalogStore(tmp_path / "processed", tmp_path / "workspaces")
+
+    first = store.save_profile(profile)
+    second = store.save_profile(build_semantic_source_profile(_parsed_document()))
+
+    assert first.profile_id == second.profile_id
+    assert store.load_profile(profile.profile_id).profile_id == profile.profile_id
+
+
+def test_profile_store_rejects_modified_fields(tmp_path):
+    profile = build_semantic_source_profile(_parsed_document())
+    store = SemanticCatalogStore(tmp_path / "processed", tmp_path / "workspaces")
+    store.save_profile(profile)
+    path = store.profile_root / f"{profile.profile_id}.json"
+    payload = profile.model_dump(mode="json")
+    payload["fields"]["source_title"]["value"] = "altered"
+    path.write_text(json.dumps(payload), encoding="utf-8")
+
+    assert store.load_profile(profile.profile_id) is None
+
+
+def test_catalog_is_bound_to_snapshot_and_checksum_verified_artifacts(
+    tmp_path, monkeypatch
+):
+    from offline_rag.app.publication import ProductPublicationRegistry
+
+    parsed = _parsed_document()
+    processed = tmp_path / "processed"
+    artifact_path, artifact_hash = write_parsed_document(processed, parsed)
+    entry = CorpusDocumentEntry(
+        document_id=parsed.document.document_id,
+        source_path="MReX.pdf",
+        source_name="MReX.pdf",
+        source_content_hash=parsed.document.content_hash,
+        source_size_bytes=512,
+        source_media_type="application/pdf",
+        parser_name="test",
+        parser_version="test-v1",
+        block_count=len(parsed.blocks),
+        processed_artifact=processed_artifact_relpath(parsed.parsed_artifact_id),
+        processed_artifact_hash=artifact_hash,
+        parsed_artifact_id=parsed.parsed_artifact_id,
+        parse_config_hash=parsed.parse_config_hash,
+    )
+    corpus_manifest = CorpusManifest(
+        corpus_id="corpus_test",
+        corpus_hash="hash",
+        created_at=datetime(2026, 12, 10, tzinfo=UTC),
+        config_hash="cfg_test",
+        documents=[entry],
+    )
+    settings = AppSettings(
+        paths=PathSettings(
+            processed=processed,
+            corpora=tmp_path / "corpora",
+            workspaces=tmp_path / "workspaces",
+        )
+    )
+    workspace_id = "ws_" + "d" * 32
+    snapshot_id = "snap_" + "e" * 64
+    snapshot_dir = settings.paths.corpora / "corpus_test" / "product" / "snapshots"
+    snapshot_dir.mkdir(parents=True)
+    (snapshot_dir / f"{snapshot_id}.json").write_text("{}", encoding="utf-8")
+    monkeypatch.setattr(
+        ProductPublicationRegistry,
+        "resolve_snapshot",
+        lambda self, _corpus, _snapshot: SimpleNamespace(
+            corpus_manifest=corpus_manifest
+        ),
+    )
+
+    catalog, profiles = load_or_build_semantic_catalog(
+        settings,
+        workspace_id=workspace_id,
+        corpus_name="corpus_test",
+        snapshot_id=snapshot_id,
+    )
+
+    assert catalog.workspace_id == workspace_id
+    assert catalog.snapshot_id == snapshot_id
+    assert catalog.sources[0].profile_status == "available"
+    assert (
+        catalog.sources[0].profile_id
+        == profiles[parsed.document.document_id].profile_id
+    )
+
+    # The immutable source artifact remains untouched and the profile is derived.
+    assert artifact_bytes_hash(artifact_path.read_bytes()) == artifact_hash
+
+
+def test_rewrite_catalog_is_snapshot_and_scope_bound_and_token_bounded(
+    tmp_path, monkeypatch
+):
+    from offline_rag.app.publication import ProductPublicationRegistry
+
+    parsed = _parsed_document()
+    processed = tmp_path / "processed"
+    _artifact_path, artifact_hash = write_parsed_document(processed, parsed)
+    entry = CorpusDocumentEntry(
+        document_id=parsed.document.document_id,
+        source_path="MReX.pdf",
+        source_name="MReX.pdf",
+        source_content_hash=parsed.document.content_hash,
+        source_size_bytes=512,
+        source_media_type="application/pdf",
+        parser_name="test",
+        parser_version="test-v1",
+        block_count=len(parsed.blocks),
+        processed_artifact=processed_artifact_relpath(parsed.parsed_artifact_id),
+        processed_artifact_hash=artifact_hash,
+        parsed_artifact_id=parsed.parsed_artifact_id,
+        parse_config_hash=parsed.parse_config_hash,
+    )
+    manifest = CorpusManifest(
+        corpus_id="corpus_test",
+        corpus_hash="hash",
+        created_at=datetime(2026, 12, 10, tzinfo=UTC),
+        config_hash="cfg_test",
+        documents=[entry],
+    )
+    workspace_id = "ws_" + "d" * 32
+    snapshot_id = "snap_" + "e" * 64
+    settings = AppSettings(
+        paths=PathSettings(
+            processed=processed,
+            corpora=tmp_path / "corpora",
+            workspaces=tmp_path / "workspaces",
+            tokenizer_artifacts=tmp_path / "tokenizers",
+        )
+    )
+    snapshot_dir = settings.paths.corpora / "corpus_test" / "product" / "snapshots"
+    snapshot_dir.mkdir(parents=True)
+    (snapshot_dir / f"{snapshot_id}.json").write_text("{}", encoding="utf-8")
+    monkeypatch.setattr(
+        ProductPublicationRegistry,
+        "resolve_snapshot",
+        lambda self, _corpus, _snapshot: SimpleNamespace(corpus_manifest=manifest),
+    )
+    monkeypatch.setattr(
+        TiktokenTokenCounter, "count", lambda _self, text: len(text.split())
+    )
+
+    metadata, catalog_id = build_scoped_rewrite_catalog_metadata(
+        settings,
+        workspace_id=workspace_id,
+        corpus_name="corpus_test",
+        snapshot_id=snapshot_id,
+        document_ids=frozenset({parsed.document.document_id}),
+        question="Where is MReX described?",
+        token_budget=500,
+    )
+    payload = json.loads(metadata)
+    assert payload["catalog_id"] == catalog_id
+    assert payload["snapshot_id"] == snapshot_id
+    assert [row["source_id"] for row in payload["sources"]] == [
+        parsed.document.document_id
+    ]
+    assert payload["sources"][0]["metadata"]
+    assert "where is MReX described" not in metadata
+    assert "NMR (nuclear magnetic resonance) measurements use SNR." not in metadata
+
+    try:
+        build_scoped_rewrite_catalog_metadata(
+            settings,
+            workspace_id=workspace_id,
+            corpus_name="corpus_test",
+            snapshot_id=snapshot_id,
+            document_ids=frozenset({"doc_" + "f" * 64}),
+            question="question",
+            token_budget=500,
+        )
+    except ValueError as exc:
+        assert "source scope" in str(exc)
+    else:
+        raise AssertionError("out-of-snapshot source scope was accepted")

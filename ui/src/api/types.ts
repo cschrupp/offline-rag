@@ -32,6 +32,34 @@ export type SourceListResponse = {
   sources: Source[];
 };
 
+export type SemanticProfileField = {
+  status: "explicit" | "derived" | "unknown" | "unavailable";
+  value: unknown;
+  source_block_ids: string[];
+  note?: string | null;
+};
+
+export type SemanticSourceProfile = {
+  schema_version: string;
+  profile_id: string;
+  document_id: string;
+  content_hash: string;
+  parsed_artifact_id: string;
+  parse_config_hash: string;
+  enrichment_contract: string;
+  created_at: string;
+  fields: Record<string, SemanticProfileField>;
+};
+
+export type SourceSemanticProfileResponse = {
+  snapshot_id: string;
+  catalog_id: string;
+  source_id: string;
+  version: number;
+  profile_status: "available" | "missing" | "invalid";
+  profile: SemanticSourceProfile | null;
+};
+
 export type OperationStatus =
   | "pending"
   | "preparing"

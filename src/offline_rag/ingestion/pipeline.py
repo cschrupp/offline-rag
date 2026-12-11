@@ -49,6 +49,10 @@ from offline_rag.ingestion.persistence import (
     write_corpus_state,
     write_parsed_document,
 )
+from offline_rag.ingestion.semantic_catalog import (
+    SemanticCatalogStore,
+    build_semantic_source_profile,
+)
 from offline_rag.ingestion.text_parser import TextParser
 
 ParserFactory = Callable[[], object]
@@ -263,9 +267,7 @@ def run_ingestion(
                 if trusted_identities is not None:
                     identity = trusted_identities.get(source.source_path)
                     if not isinstance(identity, SourceIdentity):
-                        raise InternalIngestionError(
-                            "trusted source identity missing"
-                        )
+                        raise InternalIngestionError("trusted source identity missing")
                     doc_id = identity.document_id
                     content_hash = identity.content_hash
                     if (
@@ -333,7 +335,9 @@ def run_ingestion(
                     for warning in reused[0].warnings
                 )
             ):
-                raise DocumentIngestionError("published non-searchable artifact failed verification")
+                raise DocumentIngestionError(
+                    "published non-searchable artifact failed verification"
+                )
             if reused is not None:
                 parsed, artifact_hash = reused
                 if published_empty is None:
@@ -392,6 +396,18 @@ def run_ingestion(
                 content_hash=content_hash,
                 artifact_hash=artifact_hash,
             )
+            semantic_profile_status = "available"
+            semantic_profile_failure: str | None = None
+            try:
+                catalog_store = SemanticCatalogStore(
+                    settings.paths.processed, settings.paths.workspaces
+                )
+                catalog_store.save_profile(build_semantic_source_profile(parsed))
+            except Exception as exc:
+                # Enrichment is derived metadata. A profile failure must not
+                # invalidate otherwise usable source evidence or publication.
+                semantic_profile_status = "unavailable"
+                semantic_profile_failure = type(exc).__name__
             prior = previous_sources.get(source.source_path)
             if prior is None:
                 # New path; may still be content reuse.
@@ -431,6 +447,14 @@ def run_ingestion(
                     warnings=parsed.warnings,
                     duration_ms=duration,
                     processed_artifact=entry.processed_artifact,
+                    metadata={
+                        "semantic_profile_status": semantic_profile_status,
+                        **(
+                            {"semantic_profile_failure_class": semantic_profile_failure}
+                            if semantic_profile_failure
+                            else {}
+                        ),
+                    },
                 )
             )
             report_document_phase(
@@ -545,7 +569,9 @@ def run_ingestion(
             files_added=added,
             files_updated=updated,
             files_unchanged=unchanged,
-            files_failed=sum(1 for item in file_results if item.status == FileIngestionStatus.FAILED),
+            files_failed=sum(
+                1 for item in file_results if item.status == FileIngestionStatus.FAILED
+            ),
             files_warned=warned,
             blocks_total=blocks_total,
             unsupported_files_skipped=skipped,
@@ -596,7 +622,9 @@ def run_ingestion(
                     "parse_config_hash": entry.parse_config_hash,
                     "processed_artifact_hash": entry.processed_artifact_hash,
                 }
-                for entry in sorted(candidate_sources.values(), key=lambda e: e.document_id)
+                for entry in sorted(
+                    candidate_sources.values(), key=lambda e: e.document_id
+                )
             ],
         }
     )
@@ -636,19 +664,24 @@ def run_ingestion(
         )
         for entry in sorted(candidate_sources.values(), key=lambda e: e.source_path)
     ]
-    size_by_path = {item.source_path: item.absolute_path.stat().st_size for item in discovered}
+    size_by_path = {
+        item.source_path: item.absolute_path.stat().st_size for item in discovered
+    }
     prior_sizes: dict[str, int] = {}
     if previous is not None:
         try:
             from offline_rag.ingestion.persistence import load_corpus_manifest
 
-            prior_manifest_path = settings.paths.manifests / Path(previous.current_manifest).name
+            prior_manifest_path = (
+                settings.paths.manifests / Path(previous.current_manifest).name
+            )
             if prior_manifest_path.exists():
                 prior_manifest = load_corpus_manifest(prior_manifest_path)
                 prior_sizes = {
-                    doc.source_path: doc.source_size_bytes for doc in prior_manifest.documents
+                    doc.source_path: doc.source_size_bytes
+                    for doc in prior_manifest.documents
                 }
-        except (OSError, ValueError, TypeError):
+        except OSError, ValueError, TypeError:
             prior_sizes = {}
 
     documents = [
@@ -698,8 +731,18 @@ def run_ingestion(
 
     status = IngestionStatus.SUCCESS
     if previous is not None and _states_equivalent(
-        previous.model_copy(update={"updated_at": previous.updated_at, "created_at": previous.created_at}),
-        new_state.model_copy(update={"updated_at": previous.updated_at, "created_at": previous.created_at}),
+        previous.model_copy(
+            update={
+                "updated_at": previous.updated_at,
+                "created_at": previous.created_at,
+            }
+        ),
+        new_state.model_copy(
+            update={
+                "updated_at": previous.updated_at,
+                "created_at": previous.created_at,
+            }
+        ),
     ):
         status = IngestionStatus.NO_OP
     else:
@@ -710,7 +753,9 @@ def run_ingestion(
         ):
             status = IngestionStatus.NO_OP
         else:
-            write_corpus_state(corpus_state_path(settings.paths.corpora, name), new_state)
+            write_corpus_state(
+                corpus_state_path(settings.paths.corpora, name), new_state
+            )
 
     return IngestionReport(
         run_id=run_id,

@@ -15,6 +15,7 @@ import type {
   HealthReady,
   Operation,
   Source,
+  SourceSemanticProfileResponse,
   SourceListResponse,
   Workspace,
   WorkspaceQueryResponse,
@@ -545,4 +546,15 @@ export function getSourceVersionContent(params: {
     `/versions/${params.version}/content` +
     `?workspace_revision=${params.workspaceRevision}`;
   return fetchSourceBytes(path, params.signal);
+}
+
+export function getSourceSemanticProfile(params: {
+  workspaceId: string;
+  sourceId: string;
+  signal?: AbortSignal;
+}): Promise<SourceSemanticProfileResponse> {
+  return apiRequest<SourceSemanticProfileResponse>(
+    `/v1/workspaces/${encodeURIComponent(params.workspaceId)}/sources/${encodeURIComponent(params.sourceId)}/semantic-profile`,
+    { signal: params.signal },
+  );
 }

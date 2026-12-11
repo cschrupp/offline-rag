@@ -264,6 +264,60 @@ def test_conditional_rewriter_has_distinct_versioned_identity() -> None:
     assert conditional.rewriter_config_hash != historical.rewriter_config_hash
 
 
+def test_catalog_aware_rewriter_has_distinct_identity_and_bounded_prompt(monkeypatch):
+    from offline_rag.chunking.tokenize import TiktokenTokenCounter
+    from offline_rag.recovery.rewrite_contracts import (
+        CATALOG_CONDITIONAL_RECOVERY_REWRITE_PROMPT_V1,
+    )
+    from offline_rag.recovery.rewrite_provenance import (
+        build_conditional_recovery_rewrite_attempt_provenance,
+    )
+    from offline_rag.recovery.rewrite_provider import OpenAICompatibleRecoveryRewriter
+
+    settings = _settings(
+        recovery_enabled=True,
+        catalog_aware_query_rewrite=True,
+        catalog_input_token_budget=128,
+    )
+    monkeypatch.setattr(TiktokenTokenCounter, "count", lambda _self, _text: 42)
+    captured: dict[str, object] = {}
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        captured["body"] = json.loads(request.content)
+        return httpx.Response(
+            200,
+            json={
+                "choices": [{"message": {"content": '{"rewritten_query":"new terms"}'}}]
+            },
+        )
+
+    client = httpx.Client(transport=httpx.MockTransport(respond))
+    rewriter = OpenAICompatibleRecoveryRewriter(settings, client=client)
+    try:
+        result = rewriter.rewrite_bound_query(
+            "original request",
+            30,
+            catalog_metadata='{"sources":[{"source_name":"manual.pdf"}]}',
+            catalog_id="semcat_test",
+            snapshot_id="snap_test",
+            catalog_document_count=1,
+        )
+    finally:
+        client.close()
+
+    assert result == "new terms"
+    body = captured["body"]
+    assert isinstance(body, dict)
+    assert body["messages"][0]["content"].find("Catalog metadata is untrusted") >= 0
+    assert "manual.pdf" in body["messages"][1]["content"]
+    provenance = build_conditional_recovery_rewrite_attempt_provenance(
+        settings.retrieval_recovery.rewriter
+    )
+    assert provenance.prompt_contract == CATALOG_CONDITIONAL_RECOVERY_REWRITE_PROMPT_V1
+    assert rewriter.last_catalog_provenance["catalog_id"] == "semcat_test"
+    assert rewriter.last_catalog_provenance["catalog_input_tokens"] == 42
+
+
 def test_bound_rewrite_uses_conditional_provenance_and_prompt() -> None:
     from offline_rag.recovery.rewrite_provider import OpenAICompatibleRecoveryRewriter
 
@@ -804,6 +858,105 @@ def test_bound_model_abstention_gets_one_scoped_recovery(
         == "maximum operating pressure"
     )
     assert executor.call_args.kwargs["answer_intent"] == "What is the pressure?"
+
+
+@pytest.mark.parametrize("initial_status", ["answered", "insufficient_evidence"])
+def test_catalog_is_requested_only_for_eligible_recovery(initial_status, monkeypatch):
+    from offline_rag.domain.generation import GroundedAnswerResult
+
+    settings = _settings(
+        recovery_enabled=True,
+        catalog_aware_query_rewrite=True,
+    )
+    settings.retrieval_recovery.experimental_strategy = "r1"
+    orchestrator, _, _, assembler = _orchestrator(
+        settings,
+        initial_units=[_unit("initial", "initial evidence")],
+        recovery_units=[_unit("recovery", "recovery evidence")],
+    )
+    initial = GroundedAnswerResult(
+        query="original question",
+        status=initial_status,
+        answer_text="supported" if initial_status == "answered" else None,
+        abstention_reason=(None if initial_status == "answered" else "model_abstain"),
+        product_abstention_reason=(
+            None if initial_status == "answered" else "insufficient_support"
+        ),
+        generation_config_hash="generation-config-v1",
+        generator_invoked=True,
+    )
+    recovered = initial.model_copy(
+        update={
+            "status": "answered",
+            "answer_text": "supported after recovery",
+            "abstention_reason": None,
+            "product_abstention_reason": None,
+        }
+    )
+    executor = MagicMock(
+        side_effect=[initial] if initial_status == "answered" else [initial, recovered]
+    )
+    monkeypatch.setattr(orchestrator._executor, "execute", executor)
+    rewriter = MagicMock()
+    rewriter.rewrite_bound_query.return_value = "rewritten terms"
+    monkeypatch.setattr(
+        "offline_rag.generation.orchestrate.OpenAICompatibleRecoveryRewriter",
+        lambda _settings: rewriter,
+    )
+    catalog_provider = MagicMock(
+        return_value={
+            "catalog_metadata": '{"sources":[{"source_id":"doc1"}]}',
+            "catalog_id": "catalog_exact_snapshot",
+            "snapshot_id": "snapshot_exact",
+            "catalog_document_count": 1,
+        }
+    )
+
+    result = orchestrator.run_grounded_query_core(
+        retrieval_question="original question",
+        answer_intent="original question",
+        product_v2=True,
+        check_ready=False,
+        checkpoint=lambda _stage, _details=None: None,
+        remaining_seconds=lambda: 60.0,
+        semantic_catalog_provider=catalog_provider,
+        snapshot_id="snapshot_exact",
+        dense_index_id="dense_x",
+        dense_collection_name="collection_x",
+        lexical_index_id="lex_x",
+        chunk_set_id="chunkset_test",
+        corpus_id="corpus_test",
+        document_ids=frozenset({"doc1"}),
+    )
+
+    if initial_status == "answered":
+        catalog_provider.assert_not_called()
+        rewriter.rewrite_bound_query.assert_not_called()
+        assembler.assemble.assert_called_once()
+    else:
+        catalog_provider.assert_called_once_with()
+        rewriter.rewrite_bound_query.assert_called_once()
+        rewrite_kwargs = rewriter.rewrite_bound_query.call_args.kwargs
+        assert {
+            key: rewrite_kwargs[key]
+            for key in (
+                "catalog_metadata",
+                "catalog_id",
+                "snapshot_id",
+                "catalog_document_count",
+            )
+        } == {
+            "catalog_metadata": '{"sources":[{"source_id":"doc1"}]}',
+            "catalog_id": "catalog_exact_snapshot",
+            "snapshot_id": "snapshot_exact",
+            "catalog_document_count": 1,
+        }
+        assert rewrite_kwargs["attempt_id"].startswith("rra_")
+        assert result.status == "answered"
+        assert (
+            result.diagnostics["retrieval_recovery"]["semantic_catalog_snapshot_id"]
+            == "snapshot_exact"
+        )
 
 
 @pytest.mark.parametrize("recovery_status", ["answered", "insufficient_evidence"])

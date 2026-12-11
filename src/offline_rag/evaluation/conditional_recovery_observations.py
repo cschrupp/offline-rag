@@ -157,6 +157,10 @@ class ConditionalRecoveryAttemptObservationV1(BaseModel):
     rewriter_config_hash: str | None = None
     rewrite_prompt_contract: str | None = None
     rewriter_model: str | None = None
+    semantic_catalog_id: str | None = None
+    semantic_catalog_snapshot_id: str | None = None
+    semantic_catalog_document_count: int | None = Field(default=None, ge=0)
+    rewrite_input_tokens: int | None = Field(default=None, ge=0)
     failure_stage: str | None = None
     failure_class: str | None = None
 
@@ -399,6 +403,10 @@ class ConditionalRecoveryAttemptCollector:
             rewriter_config_hash=event.rewriter_config_hash,
             rewrite_prompt_contract=event.rewrite_prompt_contract,
             rewriter_model=event.rewriter_model,
+            semantic_catalog_id=event.semantic_catalog_id,
+            semantic_catalog_snapshot_id=event.semantic_catalog_snapshot_id,
+            semantic_catalog_document_count=event.semantic_catalog_document_count,
+            rewrite_input_tokens=event.rewrite_input_tokens,
             failure_stage=event.failure_stage,
             failure_class=event.failure_class,
         )

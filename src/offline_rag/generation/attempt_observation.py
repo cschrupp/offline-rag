@@ -35,5 +35,9 @@ class GenerationAttemptEventV1:
     rewriter_config_hash: str | None = None
     rewrite_prompt_contract: str | None = None
     rewriter_model: str | None = None
+    semantic_catalog_id: str | None = None
+    semantic_catalog_snapshot_id: str | None = None
+    semantic_catalog_document_count: int | None = None
+    rewrite_input_tokens: int | None = None
     failure_stage: str | None = None
     failure_class: str | None = None

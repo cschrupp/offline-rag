@@ -23,4 +23,15 @@ export const queryKeys = {
       params.version,
       params.workspaceRevision,
     ] as const,
+  sourceSemanticProfile: (params: {
+    workspaceId: string;
+    sourceId: string;
+    snapshotId: string;
+  }) =>
+    [
+      "source-semantic-profile",
+      params.workspaceId,
+      params.sourceId,
+      params.snapshotId,
+    ] as const,
 };

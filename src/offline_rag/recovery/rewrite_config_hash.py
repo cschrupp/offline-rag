@@ -7,11 +7,15 @@ from typing import Any
 from offline_rag.config.models import AppSettings, RecoveryRewriterSettings
 from offline_rag.core.ids import recovery_rewriter_config_hash
 from offline_rag.recovery.rewrite_contracts import (
+    CATALOG_CONDITIONAL_RECOVERY_REWRITE_PROMPT_V1,
     CONDITIONAL_RECOVERY_REWRITE_PROMPT_V1,
     RECOVERY_REWRITE_OUTPUT_V1,
     RECOVERY_REWRITE_PROMPT_V1,
 )
-from offline_rag.recovery.rewrite_prompt import conditional_recovery_prompt_sha256
+from offline_rag.recovery.rewrite_prompt import (
+    catalog_conditional_recovery_prompt_sha256,
+    conditional_recovery_prompt_sha256,
+)
 
 
 def build_recovery_rewriter_semantic_payload(
@@ -63,6 +67,22 @@ def build_conditional_recovery_rewriter_semantic_payload(
 ) -> dict[str, Any]:
     """Return the identity surface for the post-abstention rewrite contract."""
     payload = build_recovery_rewriter_semantic_payload(settings)
+    rewriter = (
+        settings.retrieval_recovery.rewriter
+        if isinstance(settings, AppSettings)
+        else settings
+    )
+    if rewriter.catalog_aware_query_rewrite:
+        payload.update(
+            {
+                "prompt_contract": CATALOG_CONDITIONAL_RECOVERY_REWRITE_PROMPT_V1,
+                "prompt_contract_literal": CATALOG_CONDITIONAL_RECOVERY_REWRITE_PROMPT_V1,
+                "prompt_template_sha256": catalog_conditional_recovery_prompt_sha256(),
+                "input_contract": "catalog-conditional-recovery-query-input-v1",
+                "catalog_input_token_budget": int(rewriter.catalog_input_token_budget),
+            }
+        )
+        return payload
     payload.update(
         {
             "prompt_contract": CONDITIONAL_RECOVERY_REWRITE_PROMPT_V1,

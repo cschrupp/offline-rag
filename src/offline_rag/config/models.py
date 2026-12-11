@@ -589,10 +589,12 @@ class RecoveryRewriterSettings(BaseModel):
     )
     approved_models: list[str] = Field(default_factory=list)
     prompt_contract: Literal["recovery-query-rewrite-v1"] = "recovery-query-rewrite-v1"
+    catalog_input_token_budget: PositiveInt = 1200
     output_contract: Literal["recovery-rewrite-output-v1"] = (
         "recovery-rewrite-output-v1"
     )
     network_policy: Literal["localhost_only", "private_network"] = "localhost_only"
+    catalog_aware_query_rewrite: bool = False
 
     @field_validator("temperature")
     @classmethod
@@ -625,7 +627,9 @@ class RecoveryRewriterSettings(BaseModel):
             f"approved_models={list(self.approved_models)!r}, "
             f"prompt_contract={self.prompt_contract!r}, "
             f"output_contract={self.output_contract!r}, "
-            f"network_policy={self.network_policy!r})"
+            f"network_policy={self.network_policy!r}, "
+            f"catalog_aware_query_rewrite={self.catalog_aware_query_rewrite!r}, "
+            f"catalog_input_token_budget={self.catalog_input_token_budget!r})"
         )
 
 

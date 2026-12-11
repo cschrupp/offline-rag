@@ -55,6 +55,10 @@ from offline_rag.app.workspace.lifecycle import SourceUpload, WorkspaceLifecycle
 from offline_rag.app.workspace.memory import MAX_TEXT, SemanticEmbed, WorkspaceMemory
 from offline_rag.app.workspace.models import ManagedOperationKind
 from offline_rag.app.workspace.mutation_ops import ManagedOperationStore
+from offline_rag.app.workspace.semantic_catalog import (
+    load_or_build_semantic_catalog,
+    semantic_catalog_view,
+)
 from offline_rag.app.workspace.source_content import (
     SourceContentPayload,
     load_active_source_content,
@@ -538,6 +542,75 @@ def get_source(request: Request, workspace_id: str, source_id: str) -> JSONRespo
     )
 
 
+@router.get("/v1/workspaces/{workspace_id}/semantic-catalog")
+def get_semantic_catalog(request: Request, workspace_id: str) -> dict[str, object]:
+    """Inspect the read-only semantic catalog for the current publication."""
+    runtime = _runtime(request)
+    runtime.require_ready()
+    record = WorkspaceStore(runtime.settings).get(workspace_id)
+    if record.current_snapshot_id is None:
+        raise AppError(
+            ErrorCode.WORKSPACE_NOT_READY,
+            details=SafeErrorDetails(workspace_id=workspace_id),
+        )
+    catalog, profiles = load_or_build_semantic_catalog(
+        runtime.settings,
+        workspace_id=workspace_id,
+        corpus_name=record.backing_corpus_name,
+        snapshot_id=record.current_snapshot_id,
+    )
+    return semantic_catalog_view(catalog, profiles)
+
+
+@router.get("/v1/workspaces/{workspace_id}/sources/{source_id}/semantic-profile")
+def get_source_semantic_profile(
+    request: Request, workspace_id: str, source_id: str
+) -> dict[str, object]:
+    """Return one source profile bound to the current published snapshot."""
+    runtime = _runtime(request)
+    runtime.require_ready()
+    record = WorkspaceStore(runtime.settings).get(workspace_id)
+    source = next(
+        (
+            item
+            for item in record.sources
+            if item.active and item.source_id == source_id
+        ),
+        None,
+    )
+    if source is None:
+        raise AppError(
+            ErrorCode.SOURCE_UNKNOWN,
+            details=SafeErrorDetails(workspace_id=workspace_id, source_id=source_id),
+        )
+    if record.current_snapshot_id is None:
+        raise AppError(
+            ErrorCode.WORKSPACE_NOT_READY,
+            details=SafeErrorDetails(workspace_id=workspace_id),
+        )
+    catalog, profiles = load_or_build_semantic_catalog(
+        runtime.settings,
+        workspace_id=workspace_id,
+        corpus_name=record.backing_corpus_name,
+        snapshot_id=record.current_snapshot_id,
+    )
+    catalog_source = next(
+        (item for item in catalog.sources if item.document_id == source.document_id),
+        None,
+    )
+    profile = profiles.get(source.document_id or "")
+    return {
+        "snapshot_id": catalog.snapshot_id,
+        "catalog_id": catalog.catalog_id,
+        "source_id": source.source_id,
+        "version": source.version,
+        "profile_status": (
+            catalog_source.profile_status if catalog_source else "missing"
+        ),
+        "profile": profile.model_dump(mode="json") if profile is not None else None,
+    }
+
+
 @router.put("/v1/workspaces/{workspace_id}/sources/{source_id}")
 async def replace_source(
     request: Request,
@@ -714,9 +787,7 @@ async def workspace_conversation_turn(
             record = WorkspaceStore(runtime.settings).get(workspace_id)
             records = WorkspaceMemory(runtime.settings, workspace_id).recall(
                 topic, embed=_memory_embedder(runtime)
-            )[
-                "records"
-            ]
+            )["records"]
             runtime.operations.promote_query_preflight(operation)
             try:
                 answer, contributors = synthesize_discussions(
@@ -760,7 +831,10 @@ async def workspace_conversation_turn(
             runtime.operations.release(operation)
     if is_learning_history_request(validated[0]):
         recall = await run_in_threadpool(
-            learning_history_response, runtime.settings, workspace_id, validated[0],
+            learning_history_response,
+            runtime.settings,
+            workspace_id,
+            validated[0],
             embed=_memory_embedder(runtime),
         )
         return JSONResponse(recall, headers={"Cache-Control": "no-store"})
@@ -870,7 +944,8 @@ def get_workspace_knowledge(
     runtime = _runtime(request)
     memory = WorkspaceMemory(runtime.settings, workspace_id)
     return JSONResponse(
-        memory.recall(topic, embed=_memory_embedder(runtime)), headers={"Cache-Control": "no-store"}
+        memory.recall(topic, embed=_memory_embedder(runtime)),
+        headers={"Cache-Control": "no-store"},
     )
 
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, Literal
@@ -39,6 +40,9 @@ from offline_rag.app.workspace.models import (
     WorkspaceRecord,
     WorkspaceRevision,
     WorkspaceStatus,
+)
+from offline_rag.app.workspace.semantic_catalog import (
+    build_scoped_rewrite_catalog_metadata,
 )
 from offline_rag.app.workspace.store import WorkspaceStore
 from offline_rag.domain.generation import GroundedAnswerResult
@@ -325,6 +329,7 @@ def _execute_snapshot_query(
     control: OperationHandle | None = None,
     provider_correlation_id: str | None = None,
     document_ids: frozenset[str] | None = None,
+    semantic_catalog_provider: Callable[[], dict[str, Any]] | None = None,
 ) -> GroundedAnswerResult:
     """Execute grounded query against an already-bound snapshot runtime."""
     checkpoint = None if control is None else control.checkpoint
@@ -338,6 +343,7 @@ def _execute_snapshot_query(
         ),
         provider_correlation_id=provider_correlation_id,
         document_ids=document_ids,
+        semantic_catalog_provider=semantic_catalog_provider,
     )
 
 
@@ -525,6 +531,31 @@ def run_bound_snapshot_query(
         caught_fault: BaseException | None = None
         recovery_diagnostics: dict[str, Any] | None = None
         stage_breadcrumb: StageBreadcrumb = "execution"
+        semantic_catalog_provider = None
+        if source_scope is not None and document_ids:
+
+            def provide_semantic_catalog() -> dict[str, Any]:
+                if frozenset(source_scope.document_ids) != document_ids:
+                    raise ValueError("semantic catalog source scope changed")
+                metadata, catalog_id = build_scoped_rewrite_catalog_metadata(
+                    runtime.settings,
+                    workspace_id=source_scope.workspace_id,
+                    corpus_name=snapshot.corpus_name,
+                    snapshot_id=snapshot.snapshot_id,
+                    document_ids=document_ids,
+                    question=retrieval,
+                    token_budget=(
+                        runtime.settings.retrieval_recovery.rewriter.catalog_input_token_budget
+                    ),
+                )
+                return {
+                    "catalog_metadata": metadata,
+                    "catalog_id": catalog_id,
+                    "snapshot_id": snapshot.snapshot_id,
+                    "catalog_document_count": len(document_ids),
+                }
+
+            semantic_catalog_provider = provide_semantic_catalog
         try:
             if control is not None:
                 control.checkpoint("pre_execute")
@@ -535,6 +566,7 @@ def run_bound_snapshot_query(
                 control=control,
                 provider_correlation_id=trace_id,
                 document_ids=document_ids,
+                semantic_catalog_provider=semantic_catalog_provider,
             )
             if control is not None:
                 control.checkpoint("post_execute")

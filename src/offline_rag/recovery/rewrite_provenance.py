@@ -8,6 +8,7 @@ from offline_rag.recovery.rewrite_config_hash import (
     build_recovery_rewriter_config_hash,
 )
 from offline_rag.recovery.rewrite_contracts import (
+    CATALOG_CONDITIONAL_RECOVERY_REWRITE_PROMPT_V1,
     CONDITIONAL_RECOVERY_REWRITE_PROMPT_V1,
     RecoveryRewriteProvenanceV1,
 )
@@ -60,7 +61,11 @@ def build_conditional_recovery_rewrite_attempt_provenance(
         else settings
     )
     return RecoveryRewriteProvenanceV1(
-        prompt_contract=CONDITIONAL_RECOVERY_REWRITE_PROMPT_V1,
+        prompt_contract=(
+            CATALOG_CONDITIONAL_RECOVERY_REWRITE_PROMPT_V1
+            if rewriter.catalog_aware_query_rewrite
+            else CONDITIONAL_RECOVERY_REWRITE_PROMPT_V1
+        ),
         output_contract=rewriter.output_contract,
         adapter_contract=rewriter.adapter_contract,
         rewriter_config_hash=build_conditional_recovery_rewriter_config_hash(settings),
