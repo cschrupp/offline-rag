@@ -114,7 +114,9 @@ def test_sentence_transformer_never_receives_auto(tmp_path: Path) -> None:
         EmbeddingProfileResolution,
     )
 
-    settings = _settings(tmp_path, implementation="sentence_transformers", device="auto")
+    settings = _settings(
+        tmp_path, implementation="sentence_transformers", device="auto"
+    )
     captured: dict[str, str] = {}
 
     class CapturingST(SentenceTransformersEmbedder):
@@ -184,19 +186,25 @@ def test_sentence_transformer_never_receives_auto(tmp_path: Path) -> None:
 
 
 def test_no_mid_run_cpu_fallback() -> None:
-    """CUDA encode failures must not retry on CPU (existing raise path)."""
+    """A non-OOM CUDA failure must propagate without a CPU retry."""
     emb = SentenceTransformersEmbedder.__new__(SentenceTransformersEmbedder)
     emb.device = "cuda"
     emb.resolved_device = "cuda"
     emb.dimension = 8
     emb.normalize = False
     emb.batch_size = 2
+    emb.configured_batch_size = 2
+    emb.effective_batch_size = 2
     emb.document_instruction = None
     emb.query_instruction = None
     emb.query_text_contract = "raw-query-v1"
     emb._model = MagicMock()
-    emb._model.encode.side_effect = RuntimeError("CUDA OOM")
-    with pytest.raises(RuntimeError, match="CUDA OOM"):
+    emb._model.__getitem__.return_value.tokenizer.side_effect = (
+        lambda *_args, **_kwargs: {"input_ids": [1, 2]}
+    )
+    emb._model.max_seq_length = 32
+    emb._model.encode.side_effect = RuntimeError("CUDA kernel launch failed")
+    with pytest.raises(RuntimeError, match="CUDA kernel launch failed"):
         emb.embed_documents(["a", "b"])
     assert emb._model.encode.call_count == 1
 
@@ -220,9 +228,7 @@ def test_product_compute_store_only_embedding_device(tmp_path: Path) -> None:
     root = tmp_path / "settings"
     write_product_compute_settings(
         root,
-        SenecaComputeSettingsFile(
-            compute=SenecaComputeBody(embedding_device="cpu")
-        ),
+        SenecaComputeSettingsFile(compute=SenecaComputeBody(embedding_device="cpu")),
     )
     loaded = read_product_compute_settings(root)
     assert loaded is not None
@@ -244,9 +250,7 @@ def test_precedence_yaml_then_product_then_env(tmp_path: Path) -> None:
     product.mkdir(parents=True, exist_ok=True)
     write_product_compute_settings(
         product,
-        SenecaComputeSettingsFile(
-            compute=SenecaComputeBody(embedding_device="auto")
-        ),
+        SenecaComputeSettingsFile(compute=SenecaComputeBody(embedding_device="auto")),
     )
     yaml_path = tmp_path / "cfg.yaml"
     yaml_path.write_text(
@@ -270,9 +274,7 @@ def test_env_lock_presence() -> None:
     assert compute_field_locks({"OFFLINE_RAG_EMBEDDING_DEVICE": "cpu"})[
         "embedding_device"
     ]
-    assert compute_field_locks({"OFFLINE_RAG_EMBEDDING_DEVICE": ""})[
-        "embedding_device"
-    ]
+    assert compute_field_locks({"OFFLINE_RAG_EMBEDDING_DEVICE": ""})["embedding_device"]
 
 
 class _Closeable:
@@ -285,7 +287,9 @@ def _provision_assets(settings: AppSettings) -> None:
 
     settings.paths.docling_artifacts.mkdir(parents=True, exist_ok=True)
     (settings.paths.docling_artifacts / "placeholder.bin").write_bytes(b"unit")
-    write_provisioning_manifest(settings.paths.docling_artifacts, docling_version="test")
+    write_provisioning_manifest(
+        settings.paths.docling_artifacts, docling_version="test"
+    )
     tiktoken_src = REPO / "models" / "tokenizers" / "tiktoken"
     if not (tiktoken_src / "offline-rag-tokenizer.json").exists():
         pytest.skip("tiktoken artifacts not provisioned")
@@ -417,9 +421,7 @@ def test_compute_api_rejects_unavailable_cuda_without_write(tmp_path: Path) -> N
     product_path = compute_product_settings_path(settings.paths.product_settings)
     write_product_compute_settings(
         settings.paths.product_settings,
-        SenecaComputeSettingsFile(
-            compute=SenecaComputeBody(embedding_device="auto")
-        ),
+        SenecaComputeSettingsFile(compute=SenecaComputeBody(embedding_device="auto")),
     )
     before = product_path.read_bytes()
     runtime = _api_runtime(settings)
@@ -446,7 +448,9 @@ def test_compute_api_rejects_unavailable_cuda_without_write(tmp_path: Path) -> N
         assert ok_auto.status_code == 200
 
 
-def test_compute_api_accepts_cuda_when_runtime_reports_available(tmp_path: Path) -> None:
+def test_compute_api_accepts_cuda_when_runtime_reports_available(
+    tmp_path: Path,
+) -> None:
     from offline_rag.api.app import create_app
     from offline_rag.dense.qdrant_local import QdrantLocalBackend
 

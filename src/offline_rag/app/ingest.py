@@ -144,7 +144,9 @@ def _source_inputs(candidate: _CandidateContext) -> list[Path]:
     return sorted(path for path in candidate.sources_root.iterdir() if path.is_file())
 
 
-def _run_stage(hooks: ProductIngestHooks | None, name: str, fn: Callable[[], object]) -> object:
+def _run_stage(
+    hooks: ProductIngestHooks | None, name: str, fn: Callable[[], object]
+) -> object:
     if hooks is not None and hooks.before_stage is not None:
         hooks.before_stage(name)
     result = fn()
@@ -200,7 +202,9 @@ def build_canonical_snapshot_manifest(
     corpus_state = load_corpus_state(corpus_state_path(corpora, corpus_name))
     chunk_state = load_chunk_state(chunk_state_path(corpora, corpus_name))
     index_state = load_index_state(index_state_path(corpora, corpus_name))
-    lexical_state = load_lexical_index_state(lexical_index_state_path(corpora, corpus_name))
+    lexical_state = load_lexical_index_state(
+        lexical_index_state_path(corpora, corpus_name)
+    )
 
     counter = TiktokenTokenCounter(
         encoding=settings.chunking.tokenizer.encoding,
@@ -284,10 +288,7 @@ def run_product_replace_ingest(
 
     owned_lease: CorpusMutationLease | None = None
     if corpus_lease is not None:
-        if (
-            not corpus_lease.held
-            or corpus_lease.corpus_name != upload.corpus_name
-        ):
+        if not corpus_lease.held or corpus_lease.corpus_name != upload.corpus_name:
             raise AppError(
                 ErrorCode.WORKSPACE_STATE_UNAVAILABLE,
                 details=SafeErrorDetails(
@@ -337,24 +338,39 @@ def run_product_replace_ingest(
         source_names = upload.source_name_by_storage_name()
         progress = hooks.on_progress if hooks is not None else None
         document_phase = hooks.on_document_phase if hooks is not None else None
-        document_activity = (
-            hooks.on_document_activity if hooks is not None else None
-        )
-        ingest_report = _gated(
-            "ingest",
-            lambda: run_ingestion(
-                settings=candidate.settings,
-                inputs=inputs,
-                corpus_name=upload.corpus_name,
-                recursive=False,
-                root=candidate.sources_root,
-                source_name_by_path=source_names,
-                trusted_identities=trusted_identities,
-                published_empty_parses=published_empty_parses,
-                on_progress=progress,
-                on_document_phase=document_phase,
-            ),
-        )
+        document_activity = hooks.on_document_activity if hooks is not None else None
+        semantic_enrichment_generator = None
+        if candidate.settings.semantic_enrichment.enabled:
+            from offline_rag.generation.openai_compatible import (
+                OpenAICompatibleGenerator,
+            )
+            from offline_rag.ingestion.semantic_enrichment import (
+                semantic_enrichment_provider_settings,
+            )
+
+            semantic_enrichment_generator = OpenAICompatibleGenerator(
+                semantic_enrichment_provider_settings(candidate.settings)
+            )
+        try:
+            ingest_report = _gated(
+                "ingest",
+                lambda: run_ingestion(
+                    settings=candidate.settings,
+                    inputs=inputs,
+                    corpus_name=upload.corpus_name,
+                    recursive=False,
+                    root=candidate.sources_root,
+                    source_name_by_path=source_names,
+                    trusted_identities=trusted_identities,
+                    published_empty_parses=published_empty_parses,
+                    on_progress=progress,
+                    on_document_phase=document_phase,
+                    semantic_enrichment_generator=semantic_enrichment_generator,
+                ),
+            )
+        finally:
+            if semantic_enrichment_generator is not None:
+                semantic_enrichment_generator.close()
         assert isinstance(ingest_report, IngestionReport)
         if ingest_report.status not in {IngestionStatus.SUCCESS, IngestionStatus.NO_OP}:
             raise _map_ingestion_failure(ingest_report)
@@ -368,9 +384,7 @@ def run_product_replace_ingest(
                 ErrorCode.INGEST_FAILED,
                 details=SafeErrorDetails(reason="replace_set_mismatch"),
             )
-        doc_ids = [
-            entry.document_id for entry in corpus_state.sources.values()
-        ]
+        doc_ids = [entry.document_id for entry in corpus_state.sources.values()]
         if len(doc_ids) != len(set(doc_ids)):
             raise document_identity_conflict_error()
 

@@ -53,6 +53,7 @@ from offline_rag.generation.projection_v2 import (
     assign_public_citation_refs,
     project_plain_answer,
 )
+from offline_rag.recovery.rewrite_provider import effective_catalog_input_budget
 
 MAX_QUESTION_CHARS = 8000
 
@@ -537,22 +538,30 @@ def run_bound_snapshot_query(
             def provide_semantic_catalog() -> dict[str, Any]:
                 if frozenset(source_scope.document_ids) != document_ids:
                     raise ValueError("semantic catalog source scope changed")
-                metadata, catalog_id = build_scoped_rewrite_catalog_metadata(
+                catalog_result = build_scoped_rewrite_catalog_metadata(
                     runtime.settings,
                     workspace_id=source_scope.workspace_id,
                     corpus_name=snapshot.corpus_name,
                     snapshot_id=snapshot.snapshot_id,
                     document_ids=document_ids,
                     question=retrieval,
-                    token_budget=(
-                        runtime.settings.retrieval_recovery.rewriter.catalog_input_token_budget
-                    ),
+                    token_budget=effective_catalog_input_budget(runtime.settings),
                 )
                 return {
-                    "catalog_metadata": metadata,
-                    "catalog_id": catalog_id,
+                    "catalog_metadata": catalog_result.metadata_json,
+                    "catalog_id": catalog_result.catalog_id,
                     "snapshot_id": snapshot.snapshot_id,
-                    "catalog_document_count": len(document_ids),
+                    "catalog_document_count": catalog_result.source_count,
+                    "catalog_metadata_candidate_count": catalog_result.metadata_candidate_count,
+                    "catalog_metadata_included_count": catalog_result.metadata_included_count,
+                    "catalog_metadata_omitted_count": catalog_result.metadata_omitted_count,
+                    "catalog_input_tokens": catalog_result.input_tokens,
+                    "catalog_input_budget_tokens": effective_catalog_input_budget(
+                        runtime.settings
+                    ),
+                    "catalog_model_context_tokens": runtime.settings.retrieval_recovery.rewriter.catalog_model_context_tokens,
+                    "catalog_output_reservation_tokens": runtime.settings.retrieval_recovery.rewriter.max_output_tokens,
+                    "catalog_tokenizer_encoding": runtime.settings.retrieval_recovery.rewriter.catalog_tokenizer_encoding,
                 }
 
             semantic_catalog_provider = provide_semantic_catalog

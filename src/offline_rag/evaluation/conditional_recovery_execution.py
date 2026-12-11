@@ -9,6 +9,9 @@ from pathlib import Path
 
 from offline_rag.app.errors import AppError
 from offline_rag.app.query_runtime import SnapshotQueryRuntimeHandle
+from offline_rag.app.workspace.semantic_catalog import (
+    build_scoped_rewrite_catalog_metadata,
+)
 from offline_rag.core.ids import new_execution_id
 from offline_rag.domain.generation import GroundedAnswerResult
 from offline_rag.evaluation.conditional_recovery_observations import (
@@ -18,6 +21,7 @@ from offline_rag.evaluation.conditional_recovery_observations import (
 )
 from offline_rag.generation.orchestrate import GroundedAnswerError
 from offline_rag.ingestion.io import atomic_write_text
+from offline_rag.recovery.rewrite_provider import effective_catalog_input_budget
 
 
 @dataclass(frozen=True)
@@ -82,6 +86,44 @@ def execute_conditional_recovery_case(
     )
     result = None
     failure_class = None
+    semantic_catalog_provider = None
+    if settings.rewriter.catalog_aware_query_rewrite:
+
+        def provide_semantic_catalog() -> dict[str, object]:
+            if set(bindings.selected_document_ids) != set(document_ids):
+                raise ValueError(
+                    "evaluation catalog scope differs from frozen bindings"
+                )
+            catalog_result = build_scoped_rewrite_catalog_metadata(
+                runtime.settings,
+                workspace_id=bindings.workspace_id,
+                corpus_name=actual.corpus_name,
+                snapshot_id=actual.snapshot_id,
+                document_ids=document_ids,
+                question=original_question,
+                token_budget=effective_catalog_input_budget(runtime.settings),
+            )
+            if actual.snapshot_id != bindings.snapshot_id:
+                raise ValueError("evaluation catalog snapshot differs from frozen case")
+            rewriter = runtime.settings.retrieval_recovery.rewriter
+            return {
+                "catalog_metadata": catalog_result.metadata_json,
+                "catalog_id": catalog_result.catalog_id,
+                "snapshot_id": actual.snapshot_id,
+                "catalog_document_count": catalog_result.source_count,
+                "catalog_metadata_candidate_count": catalog_result.metadata_candidate_count,
+                "catalog_metadata_included_count": catalog_result.metadata_included_count,
+                "catalog_metadata_omitted_count": catalog_result.metadata_omitted_count,
+                "catalog_input_tokens": catalog_result.input_tokens,
+                "catalog_input_budget_tokens": effective_catalog_input_budget(
+                    runtime.settings
+                ),
+                "catalog_model_context_tokens": rewriter.catalog_model_context_tokens,
+                "catalog_output_reservation_tokens": rewriter.max_output_tokens,
+                "catalog_tokenizer_encoding": rewriter.catalog_tokenizer_encoding,
+            }
+
+        semantic_catalog_provider = provide_semantic_catalog
     try:
         result = runtime.answer(
             retrieval_question=original_question,
@@ -91,6 +133,7 @@ def execute_conditional_recovery_case(
             remaining_seconds=remaining_seconds,
             provider_correlation_id=request_id,
             attempt_observer=collector.observe,
+            semantic_catalog_provider=semantic_catalog_provider,
         )
     except (AppError, GroundedAnswerError) as exc:
         # Preserve any attempt already observed while avoiding exception text,

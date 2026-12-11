@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import json
+import re
+from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -22,6 +25,19 @@ from offline_rag.ingestion.semantic_catalog import (
     build_semantic_source_profile,
     semantic_catalog_id,
 )
+
+
+@dataclass(frozen=True)
+class CatalogMetadataBuildResult:
+    """Prompt-safe metadata plus content-free coverage accounting."""
+
+    metadata_json: str
+    catalog_id: str
+    source_count: int
+    metadata_candidate_count: int
+    metadata_included_count: int
+    metadata_omitted_count: int
+    input_tokens: int
 
 
 def _safe_processed_artifact(settings: AppSettings, relative: str) -> Path:
@@ -55,20 +71,40 @@ def load_or_build_semantic_catalog(
     existing = store.load_catalog(workspace_id, snapshot_id)
     if existing is not None:
         profiles: dict[str, object] = {}
+        sources: list[SemanticCatalogSource] = []
         for source in existing.sources:
-            if source.profile_id is None:
-                continue
-            profile = store.load_profile(source.profile_id)
-            if profile is None:
-                continue
-            if (
-                profile.document_id == source.document_id
-                and profile.content_hash == source.content_hash
-                and profile.parsed_artifact_id == source.parsed_artifact_id
-                and profile.parse_config_hash == source.parse_config_hash
-            ):
+            profile = store.find_profile_for_source(
+                document_id=source.document_id,
+                content_hash=source.content_hash,
+                parsed_artifact_id=source.parsed_artifact_id,
+                parse_config_hash=source.parse_config_hash,
+            )
+            if profile is not None:
                 profiles[source.document_id] = profile
-        return existing, profiles
+                sources.append(
+                    source.model_copy(
+                        update={
+                            "profile_id": profile.profile_id,
+                            "profile_status": "available",
+                        }
+                    )
+                )
+            else:
+                sources.append(source)
+        if sources == existing.sources:
+            return existing, profiles
+        # A later immutable profile version may supersede a deterministic one
+        # for new catalog consumers. Preserve the original snapshot catalog and
+        # publish this identity under the versioned catalog store.
+        updated = SemanticSourceCatalog(
+            catalog_id=semantic_catalog_id(workspace_id, snapshot_id, sources),
+            workspace_id=workspace_id,
+            snapshot_id=snapshot_id,
+            created_at=datetime.now(UTC),
+            sources=sources,
+        )
+        updated = store.save_catalog(updated)
+        return updated, profiles
 
     try:
         manifest_path = snapshot_manifest_path(
@@ -107,7 +143,14 @@ def load_or_build_semantic_catalog(
                 or parsed.parse_config_hash != entry.parse_config_hash
             ):
                 raise ValueError("parsed artifact identity mismatch")
-            profile = store.save_profile(build_semantic_source_profile(parsed))
+            profile = store.find_profile_for_source(
+                document_id=entry.document_id,
+                content_hash=entry.source_content_hash,
+                parsed_artifact_id=entry.parsed_artifact_id,
+                parse_config_hash=entry.parse_config_hash,
+            )
+            if profile is None:
+                profile = store.save_profile(build_semantic_source_profile(parsed))
             profiles[entry.document_id] = profile
             rows.append(
                 SemanticCatalogSource(
@@ -193,7 +236,7 @@ def build_scoped_rewrite_catalog_metadata(
     document_ids: frozenset[str],
     question: str,
     token_budget: int,
-) -> tuple[str, str]:
+) -> CatalogMetadataBuildResult:
     """Pack snapshot-bound catalog hints for a single scoped rewrite request.
 
     Every selected source remains represented, even when its metadata must be
@@ -219,115 +262,165 @@ def build_scoped_rewrite_catalog_metadata(
         raise ValueError("source scope does not match the bound snapshot catalog")
 
     rows: list[dict[str, Any]] = []
-    candidates: list[list[dict[str, Any]]] = []
-    for source in selected:
+    candidates: list[tuple[float, int, int, dict[str, Any]]] = []
+    query_terms = {
+        term.casefold()
+        for term in re.findall(r"[\w/&-]+", question, flags=re.UNICODE)
+        if len(term) > 1
+    }
+    field_order = (
+        "source_title",
+        "domain",
+        "executive_summary",
+        "detailed_summary",
+        "sections",
+        "headings",
+        "table_of_contents",
+        "back_of_book_index",
+        "acronyms",
+        "technical_identifiers",
+        "technical_mnemonics",
+        "keywords",
+        "key_concepts",
+        "named_entities",
+        "alternative_terminology",
+    )
+
+    def safe_value(value: Any) -> Any:
+        if isinstance(value, dict):
+            return {
+                key: safe_value(item)
+                for key, item in value.items()
+                if key
+                not in {
+                    "source_block_ids",
+                    "source_block_id",
+                    "document_id",
+                    "profile_id",
+                    "parsed_artifact_id",
+                    "index_id",
+                    "workspace_id",
+                    "snapshot_id",
+                }
+            }
+        if isinstance(value, list):
+            return [safe_value(item) for item in value]
+        return value
+
+    for source_index, source in enumerate(selected, start=1):
         profile = profiles.get(source.document_id)
         row = {
-            "source_id": source.document_id,
+            "source": source_index,
             "source_name": source.source_name,
-            "profile_id": source.profile_id,
+            "profile_status": source.profile_status,
             "metadata": [],
-            "omitted_metadata_count": 0,
+            "metadata_items_omitted": 0,
         }
         rows.append(row)
-        values: list[dict[str, Any]] = []
         if profile is not None:
-            field_order = (
-                "source_title",
-                "headings",
-                "table_of_contents",
-                "acronyms",
-                "technical_identifiers",
-                "alternative_terminology",
-                "keywords",
-                "named_entities",
-            )
-            for field_name in field_order:
+            for field_position, field_name in enumerate(field_order):
                 field = profile.fields.get(field_name)
                 if field is None or field.value is None:
                     continue
                 field_values = (
                     field.value if isinstance(field.value, list) else [field.value]
                 )
-                per_field_limit = {
-                    "source_title": 1,
-                    "headings": 6,
-                    "table_of_contents": 8,
-                    "acronyms": 8,
-                    "technical_identifiers": 8,
-                    "alternative_terminology": 4,
-                    "keywords": 8,
-                    "named_entities": 8,
-                }[field_name]
-                for value in field_values[:per_field_limit]:
-                    value_ids = (
-                        value.get("source_block_ids")
-                        if isinstance(value, dict)
-                        else None
+                for value_index, value in enumerate(field_values):
+                    prompt_value = safe_value(value)
+                    match_text = json.dumps(
+                        prompt_value, ensure_ascii=False, sort_keys=True
+                    ).casefold()
+                    matched = sum(1 for term in query_terms if term in match_text)
+                    exact_phrase = int(
+                        bool(question.strip()) and question.casefold() in match_text
                     )
-                    if isinstance(value, dict) and isinstance(
-                        value.get("source_block_id"), str
-                    ):
-                        value_ids = [value["source_block_id"]]
-                    if not isinstance(value_ids, list):
-                        value_ids = field.source_block_ids
-                    values.append(
-                        {
-                            "field": field_name,
-                            "value": value,
-                            "source_block_ids": value_ids[:8],
-                            "status": field.status,
-                        }
+                    score = (matched / max(len(query_terms), 1)) + (2.0 * exact_phrase)
+                    candidates.append(
+                        (
+                            score,
+                            source_index,
+                            field_position * 10_000 + value_index,
+                            {
+                                "field": field_name,
+                                "value": prompt_value,
+                                "status": field.status,
+                            },
+                        )
                     )
-        candidates.append(values)
 
     payload: dict[str, Any] = {
         "schema_version": "semantic-source-catalog-rewrite-input-v1",
-        "catalog_id": catalog.catalog_id,
-        "snapshot_id": catalog.snapshot_id,
-        "workspace_id": catalog.workspace_id,
         "sources": rows,
     }
     counter = TiktokenTokenCounter(
-        encoding=settings.chunking.tokenizer.encoding,
+        encoding=settings.retrieval_recovery.rewriter.catalog_tokenizer_encoding,
         artifacts_path=settings.paths.tokenizer_artifacts,
     )
 
     def input_tokens() -> int:
-        serialized = json.dumps(
-            payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False
-        )
         messages = build_catalog_conditional_recovery_rewrite_messages(
-            question, serialized
+            question,
+            json.dumps(
+                payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False
+            ),
         )
-        return counter.count(
-            "\n".join(
-                f"{message['role']}\n{message['content']}" for message in messages
-            )
+        serialized_messages = "\n".join(
+            f"{message['role']}\n{message['content']}" for message in messages
+        )
+        return counter.count(serialized_messages) + (
+            len(messages)
+            * settings.retrieval_recovery.rewriter.catalog_message_overhead_tokens
         )
 
     if input_tokens() > token_budget:
         raise ValueError("question and source identities exceed rewrite prompt budget")
-    positions = [0] * len(candidates)
-    while True:
-        advanced = False
-        for index, source_candidates in enumerate(candidates):
-            position = positions[index]
-            if position >= len(source_candidates):
-                continue
-            advanced = True
-            positions[index] += 1
-            row = rows[index]
-            row["metadata"].append(source_candidates[position])
+    initial_tokens = input_tokens()
+    if initial_tokens > token_budget:
+        raise ValueError(
+            "question and selected-source inventory exceed rewrite input budget"
+        )
+    included = 0
+    candidates_by_source: dict[int, list[tuple[float, int, dict[str, Any]]]] = {}
+    for score, source_index, position, candidate in candidates:
+        candidates_by_source.setdefault(source_index, []).append(
+            (score, position, candidate)
+        )
+    for source_candidates in candidates_by_source.values():
+        source_candidates.sort(key=lambda item: (-item[0], item[1]))
+
+    # Offer one detailed item per source before considering a source's next
+    # item. Relevance determines each source's own order and the order among
+    # sources, while avoiding source-order crowding under a tight budget.
+    maximum_candidates = max(
+        (len(source_candidates) for source_candidates in candidates_by_source.values()),
+        default=0,
+    )
+    for candidate_rank in range(maximum_candidates):
+        ranked_candidates = []
+        for source_index, source_candidates in candidates_by_source.items():
+            if candidate_rank < len(source_candidates):
+                score, position, candidate = source_candidates[candidate_rank]
+                ranked_candidates.append((score, source_index, position, candidate))
+        ranked_candidates.sort(key=lambda item: (-item[0], item[1], item[2]))
+        for _score, source_index, _position, candidate in ranked_candidates:
+            row = rows[source_index - 1]
+            row["metadata"].append(candidate)
             if input_tokens() > token_budget:
                 row["metadata"].pop()
-                row["omitted_metadata_count"] += len(source_candidates) - position
-                positions[index] = len(source_candidates)
-        if not advanced:
-            break
+                row["metadata_items_omitted"] += 1
+            else:
+                included += 1
     serialized = json.dumps(
         payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False
     )
     if input_tokens() > token_budget:
         raise ValueError("packed source catalog exceeds rewrite prompt budget")
-    return serialized, catalog.catalog_id
+    return CatalogMetadataBuildResult(
+        metadata_json=serialized,
+        catalog_id=catalog.catalog_id,
+        source_count=len(selected),
+        metadata_candidate_count=len(candidates),
+        metadata_included_count=included,
+        metadata_omitted_count=len(candidates) - included,
+        input_tokens=input_tokens(),
+    )

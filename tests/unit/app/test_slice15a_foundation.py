@@ -56,6 +56,16 @@ _EXPECTED_HTTP: dict[ErrorCode, int | None] = {
     ErrorCode.IDEMPOTENCY_CONFLICT: 409,
     ErrorCode.WORKSPACE_STATE_UNAVAILABLE: 409,
     ErrorCode.SOURCE_UNKNOWN: 404,
+    ErrorCode.SETTINGS_INVALID: 422,
+    ErrorCode.SETTINGS_LOCKED: 409,
+    ErrorCode.SETTINGS_PROBE_FAILED: 409,
+    ErrorCode.GOLD_PROJECT_UNKNOWN: 404,
+    ErrorCode.GOLD_CAMPAIGN_UNKNOWN: 404,
+    ErrorCode.GOLD_TASK_UNKNOWN: 404,
+    ErrorCode.GOLD_BASELINE_UNKNOWN: 404,
+    ErrorCode.GOLD_CONFLICT: 409,
+    ErrorCode.GOLD_BUSY: 409,
+    ErrorCode.GOLD_STATE_UNAVAILABLE: 409,
 }
 
 _EXPECTED_RETRYABLE: dict[ErrorCode, bool] = {
@@ -85,6 +95,16 @@ _EXPECTED_RETRYABLE: dict[ErrorCode, bool] = {
     ErrorCode.IDEMPOTENCY_CONFLICT: False,
     ErrorCode.WORKSPACE_STATE_UNAVAILABLE: False,
     ErrorCode.SOURCE_UNKNOWN: False,
+    ErrorCode.SETTINGS_INVALID: False,
+    ErrorCode.SETTINGS_LOCKED: False,
+    ErrorCode.SETTINGS_PROBE_FAILED: True,
+    ErrorCode.GOLD_PROJECT_UNKNOWN: False,
+    ErrorCode.GOLD_CAMPAIGN_UNKNOWN: False,
+    ErrorCode.GOLD_TASK_UNKNOWN: False,
+    ErrorCode.GOLD_BASELINE_UNKNOWN: False,
+    ErrorCode.GOLD_CONFLICT: False,
+    ErrorCode.GOLD_BUSY: True,
+    ErrorCode.GOLD_STATE_UNAVAILABLE: False,
 }
 
 
@@ -218,7 +238,7 @@ def test_trusted_safe_error_details_can_include_reason_code() -> None:
         "reason": "invalid_corpus_name",
         "corpus": "manuals",
     }
-    with pytest.raises(Exception):
+    with pytest.raises(ValidationError):
         SafeErrorDetails(reason="Authorization: Bearer super-secret-value")
 
 
@@ -319,7 +339,9 @@ def test_models_dir_rebases_effective_runtime_model_paths() -> None:
     assert settings.paths.embedding_artifacts == root / "embeddings"
     assert settings.paths.reranker_artifacts == root / "rerankers"
     assert settings.dense.model_path == root / "embeddings" / "qwen3-embedding-0.6b"
-    assert settings.reranker.model.model_path == root / "rerankers" / "bge-reranker-v2-m3"
+    assert (
+        settings.reranker.model.model_path == root / "rerankers" / "bge-reranker-v2-m3"
+    )
 
     embedding_dir = resolve_embedding_model_dir(
         embedding_artifacts_root=settings.paths.embedding_artifacts,
@@ -342,7 +364,9 @@ def test_models_dir_runtime_path_respects_explicit_overrides() -> None:
         overrides={"dense": {"model_path": "/custom/embed"}},
     )
     assert settings.dense.model_path == Path("/custom/embed")
-    assert settings.reranker.model.model_path == Path("/models/rerankers/bge-reranker-v2-m3")
+    assert settings.reranker.model.model_path == Path(
+        "/models/rerankers/bge-reranker-v2-m3"
+    )
 
 
 def test_api_excluded_from_canonical_dict() -> None:

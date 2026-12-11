@@ -1,7 +1,7 @@
 # Semantic source catalog and corpus-aware retrieval recovery (SSC01–SSC05)
 
 **Recorded:** 2026-12-10
-**Status:** SSC02–SSC04 implementation in progress on the authorized research branch. Runtime use, live inference, corpus reindexing, and retrieval promotion remain gated.
+**Status:** SSC02–SSC04 deterministic and mocked-provider implementation is prepared on the authorized research branch. Live enrichment/recovery evaluation, production activation, corpus reindexing, and retrieval promotion remain gated.
 **Related work:** `seneca-4ip` (SSC01–SSC05; discovered from `seneca-cw2` candidate recall and `seneca-8yh` observability). SSC01–SSC05 are workstream identifiers, not separate Beads issue IDs.
 **Inspected research revision:** `5a43e68474115e4ae29ba691a28bce54209bfe1c` on `research/conditional-retrieval-recovery`.
 
@@ -23,7 +23,9 @@ The bounded, read-only audit is recorded below. It used existing revision-10 art
 
 ### Authorized implementation boundary
 
-The research branch adds deterministic ingestion-time profiles, snapshot-bound catalog persistence and inspection, and an opt-in catalog-aware R2 rewriter. The default recovery configuration remains disabled, raw-query-v1 remains unchanged, and existing published indexes are untouched. Generated semantic summaries and semantic ranking-text enrichment are not represented as complete merely because their schema fields exist: generated fields remain unavailable until a separately authorized inference qualification, and enriched index text remains deferred until corpus-aware rewriting is qualified with unchanged passage indexes. No live inference or corpus reindexing is part of the present work.
+The research branch retains deterministic ingestion-time profiles and adds an opt-in, bounded model-assisted enrichment path, snapshot-bound versioned catalog views, and an opt-in catalog-aware R2 rewriter. Model-assisted ingestion requires an approved model and endpoint, an explicit source-content transmission setting, an explicit model context/tokenizer contract, and bounded per-document provider calls. Completed section calls are checksummed and resumable; profile versions do not mutate parsed source artifacts or historical catalog identities. Catalog prompts retain a compact row for every selected source and choose details using deterministic query-term relevance with source-round-robin allocation. Opaque artifact identifiers remain local. Durable ordinary traces retain catalog identity and content-free coverage/token accounting only.
+
+The default recovery configuration remains disabled, raw-query-v1 remains unchanged, and existing published indexes are untouched. Mock-provider tests qualify contracts, cache resumption and API custody only; they do not establish model quality, provider compatibility, enrichment accuracy or retrieval benefit. Selective dense/lexical metadata indexing remains deferred. No live inference or corpus reindexing is authorized by this implementation handoff.
 
 ### SSC01 read-only metadata assessment — 2026-12-10
 

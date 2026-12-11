@@ -161,6 +161,13 @@ class ConditionalRecoveryAttemptObservationV1(BaseModel):
     semantic_catalog_snapshot_id: str | None = None
     semantic_catalog_document_count: int | None = Field(default=None, ge=0)
     rewrite_input_tokens: int | None = Field(default=None, ge=0)
+    catalog_metadata_candidate_count: int | None = Field(default=None, ge=0)
+    catalog_metadata_included_count: int | None = Field(default=None, ge=0)
+    catalog_metadata_omitted_count: int | None = Field(default=None, ge=0)
+    catalog_input_budget_tokens: int | None = Field(default=None, ge=0)
+    catalog_model_context_tokens: int | None = Field(default=None, ge=1)
+    catalog_output_reservation_tokens: int | None = Field(default=None, ge=1)
+    catalog_tokenizer_encoding: str | None = Field(default=None, max_length=80)
     failure_stage: str | None = None
     failure_class: str | None = None
 
@@ -407,6 +414,13 @@ class ConditionalRecoveryAttemptCollector:
             semantic_catalog_snapshot_id=event.semantic_catalog_snapshot_id,
             semantic_catalog_document_count=event.semantic_catalog_document_count,
             rewrite_input_tokens=event.rewrite_input_tokens,
+            catalog_metadata_candidate_count=event.catalog_metadata_candidate_count,
+            catalog_metadata_included_count=event.catalog_metadata_included_count,
+            catalog_metadata_omitted_count=event.catalog_metadata_omitted_count,
+            catalog_input_budget_tokens=event.catalog_input_budget_tokens,
+            catalog_model_context_tokens=event.catalog_model_context_tokens,
+            catalog_output_reservation_tokens=event.catalog_output_reservation_tokens,
+            catalog_tokenizer_encoding=event.catalog_tokenizer_encoding,
             failure_stage=event.failure_stage,
             failure_class=event.failure_class,
         )

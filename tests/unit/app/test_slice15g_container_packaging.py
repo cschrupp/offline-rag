@@ -255,7 +255,8 @@ def test_dockerfile_static_contract() -> None:
     assert "COPY config /app/config" in text
     # Final runtime base remains Python — Node is builder-only.
     final_from = [line for line in text.splitlines() if line.startswith("FROM ")]
-    assert final_from[-1].startswith("FROM python:3.14-slim")
+    assert "FROM python:3.14-slim AS python-base" in final_from
+    assert final_from[-1] == "FROM python-base AS runtime"
     assert "nginx" not in text.lower()
     assert not (REPO_ROOT / "deploy" / "Dockerfile.template").exists()
     # 16H-IR-002: build-host CA must be BuildKit-secret only — never COPY'd.
@@ -283,7 +284,14 @@ def test_compose_static_contract() -> None:
     assert svc["ports"] == ["127.0.0.1:8080:8080"]
     assert "host.docker.internal:host-gateway" in svc["extra_hosts"]
     assert svc["stop_grace_period"] == "45s"
-    env = svc["environment"]
+    environment = svc["environment"]
+    if isinstance(environment, dict):
+        env = environment
+    else:
+        env = {}
+        for entry in environment:
+            key, separator, value = entry.partition("=")
+            env[key] = value if separator else "<inherited>"
     assert env["OFFLINE_RAG_HTTP_HOST"] == "0.0.0.0"
     assert env["OFFLINE_RAG_HTTP_PORT"] == "8080"
     assert env["OFFLINE_RAG_ALLOW_NON_LOOPBACK"] == "true"

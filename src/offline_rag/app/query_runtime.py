@@ -172,6 +172,7 @@ class SnapshotQueryRuntimeHandle:
         provider_correlation_id: str | None = None,
         attempt_observer: Callable[[GenerationAttemptEventV1], None] | None = None,
         document_ids: frozenset[str] | None = None,
+        semantic_catalog_provider: Callable[[], dict[str, Any]] | None = None,
     ) -> GroundedAnswerResult:
         execution = {
             "retrieval_question": retrieval_question,
@@ -181,6 +182,7 @@ class SnapshotQueryRuntimeHandle:
             "provider_invocation_started": provider_invocation_started,
             "provider_correlation_id": provider_correlation_id,
             "document_ids": document_ids,
+            "semantic_catalog_provider": semantic_catalog_provider,
         }
         if attempt_observer is not None:
             execution["attempt_observer"] = attempt_observer

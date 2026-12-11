@@ -28,7 +28,11 @@ from offline_rag.config import load_settings
 from offline_rag.config.models import AppSettings
 from offline_rag.dense.embedder import FakeEmbedder
 from offline_rag.dense.qdrant_local import QdrantLocalBackend
-from offline_rag.domain.generation import GroundedAnswerResult, ResolvedCitation
+from offline_rag.domain.generation import (
+    GroundedAnswerBlock,
+    GroundedAnswerResult,
+    ResolvedCitation,
+)
 from offline_rag.ingestion.docling_artifacts import write_provisioning_manifest
 from offline_rag.rerank.fake import FakeReranker
 
@@ -47,16 +51,86 @@ SUCCESS_KEYS = {
     "status",
     "answer",
     "citations",
+    "answer_blocks",
+    "abstention_reason",
 }
 ALLOWED_OPENAPI_PATHS = {
     "/health",
     "/health/live",
     "/health/ready",
+    "/v1/capabilities",
     "/v1/ingest",
     "/v1/query",
     "/v1/documents",
     "/v1/documents/{document_id}",
     "/v1/trace/{trace_id}",
+    "/v1/operations/{operation_id}",
+    "/v1/runtime/revision",
+    "/v1/settings/authoring",
+    "/v1/settings/authoring/probe",
+    "/v1/settings/compute",
+    "/v1/settings/generation",
+    "/v1/settings/generation/probe",
+    "/v1/workspaces",
+    "/v1/workspaces/{workspace_id}",
+    "/v1/workspaces/{workspace_id}/query",
+    "/v1/workspaces/{workspace_id}/conversation/action",
+    "/v1/workspaces/{workspace_id}/conversation/turn",
+    "/v1/workspaces/{workspace_id}/knowledge",
+    "/v1/workspaces/{workspace_id}/knowledge/library",
+    "/v1/workspaces/{workspace_id}/knowledge/notes",
+    "/v1/workspaces/{workspace_id}/knowledge/records/{record_id}",
+    "/v1/workspaces/{workspace_id}/knowledge/settings",
+    "/v1/workspaces/{workspace_id}/knowledge/study-aids",
+    "/v1/workspaces/{workspace_id}/knowledge/study-aids/from-sources",
+    "/v1/workspaces/{workspace_id}/knowledge/study-aids/preview",
+    "/v1/workspaces/{workspace_id}/knowledge/study-aids/{record_id}",
+    "/v1/workspaces/{workspace_id}/knowledge/training",
+    "/v1/workspaces/{workspace_id}/knowledge/training/cards",
+    "/v1/workspaces/{workspace_id}/knowledge/training/cards/{record_id}/attempts",
+    "/v1/workspaces/{workspace_id}/semantic-catalog",
+    "/v1/workspaces/{workspace_id}/sources",
+    "/v1/workspaces/{workspace_id}/sources/{source_id}",
+    "/v1/workspaces/{workspace_id}/sources/{source_id}/content",
+    "/v1/workspaces/{workspace_id}/sources/{source_id}/semantic-profile",
+    "/v1/workspaces/{workspace_id}/sources/{source_id}/versions/{version}/content",
+    "/v1/gold-lab/studies",
+    "/v1/gold-lab/historical-projects",
+    "/v1/gold-lab/projects",
+    "/v1/gold-lab/projects/{project_id}",
+    "/v1/gold-lab/projects/{project_id}/archive",
+    "/v1/gold-lab/projects/{project_id}/baseline-bootstrap",
+    "/v1/gold-lab/projects/{project_id}/baselines",
+    "/v1/gold-lab/projects/{project_id}/campaigns",
+    "/v1/gold-lab/projects/{project_id}/historical-experiments",
+    "/v1/gold-lab/projects/{project_id}/workspace-experiments",
+    "/v1/gold-lab/campaigns/{campaign_id}",
+    "/v1/gold-lab/campaigns/{campaign_id}/close",
+    "/v1/gold-lab/campaigns/{campaign_id}/contribution",
+    "/v1/gold-lab/campaigns/{campaign_id}/export",
+    "/v1/gold-lab/campaigns/{campaign_id}/portable-assignment",
+    "/v1/gold-lab/campaigns/{campaign_id}/portable-response",
+    "/v1/gold-lab/campaigns/{campaign_id}/preferences",
+    "/v1/gold-lab/campaigns/{campaign_id}/registrations",
+    "/v1/gold-lab/campaigns/{campaign_id}/registrations/{dataset_id}/training-package",
+    "/v1/gold-lab/campaigns/{campaign_id}/review-analysis",
+    "/v1/gold-lab/campaigns/{campaign_id}/review-reference",
+    "/v1/gold-lab/campaigns/{campaign_id}/review-run",
+    "/v1/gold-lab/campaigns/{campaign_id}/review-run/archive",
+    "/v1/gold-lab/campaigns/{campaign_id}/review-runs",
+    "/v1/gold-lab/campaigns/{campaign_id}/scientific-seals",
+    "/v1/gold-lab/campaigns/{campaign_id}/scientific-seals/{seal_id}/dispositions",
+    "/v1/gold-lab/campaigns/{campaign_id}/scientific-seals/{seal_id}/results",
+    "/v1/gold-lab/campaigns/{campaign_id}/tasks",
+    "/v1/gold-lab/campaigns/{campaign_id}/tasks/{task_id}",
+    "/v1/gold-lab/campaigns/{campaign_id}/tasks/{task_id}/question-check",
+    "/v1/gold-lab/campaigns/{campaign_id}/tasks/{task_id}/relevance",
+    "/v1/gold-lab/portable-assignments",
+    "/v1/gold-lab/portable-responses",
+    "/v1/gold-lab/quick-play/workspaces/{workspace_id}",
+    "/v1/gold-lab/quick-play/workspaces/{workspace_id}/prepare",
+    "/v1/gold-lab/reviewers",
+    "/v1/gold-lab/reviewers/{reviewer_id}",
 }
 FORBIDDEN_OPENAPI_PATHS = {
     "/eval",
@@ -81,25 +155,186 @@ FORBIDDEN_OPENAPI_PATHS = {
 
 # D08 closeout evidence matrix: code → (http, retryable, evidence location).
 D08_EVIDENCE: dict[ErrorCode, tuple[int | None, bool, str]] = {
-    ErrorCode.REQUEST_INVALID: (422, False, "tests/unit/app/test_slice15d_product_ingest.py::test_malformed_non_multipart_is_request_invalid; 15H OpenAPI/D08 smoke"),
-    ErrorCode.DOCUMENT_INVALID: (422, False, "tests/unit/app/test_slice15d_product_ingest.py (empty/unsupported/too-large); 15H local spool"),
-    ErrorCode.DOCUMENT_UNKNOWN: (404, False, "tests/unit/app/test_slice15c_snapshots_leases_documents.py"),
-    ErrorCode.CORPUS_UNKNOWN: (404, False, "tests/unit/app/test_slice15c_snapshots_leases_documents.py"),
-    ErrorCode.CORPUS_NOT_READY: (409, False, "tests/unit/app/test_slice15c_snapshots_leases_documents.py"),
-    ErrorCode.CORPUS_BUSY: (409, True, "tests/unit/app/test_slice15d_product_ingest.py / test_slice15f_*"),
-    ErrorCode.SNAPSHOT_UNAVAILABLE: (409, False, "tests/unit/app/test_slice15e_product_query_traces.py"),
-    ErrorCode.INGEST_FAILED: (500, False, "tests/unit/app/test_slice15d_product_ingest.py::test_stage_failure_leaves_published_n"),
-    ErrorCode.GENERATION_UNAVAILABLE: (502, True, "tests/unit/app/test_slice15e_product_query_traces.py"),
-    ErrorCode.GENERATION_TIMEOUT: (504, True, "tests/unit/app/test_slice15e_product_query_traces.py; test_slice15f_* generation_timeout vs request_timeout"),
-    ErrorCode.GENERATION_FAILED: (502, False, "tests/unit/app/test_slice15e_product_query_traces.py"),
-    ErrorCode.RESPONSE_PARSE_ERROR: (502, False, "tests/unit/app/test_slice15e_product_query_traces.py"),
-    ErrorCode.CITATION_INVALID: (502, False, "tests/unit/app/test_slice15e_product_query_traces.py"),
-    ErrorCode.RUNTIME_NOT_READY: (503, True, "tests/unit/app/test_slice15b_runtime_health.py; 15H strict-offline missing asset"),
-    ErrorCode.SERVICE_OVERLOADED: (503, True, "tests/unit/app/test_slice15f_admission_deadlines_shutdown.py; 15H overload smoke"),
-    ErrorCode.REQUEST_TIMEOUT: (504, True, "tests/unit/app/test_slice15f_admission_deadlines_shutdown.py::test_short_deadline_maps_to_request_timeout"),
-    ErrorCode.REQUEST_CANCELLED: (None, True, "tests/unit/app/test_slice15f_admission_deadlines_shutdown.py (trace-terminal; no HTTP status)"),
-    ErrorCode.TRACE_UNKNOWN: (404, False, "tests/unit/app/test_slice15e_product_query_traces.py"),
-    ErrorCode.INTERNAL_ERROR: (500, False, "tests/unit/app/test_slice15a_foundation.py / test_slice15e_*"),
+    ErrorCode.REQUEST_INVALID: (
+        422,
+        False,
+        "tests/unit/app/test_slice15d_product_ingest.py::test_malformed_non_multipart_is_request_invalid; 15H OpenAPI/D08 smoke",
+    ),
+    ErrorCode.DOCUMENT_INVALID: (
+        422,
+        False,
+        "tests/unit/app/test_slice15d_product_ingest.py (empty/unsupported/too-large); 15H local spool",
+    ),
+    ErrorCode.DOCUMENT_UNKNOWN: (
+        404,
+        False,
+        "tests/unit/app/test_slice15c_snapshots_leases_documents.py",
+    ),
+    ErrorCode.CORPUS_UNKNOWN: (
+        404,
+        False,
+        "tests/unit/app/test_slice15c_snapshots_leases_documents.py",
+    ),
+    ErrorCode.CORPUS_NOT_READY: (
+        409,
+        False,
+        "tests/unit/app/test_slice15c_snapshots_leases_documents.py",
+    ),
+    ErrorCode.CORPUS_BUSY: (
+        409,
+        True,
+        "tests/unit/app/test_slice15d_product_ingest.py / test_slice15f_*",
+    ),
+    ErrorCode.SNAPSHOT_UNAVAILABLE: (
+        409,
+        False,
+        "tests/unit/app/test_slice15e_product_query_traces.py",
+    ),
+    ErrorCode.INGEST_FAILED: (
+        500,
+        False,
+        "tests/unit/app/test_slice15d_product_ingest.py::test_stage_failure_leaves_published_n",
+    ),
+    ErrorCode.GENERATION_UNAVAILABLE: (
+        502,
+        True,
+        "tests/unit/app/test_slice15e_product_query_traces.py",
+    ),
+    ErrorCode.GENERATION_TIMEOUT: (
+        504,
+        True,
+        "tests/unit/app/test_slice15e_product_query_traces.py; test_slice15f_* generation_timeout vs request_timeout",
+    ),
+    ErrorCode.GENERATION_FAILED: (
+        502,
+        False,
+        "tests/unit/app/test_slice15e_product_query_traces.py",
+    ),
+    ErrorCode.RESPONSE_PARSE_ERROR: (
+        502,
+        False,
+        "tests/unit/app/test_slice15e_product_query_traces.py",
+    ),
+    ErrorCode.CITATION_INVALID: (
+        502,
+        False,
+        "tests/unit/app/test_slice15e_product_query_traces.py",
+    ),
+    ErrorCode.RUNTIME_NOT_READY: (
+        503,
+        True,
+        "tests/unit/app/test_slice15b_runtime_health.py; 15H strict-offline missing asset",
+    ),
+    ErrorCode.SERVICE_OVERLOADED: (
+        503,
+        True,
+        "tests/unit/app/test_slice15f_admission_deadlines_shutdown.py; 15H overload smoke",
+    ),
+    ErrorCode.REQUEST_TIMEOUT: (
+        504,
+        True,
+        "tests/unit/app/test_slice15f_admission_deadlines_shutdown.py::test_short_deadline_maps_to_request_timeout",
+    ),
+    ErrorCode.REQUEST_CANCELLED: (
+        None,
+        True,
+        "tests/unit/app/test_slice15f_admission_deadlines_shutdown.py (trace-terminal; no HTTP status)",
+    ),
+    ErrorCode.TRACE_UNKNOWN: (
+        404,
+        False,
+        "tests/unit/app/test_slice15e_product_query_traces.py",
+    ),
+    ErrorCode.INTERNAL_ERROR: (
+        500,
+        False,
+        "tests/unit/app/test_slice15a_foundation.py / test_slice15e_*",
+    ),
+    ErrorCode.WORKSPACE_UNKNOWN: (
+        404,
+        False,
+        "tests/unit/app/test_slice16a_workspace_foundation.py; errors.py catalog",
+    ),
+    ErrorCode.WORKSPACE_NOT_READY: (
+        409,
+        False,
+        "tests/unit/app/test_slice16a_workspace_foundation.py; errors.py catalog",
+    ),
+    ErrorCode.WORKSPACE_CONFLICT: (
+        409,
+        False,
+        "tests/unit/app/test_slice16a_workspace_foundation.py; errors.py catalog",
+    ),
+    ErrorCode.SOURCE_UNKNOWN: (
+        404,
+        False,
+        "tests/unit/app/test_slice16a_workspace_foundation.py; errors.py catalog",
+    ),
+    ErrorCode.OPERATION_UNKNOWN: (
+        404,
+        False,
+        "tests/unit/app/test_slice15f_admission_deadlines_shutdown.py; errors.py catalog",
+    ),
+    ErrorCode.IDEMPOTENCY_CONFLICT: (
+        409,
+        False,
+        "tests/unit/app/test_slice16a_workspace_foundation.py; errors.py catalog",
+    ),
+    ErrorCode.WORKSPACE_STATE_UNAVAILABLE: (
+        409,
+        False,
+        "tests/unit/app/test_slice16a_workspace_foundation.py; errors.py catalog",
+    ),
+    ErrorCode.SETTINGS_INVALID: (
+        422,
+        False,
+        "tests/unit/app/test_slice16d_a_settings_capabilities.py; errors.py catalog",
+    ),
+    ErrorCode.SETTINGS_LOCKED: (
+        409,
+        False,
+        "tests/unit/app/test_slice16d_a_settings_capabilities.py; errors.py catalog",
+    ),
+    ErrorCode.SETTINGS_PROBE_FAILED: (
+        409,
+        True,
+        "tests/unit/app/test_slice16d_a_settings_capabilities.py; errors.py catalog",
+    ),
+    ErrorCode.GOLD_PROJECT_UNKNOWN: (
+        404,
+        False,
+        "tests/unit/app/test_slice16f_d_gold_lab_api.py; errors.py catalog",
+    ),
+    ErrorCode.GOLD_CAMPAIGN_UNKNOWN: (
+        404,
+        False,
+        "tests/unit/app/test_slice16f_d_gold_lab_api.py; errors.py catalog",
+    ),
+    ErrorCode.GOLD_TASK_UNKNOWN: (
+        404,
+        False,
+        "tests/unit/app/test_slice16f_d_gold_lab_api.py; errors.py catalog",
+    ),
+    ErrorCode.GOLD_BASELINE_UNKNOWN: (
+        404,
+        False,
+        "tests/unit/app/test_slice16f_d_gold_lab_api.py; errors.py catalog",
+    ),
+    ErrorCode.GOLD_CONFLICT: (
+        409,
+        False,
+        "tests/unit/app/test_slice16f_d_gold_lab_api.py; errors.py catalog",
+    ),
+    ErrorCode.GOLD_BUSY: (
+        409,
+        True,
+        "tests/unit/app/test_slice16f_d_gold_lab_api.py; errors.py catalog",
+    ),
+    ErrorCode.GOLD_STATE_UNAVAILABLE: (
+        409,
+        False,
+        "tests/unit/app/test_slice16f_d_gold_lab_api.py; errors.py catalog",
+    ),
 }
 
 
@@ -111,7 +346,9 @@ class _Closeable:
 def _provision_assets(settings: AppSettings) -> None:
     settings.paths.docling_artifacts.mkdir(parents=True, exist_ok=True)
     (settings.paths.docling_artifacts / "placeholder.bin").write_bytes(b"unit")
-    write_provisioning_manifest(settings.paths.docling_artifacts, docling_version="test")
+    write_provisioning_manifest(
+        settings.paths.docling_artifacts, docling_version="test"
+    )
     if not (TIKTOKEN_SRC / "offline-rag-tokenizer.json").exists():
         pytest.skip("tiktoken artifacts not provisioned")
     if settings.paths.tokenizer_artifacts.exists():
@@ -137,7 +374,9 @@ def _settings(tmp_path: Path, **api_overrides: object) -> AppSettings:
             "api_key": SENTINEL_API_KEY,
         }
     )
-    api = settings.api.model_copy(update=api_overrides) if api_overrides else settings.api
+    api = (
+        settings.api.model_copy(update=api_overrides) if api_overrides else settings.api
+    )
     reranker = settings.reranker.model_copy(
         update={"enabled": True, "implementation": "fake"}
     )
@@ -230,6 +469,12 @@ def _canned_answered(
         status="answered",
         answer_text=answer,
         citations=[_citation_for(document_id)],
+        answer_blocks=[
+            GroundedAnswerBlock(
+                text=answer,
+                evidence_unit_ids=[_citation_for(document_id).evidence_unit_id],
+            )
+        ],
         generator_invoked=True,
         attempt_count=1,
         generation_config_hash="gencfg_15h",
@@ -250,8 +495,15 @@ def _patch_execute_for_snapshot(
     document_id: str,
     answer: str = "Pump pressure is 42 psi.",
 ) -> None:
-    def _fake(handle: Any, question: str, *, control: object | None = None) -> GroundedAnswerResult:
-        del question, control
+    def _fake(
+        handle: Any,
+        *,
+        retrieval_question: str,
+        answer_intent: str,
+        control: object | None = None,
+        **_execution_options: Any,
+    ) -> GroundedAnswerResult:
+        del retrieval_question, answer_intent, control
         binding = handle.binding
         assert binding.corpus_name == corpus
         return _canned_answered(
@@ -303,8 +555,12 @@ def test_cli_source_forbids_scientific_bypass() -> None:
             query_fn = node
     assert ingest_fn is not None
     assert query_fn is not None
-    ingest_src = ast.get_source_segment(cli_path.read_text(encoding="utf-8"), ingest_fn) or ""
-    query_src = ast.get_source_segment(cli_path.read_text(encoding="utf-8"), query_fn) or ""
+    ingest_src = (
+        ast.get_source_segment(cli_path.read_text(encoding="utf-8"), ingest_fn) or ""
+    )
+    query_src = (
+        ast.get_source_segment(cli_path.read_text(encoding="utf-8"), query_fn) or ""
+    )
     assert "run_product_replace_ingest" in ingest_src
     assert "run_ingestion(" not in ingest_src
     assert "run_product_query" in query_src
@@ -541,7 +797,9 @@ def test_complete_product_path_replace_and_read_during_ingest(
             hold.set()
             released.wait(timeout=10)
 
-        runtime.product_ingest_hooks = ProductIngestHooks(after_lease_acquired=after_lease)
+        runtime.product_ingest_hooks = ProductIngestHooks(
+            after_lease_acquired=after_lease
+        )
         mid_query: dict[str, Any] = {}
 
         def reader() -> None:
@@ -701,8 +959,9 @@ def test_secret_non_leakage_in_health_errors_traces(
     settings = _settings(tmp_path)
     runtime = _runtime(settings)
     app = create_app(runtime=runtime)
-    with TestClient(app, raise_server_exceptions=False) as client, caplog.at_level(
-        logging.INFO
+    with (
+        TestClient(app, raise_server_exceptions=False) as client,
+        caplog.at_level(logging.INFO),
     ):
         health = client.get("/health/ready")
         assert health.status_code == 200
@@ -744,7 +1003,9 @@ def test_secret_non_leakage_in_health_errors_traces(
         assert SENTINEL_HF not in caplog.text
 
 
-def test_query_overload_fail_fast(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_query_overload_fail_fast(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     settings = _settings(tmp_path, max_concurrent_query=1)
     runtime = _runtime(settings)
     app = create_app(runtime=runtime)
@@ -764,8 +1025,15 @@ def test_query_overload_fail_fast(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
         gate = threading.Event()
         entered = threading.Event()
 
-        def _blocking(handle: Any, question: str, *, control: object | None = None):
-            del question, control
+        def _blocking(
+            handle: Any,
+            *,
+            retrieval_question: str,
+            answer_intent: str,
+            control: object | None = None,
+            **_execution_options: Any,
+        ):
+            del retrieval_question, answer_intent, control
             entered.set()
             gate.wait(timeout=10)
             binding = handle.binding

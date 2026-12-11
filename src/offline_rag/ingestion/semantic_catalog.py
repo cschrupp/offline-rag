@@ -20,6 +20,7 @@ from offline_rag.domain.blocks import ContentBlock, ContentType, ParsedDocument
 from offline_rag.ingestion.io import atomic_write_text
 
 SEMANTIC_PROFILE_CONTRACT = "semantic-source-profile-v1"
+SEMANTIC_ENRICHED_PROFILE_CONTRACT = "semantic-source-profile-enriched-v2"
 SEMANTIC_CATALOG_CONTRACT = "semantic-source-catalog-v1"
 
 
@@ -32,16 +33,42 @@ class ProfileField(BaseModel):
     note: str | None = None
 
 
+class SemanticProfileCoverage(BaseModel):
+    """Bounded coverage and provider-token accounting for generated fields."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    status: Literal["complete", "partial", "failed"]
+    source_block_count: int = Field(ge=0)
+    covered_source_block_count: int = Field(ge=0)
+    expected_section_count: int = Field(ge=0)
+    summarized_section_count: int = Field(ge=0)
+    partially_summarized_section_count: int = Field(default=0, ge=0)
+    omitted_section_count: int = Field(ge=0)
+    omitted_source_block_count: int = Field(default=0, ge=0)
+    provider_call_count: int = Field(ge=0)
+    estimated_input_tokens: int = Field(ge=0)
+    reported_prompt_tokens: int | None = Field(default=None, ge=0)
+    reported_completion_tokens: int | None = Field(default=None, ge=0)
+
+
 class SemanticSourceProfile(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    schema_version: Literal["semantic-source-profile-v1"] = SEMANTIC_PROFILE_CONTRACT
+    schema_version: Literal[
+        "semantic-source-profile-v1", "semantic-source-profile-v2"
+    ] = SEMANTIC_PROFILE_CONTRACT
     profile_id: str
     document_id: str
     content_hash: str
     parsed_artifact_id: str
     parse_config_hash: str
     enrichment_contract: str = SEMANTIC_PROFILE_CONTRACT
+    model_identity: str | None = None
+    model_config_hash: str | None = None
+    prompt_contract: str | None = None
+    prompt_sha256: str | None = None
+    coverage: SemanticProfileCoverage | None = None
     created_at: datetime
     fields: dict[str, ProfileField]
 
@@ -82,6 +109,21 @@ def _stored_profile_id(profile: SemanticSourceProfile) -> str:
             for name, field in sorted(profile.fields.items())
         },
     }
+    if profile.schema_version == "semantic-source-profile-v2":
+        identity.update(
+            {
+                "schema_version": profile.schema_version,
+                "model_identity": profile.model_identity,
+                "model_config_hash": profile.model_config_hash,
+                "prompt_contract": profile.prompt_contract,
+                "prompt_sha256": profile.prompt_sha256,
+                "coverage": (
+                    None
+                    if profile.coverage is None
+                    else profile.coverage.model_dump(mode="json")
+                ),
+            }
+        )
     digest = hashlib.sha256(
         json.dumps(
             identity, sort_keys=True, separators=(",", ":"), ensure_ascii=False
@@ -499,6 +541,55 @@ class SemanticCatalogStore:
             else None
         )
 
+    def find_profile_for_source(
+        self,
+        *,
+        document_id: str,
+        content_hash: str,
+        parsed_artifact_id: str,
+        parse_config_hash: str,
+        model_config_hash: str | None = None,
+    ) -> SemanticSourceProfile | None:
+        """Find an immutable matching profile, preferring enriched/cache matches.
+
+        Profile files are content-addressed. The directory scan is deliberately
+        read-only; it avoids a mutable "current profile" pointer that could
+        change an already-published catalog's lineage.
+        """
+        if self.profile_root.is_symlink() or not self.profile_root.is_dir():
+            return None
+        matches: list[SemanticSourceProfile] = []
+        try:
+            paths = list(self.profile_root.glob("semprof_*.json"))
+        except OSError:
+            return None
+        for path in paths:
+            profile_id = path.stem
+            profile = self.load_profile(profile_id)
+            if profile is None or (
+                profile.document_id != document_id
+                or profile.content_hash != content_hash
+                or profile.parsed_artifact_id != parsed_artifact_id
+                or profile.parse_config_hash != parse_config_hash
+            ):
+                continue
+            if model_config_hash is not None:
+                if profile.model_config_hash == model_config_hash:
+                    return profile
+                continue
+            matches.append(profile)
+        if not matches:
+            return None
+        matches.sort(
+            key=lambda profile: (
+                profile.coverage is not None and profile.coverage.status == "complete",
+                profile.schema_version == "semantic-source-profile-v2",
+                profile.created_at,
+                profile.profile_id,
+            )
+        )
+        return matches[-1]
+
     def save_catalog(self, catalog: SemanticSourceCatalog) -> SemanticSourceCatalog:
         if not re.fullmatch(r"ws_[a-f0-9]{32}", catalog.workspace_id):
             raise ValueError("invalid workspace identity")
@@ -531,10 +622,70 @@ class SemanticCatalogStore:
             existing = SemanticSourceCatalog.model_validate_json(
                 path.read_text(encoding="utf-8")
             )
-            if existing.catalog_id != catalog.catalog_id:
-                raise ValueError("snapshot semantic catalog is immutable")
-            return existing
+            if existing.catalog_id == catalog.catalog_id:
+                return existing
+            # Preserve the first catalog bound to a snapshot and store later
+            # profile versions under their own immutable identity.
+            version_root = root / "by-id"
+            version_root.mkdir(parents=True, exist_ok=True)
+            if version_root.is_symlink() or version_root.resolve(
+                strict=True
+            ).parent != root.resolve(strict=True):
+                raise ValueError("versioned semantic catalog directory is invalid")
+            path = version_root / f"{catalog.catalog_id}.json"
+            if path.is_symlink():
+                raise ValueError(
+                    "versioned semantic catalog file must not be a symlink"
+                )
+            if path.exists():
+                existing = SemanticSourceCatalog.model_validate_json(
+                    path.read_text(encoding="utf-8")
+                )
+                if existing.catalog_id != catalog.catalog_id:
+                    raise ValueError("versioned semantic catalog identity conflicts")
+                return existing
         atomic_write_text(path, payload)
+        return catalog
+
+    def load_catalog_by_id(
+        self, workspace_id: str, catalog_id: str
+    ) -> SemanticSourceCatalog | None:
+        """Load an immutable catalog version by its scientific identity."""
+        if not re.fullmatch(r"ws_[a-f0-9]{32}", workspace_id):
+            return None
+        if not re.fullmatch(r"semcat_[a-f0-9]{64}", catalog_id):
+            return None
+        root = self.workspace_root / workspace_id / "product" / "semantic-catalogs"
+        path = root / "by-id" / f"{catalog_id}.json"
+        if path.is_symlink() or any(
+            candidate.is_symlink()
+            for candidate in (
+                self.workspace_root / workspace_id,
+                self.workspace_root / workspace_id / "product",
+                root,
+                root / "by-id",
+            )
+        ):
+            return None
+        try:
+            workspace_root = self.workspace_root.resolve(strict=True)
+            resolved_path = path.resolve(strict=True)
+            if workspace_root not in resolved_path.parents:
+                return None
+            catalog = SemanticSourceCatalog.model_validate_json(
+                path.read_text(encoding="utf-8")
+            )
+        except OSError, ValueError, TypeError:
+            return None
+        expected_id = semantic_catalog_id(
+            catalog.workspace_id, catalog.snapshot_id, catalog.sources
+        )
+        if (
+            catalog.workspace_id != workspace_id
+            or catalog.catalog_id != catalog_id
+            or expected_id != catalog_id
+        ):
+            return None
         return catalog
 
     def load_catalog(

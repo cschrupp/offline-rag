@@ -120,7 +120,9 @@ class _FakeQdrant:
 def _provision_assets(settings: AppSettings) -> None:
     settings.paths.docling_artifacts.mkdir(parents=True, exist_ok=True)
     (settings.paths.docling_artifacts / "placeholder.bin").write_bytes(b"unit")
-    write_provisioning_manifest(settings.paths.docling_artifacts, docling_version="test")
+    write_provisioning_manifest(
+        settings.paths.docling_artifacts, docling_version="test"
+    )
     if not (TIKTOKEN_SRC / "offline-rag-tokenizer.json").exists():
         pytest.skip("tiktoken artifacts not provisioned")
     if settings.paths.tokenizer_artifacts.exists():
@@ -147,12 +149,16 @@ def _settings(tmp_path: Path) -> AppSettings:
     reranker = settings.reranker.model_copy(
         update={"enabled": True, "implementation": "fake"}
     )
-    settings = settings.model_copy(update={"generation": generation, "reranker": reranker})
+    settings = settings.model_copy(
+        update={"generation": generation, "reranker": reranker}
+    )
     _provision_assets(settings)
     return settings
 
 
-def _runtime(settings: AppSettings, qdrant: _FakeQdrant | None = None) -> ApplicationRuntime:
+def _runtime(
+    settings: AppSettings, qdrant: _FakeQdrant | None = None
+) -> ApplicationRuntime:
     q = qdrant if qdrant is not None else _FakeQdrant()
     embedder = FakeEmbedder(dimension=8, normalize=True)
     reranker = FakeReranker()
@@ -453,6 +459,7 @@ def _patch_execute(
         answer_intent: str,
         control: object | None = None,
         document_ids: object | None = None,
+        **_execution_options: Any,
     ) -> GroundedAnswerResult:
         del control, document_ids, answer_intent
         captured["question"] = retrieval_question
@@ -619,7 +626,9 @@ def test_snapshot_pin_mid_flight_and_resolve_once(
 
     seen: dict[str, Any] = {"dense": None, "lexical": None, "published_n1": False}
 
-    dense = DenseRetriever(settings, embedder=FakeEmbedder(dimension=8), backend=_FakeQdrant())
+    dense = DenseRetriever(
+        settings, embedder=FakeEmbedder(dimension=8), backend=_FakeQdrant()
+    )
     lexical_backend_settings = settings
 
     class _LexicalShim:
@@ -718,6 +727,7 @@ def test_snapshot_pin_mid_flight_and_resolve_once(
         answer_intent: str,
         control: object | None = None,
         document_ids: object | None = None,
+        **_execution_options: Any,
     ) -> GroundedAnswerResult:
         del control, document_ids, answer_intent
         binding = handle.binding
@@ -755,19 +765,17 @@ def test_snapshot_pin_mid_flight_and_resolve_once(
     )
     # Current pointer is N+1 after hybrid test.
     current = orig_resolve("engineering")
-    resp = run_product_query(
-        runtime, corpus="engineering", question="pin product path"
-    )
+    resp = run_product_query(runtime, corpus="engineering", question="pin product path")
     assert resolve_calls["n"] == 1
     assert resp.snapshot_id == current.snapshot_id
     assert product_seen["snapshot_id"] == current.snapshot_id
     assert product_seen["dense_index_id"] == current.identity.dense_index_id
     assert product_seen["lexical_index_id"] == current.identity.lexical_index_id
-    assert product_seen["chunk_manifest"] == Path(
-        current.identity.chunk_manifest
-    ).name
+    assert product_seen["chunk_manifest"] == Path(current.identity.chunk_manifest).name
     assert product_seen["source_map"] == {"doc_002": "other.pdf"}
-    assert runtime.publication.resolve("engineering").snapshot_id == product_seen["sid_n2"]
+    assert (
+        runtime.publication.resolve("engineering").snapshot_id == product_seen["sid_n2"]
+    )
     del orig_dense_retrieve, lexical_backend_settings
     runtime.shutdown()
 
@@ -797,7 +805,9 @@ def test_query_reuses_process_scoped_resources(
 
     orig_rerank = HybridRerankRetriever.__init__
 
-    def rerank_init(self, settings_arg, *, hybrid=None, reranker=None, input_builder=None):
+    def rerank_init(
+        self, settings_arg, *, hybrid=None, reranker=None, input_builder=None
+    ):
         seen["reranker"] = reranker
         return orig_rerank(
             self,
@@ -826,7 +836,9 @@ def test_query_reuses_process_scoped_resources(
             lexical_index_id=snap.identity.lexical_index_id,
         )
 
-    monkeypatch.setattr(GroundedAnswerOrchestrator, "run_grounded_query_core", fake_answer)
+    monkeypatch.setattr(
+        GroundedAnswerOrchestrator, "run_grounded_query_core", fake_answer
+    )
 
     snap = runtime.publication.resolve("engineering")
     key = (snap.corpus_name, snap.snapshot_id)
@@ -1190,7 +1202,11 @@ def test_trace_get_keeps_snapshot_and_rejects_unknown(
             assert bad_resp.json()["error"]["code"] == "trace_unknown"
 
         # Path traversal segment must not create files under traces/.
-        before = set(settings.paths.traces.glob("*")) if settings.paths.traces.exists() else set()
+        before = (
+            set(settings.paths.traces.glob("*"))
+            if settings.paths.traces.exists()
+            else set()
+        )
         for url in (
             "/v1/trace/../etc/passwd",
             "/v1/trace/%2e%2e%2fetc%2fpasswd",
@@ -1298,6 +1314,7 @@ def test_health_responsive_during_blocking_query(
         answer_intent: str,
         control: object | None = None,
         document_ids: object | None = None,
+        **_execution_options: Any,
     ) -> GroundedAnswerResult:
         del control, document_ids, answer_intent
         entered.set()
@@ -1358,7 +1375,10 @@ def test_openapi_includes_query_and_trace_only_as_new_additions(
     _publish_ready(runtime)
     _patch_execute(
         monkeypatch,
-        _canned(citations=[_citation()], context_config_hash=_config_hashes(settings)["context_config_hash"]),
+        _canned(
+            citations=[_citation()],
+            context_config_hash=_config_hashes(settings)["context_config_hash"],
+        ),
     )
     app = create_app(runtime=runtime)
     with TestClient(app, raise_server_exceptions=False) as client:
@@ -1419,6 +1439,7 @@ def test_same_snapshot_query_runtime_cache_reuse(
         answer_intent: str,
         control: object | None = None,
         document_ids: object | None = None,
+        **_execution_options: Any,
     ) -> GroundedAnswerResult:
         del control, document_ids, answer_intent
         lexical_ids.append(id(handle.lexical))
@@ -1466,6 +1487,7 @@ def test_cache_n_to_n1_keeps_inflight_n_and_binds_new_entry(
         answer_intent: str,
         control: object | None = None,
         document_ids: object | None = None,
+        **_execution_options: Any,
     ) -> GroundedAnswerResult:
         del control, document_ids, answer_intent
         if retrieval_question == "inflight-n":
@@ -1561,6 +1583,7 @@ def test_query_runtime_cache_closes_owned_resources_on_shutdown(
         answer_intent: str,
         control: object | None = None,
         document_ids: object | None = None,
+        **_execution_options: Any,
     ) -> GroundedAnswerResult:
         del control, document_ids, answer_intent
         lexical = handle.lexical

@@ -17,7 +17,10 @@ from offline_rag.ingestion.persistence import (
     write_parsed_document,
 )
 from offline_rag.ingestion.semantic_catalog import (
+    ProfileField,
     SemanticCatalogStore,
+    SemanticProfileCoverage,
+    _stored_profile_id,
     build_semantic_source_profile,
 )
 
@@ -228,6 +231,62 @@ def test_catalog_is_bound_to_snapshot_and_checksum_verified_artifacts(
         == profiles[parsed.document.document_id].profile_id
     )
 
+    deterministic_profile = profiles[parsed.document.document_id]
+    enriched_profile = deterministic_profile.model_copy(
+        update={
+            "schema_version": "semantic-source-profile-v2",
+            "enrichment_contract": "semantic-source-profile-enriched-v2",
+            "model_identity": "openai_compatible:test-model",
+            "model_config_hash": "enrichment-config-test",
+            "prompt_contract": "semantic-source-enrichment-prompt-v2",
+            "prompt_sha256": "a" * 64,
+            "coverage": SemanticProfileCoverage(
+                status="complete",
+                source_block_count=len(parsed.blocks),
+                covered_source_block_count=len(parsed.blocks),
+                expected_section_count=1,
+                summarized_section_count=1,
+                omitted_section_count=0,
+                provider_call_count=2,
+                estimated_input_tokens=100,
+            ),
+            "fields": {
+                **deterministic_profile.fields,
+                "executive_summary": ProfileField(
+                    status="derived",
+                    value="A source-grounded summary.",
+                    source_block_ids=[block.id for block in parsed.blocks],
+                ),
+            },
+            "profile_id": "pending",
+        }
+    )
+    enriched_profile = enriched_profile.model_copy(
+        update={"profile_id": _stored_profile_id(enriched_profile)}
+    )
+    store = SemanticCatalogStore(settings.paths.processed, settings.paths.workspaces)
+    store.save_profile(enriched_profile)
+
+    enriched_catalog, enriched_profiles = load_or_build_semantic_catalog(
+        settings,
+        workspace_id=workspace_id,
+        corpus_name="corpus_test",
+        snapshot_id=snapshot_id,
+    )
+    assert enriched_catalog.catalog_id != catalog.catalog_id
+    assert enriched_catalog.sources[0].profile_id == enriched_profile.profile_id
+    assert (
+        enriched_profiles[parsed.document.document_id].fields["executive_summary"].value
+        == "A source-grounded summary."
+    )
+    assert (
+        store.load_catalog(workspace_id, snapshot_id).catalog_id == catalog.catalog_id
+    )
+    assert (
+        store.load_catalog_by_id(workspace_id, enriched_catalog.catalog_id).catalog_id
+        == enriched_catalog.catalog_id
+    )
+
     # The immutable source artifact remains untouched and the profile is derived.
     assert artifact_bytes_hash(artifact_path.read_bytes()) == artifact_hash
 
@@ -284,7 +343,7 @@ def test_rewrite_catalog_is_snapshot_and_scope_bound_and_token_bounded(
         TiktokenTokenCounter, "count", lambda _self, text: len(text.split())
     )
 
-    metadata, catalog_id = build_scoped_rewrite_catalog_metadata(
+    catalog_result = build_scoped_rewrite_catalog_metadata(
         settings,
         workspace_id=workspace_id,
         corpus_name="corpus_test",
@@ -293,15 +352,16 @@ def test_rewrite_catalog_is_snapshot_and_scope_bound_and_token_bounded(
         question="Where is MReX described?",
         token_budget=500,
     )
-    payload = json.loads(metadata)
-    assert payload["catalog_id"] == catalog_id
-    assert payload["snapshot_id"] == snapshot_id
-    assert [row["source_id"] for row in payload["sources"]] == [
-        parsed.document.document_id
-    ]
+    payload = json.loads(catalog_result.metadata_json)
+    assert catalog_result.catalog_id.startswith("semcat_")
+    assert payload["sources"][0]["source"] == 1
+    assert "document_id" not in payload["sources"][0]
     assert payload["sources"][0]["metadata"]
-    assert "where is MReX described" not in metadata
-    assert "NMR (nuclear magnetic resonance) measurements use SNR." not in metadata
+    assert "where is MReX described" not in catalog_result.metadata_json
+    assert (
+        "NMR (nuclear magnetic resonance) measurements use SNR."
+        not in catalog_result.metadata_json
+    )
 
     try:
         build_scoped_rewrite_catalog_metadata(
@@ -317,3 +377,29 @@ def test_rewrite_catalog_is_snapshot_and_scope_bound_and_token_bounded(
         assert "source scope" in str(exc)
     else:
         raise AssertionError("out-of-snapshot source scope was accepted")
+
+
+def test_rewrite_catalog_input_budget_uses_context_output_and_explicit_cap():
+    from offline_rag.recovery.rewrite_provider import (
+        effective_catalog_input_budget,
+    )
+
+    defaults = AppSettings()
+    rewriter = defaults.retrieval_recovery.rewriter
+    assert rewriter.catalog_model_context_tokens == 8192
+    assert effective_catalog_input_budget(defaults) == (
+        rewriter.catalog_model_context_tokens
+        - rewriter.max_output_tokens
+        - rewriter.catalog_context_safety_margin_tokens
+    )
+
+    capped = AppSettings(
+        retrieval_recovery=defaults.retrieval_recovery.model_copy(
+            update={
+                "rewriter": rewriter.model_copy(
+                    update={"catalog_input_token_budget": 1200}
+                )
+            }
+        )
+    )
+    assert effective_catalog_input_budget(capped) == 1200

@@ -37,6 +37,24 @@ from offline_rag.recovery.rewrite_provenance import (
 )
 
 
+def effective_catalog_input_budget(settings: AppSettings) -> int:
+    """Return input room after output reservation and model-context margin."""
+    rewriter = settings.retrieval_recovery.rewriter
+    available = (
+        rewriter.catalog_model_context_tokens
+        - rewriter.max_output_tokens
+        - rewriter.catalog_context_safety_margin_tokens
+    )
+    if rewriter.catalog_input_token_budget is not None:
+        available = min(available, rewriter.catalog_input_token_budget)
+    if available <= 0:
+        raise RecoveryRewriteError(
+            "catalog-aware rewrite has no available input context",
+            failure_reason="prompt_budget_exceeded",
+        )
+    return available
+
+
 def _auth_headers(api_key: str | None) -> dict[str, str]:
     if not api_key:
         return {}
@@ -208,22 +226,25 @@ class OpenAICompatibleRecoveryRewriter:
                 question, catalog_metadata or ""
             )
             counter = TiktokenTokenCounter(
-                encoding=self.settings.chunking.tokenizer.encoding,
+                encoding=rewriter_settings.catalog_tokenizer_encoding,
                 artifacts_path=self.settings.paths.tokenizer_artifacts,
             )
             serialized_messages = "\n".join(
                 f"{message['role']}\n{message['content']}" for message in messages
             )
             try:
-                input_tokens = counter.count(serialized_messages)
+                input_tokens = counter.count(serialized_messages) + (
+                    len(messages) * rewriter_settings.catalog_message_overhead_tokens
+                )
             except Exception as exc:
                 raise RecoveryRewriteError(
                     "catalog-aware rewrite tokenizer is unavailable",
                     failure_reason="catalog_tokenizer_unavailable",
                 ) from exc
-            if input_tokens > rewriter_settings.catalog_input_token_budget:
+            input_budget = effective_catalog_input_budget(self.settings)
+            if input_tokens > input_budget:
                 raise RecoveryRewriteError(
-                    "catalog-aware rewrite exceeds its configured input token budget",
+                    "catalog-aware rewrite exceeds the model-context input budget",
                     failure_reason="prompt_budget_exceeded",
                 )
             catalog_provenance = {
@@ -231,6 +252,10 @@ class OpenAICompatibleRecoveryRewriter:
                 "snapshot_id": snapshot_id,
                 "catalog_document_count": catalog_document_count,
                 "catalog_input_tokens": input_tokens,
+                "catalog_input_budget_tokens": input_budget,
+                "catalog_model_context_tokens": rewriter_settings.catalog_model_context_tokens,
+                "catalog_output_reservation_tokens": rewriter_settings.max_output_tokens,
+                "catalog_tokenizer_encoding": rewriter_settings.catalog_tokenizer_encoding,
             }
         else:
             if catalog_metadata is not None:

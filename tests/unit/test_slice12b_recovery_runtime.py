@@ -315,7 +315,7 @@ def test_catalog_aware_rewriter_has_distinct_identity_and_bounded_prompt(monkeyp
     )
     assert provenance.prompt_contract == CATALOG_CONDITIONAL_RECOVERY_REWRITE_PROMPT_V1
     assert rewriter.last_catalog_provenance["catalog_id"] == "semcat_test"
-    assert rewriter.last_catalog_provenance["catalog_input_tokens"] == 42
+    assert rewriter.last_catalog_provenance["catalog_input_tokens"] == 58
 
 
 def test_bound_rewrite_uses_conditional_provenance_and_prompt() -> None:
@@ -1223,13 +1223,18 @@ def test_attempt_observation_retains_sanitized_generation_failure_diagnostics():
     assert generation.stage_timings_ms == {"prompt_assembly": 12, "generation": 31}
 
 
-def test_snapshot_bound_evaluation_executor_retains_attempt_result(tmp_path):
+def test_snapshot_bound_evaluation_executor_retains_attempt_result(
+    tmp_path, monkeypatch
+):
+    from offline_rag.app.workspace.semantic_catalog import CatalogMetadataBuildResult
     from offline_rag.domain.generation import GroundedAnswerResult
     from offline_rag.generation.attempt_observation import GenerationAttemptEventV1
 
     settings = _settings(recovery_enabled=True)
     settings.retrieval_recovery.experimental_strategy = "r1"
+    settings.retrieval_recovery.rewriter.catalog_aware_query_rewrite = True
     binding = SimpleNamespace(
+        corpus_name="well-logging",
         snapshot_id="snapshot-test",
         corpus_id="corpus_test",
         chunk_set_id="chunkset_test",
@@ -1246,8 +1251,23 @@ def test_snapshot_bound_evaluation_executor_retains_attempt_result(tmp_path):
         generator_invoked=True,
     )
     runtime = SimpleNamespace(binding=binding, settings=settings)
+    catalog_result = CatalogMetadataBuildResult(
+        metadata_json='{"sources":[{"source":1,"metadata":[]}]}',
+        catalog_id="semcat_" + "f" * 64,
+        source_count=1,
+        metadata_candidate_count=4,
+        metadata_included_count=3,
+        metadata_omitted_count=1,
+        input_tokens=91,
+    )
+    monkeypatch.setattr(
+        "offline_rag.evaluation.conditional_recovery_execution.build_scoped_rewrite_catalog_metadata",
+        lambda *args, **kwargs: catalog_result,
+    )
+    catalog_observation = {}
 
     def answer(**kwargs):
+        catalog_observation.update(kwargs["semantic_catalog_provider"]())
         kwargs["attempt_observer"](
             GenerationAttemptEventV1(
                 request_id=kwargs["provider_correlation_id"],
@@ -1263,6 +1283,13 @@ def test_snapshot_bound_evaluation_executor_retains_attempt_result(tmp_path):
                 lexical_candidates=(),
                 context_latency_ms=10,
                 generation_latency_ms=20,
+                semantic_catalog_id=catalog_result.catalog_id,
+                semantic_catalog_snapshot_id="snapshot-test",
+                semantic_catalog_document_count=1,
+                catalog_metadata_candidate_count=4,
+                catalog_metadata_included_count=3,
+                catalog_metadata_omitted_count=1,
+                rewrite_input_tokens=91,
             )
         )
         return result
@@ -1293,6 +1320,14 @@ def test_snapshot_bound_evaluation_executor_retains_attempt_result(tmp_path):
         "candidate-1",
         "candidate-2",
     ]
+    assert catalog_observation["catalog_id"] == catalog_result.catalog_id
+    assert catalog_observation["snapshot_id"] == "snapshot-test"
+    assert catalog_observation["catalog_document_count"] == 1
+    assert (
+        execution.observation.attempts[0].semantic_catalog_id
+        == catalog_result.catalog_id
+    )
+    assert execution.observation.attempts[0].rewrite_input_tokens == 91
     stored = persist_conditional_recovery_observation(
         execution.observation,
         tmp_path / "isolated-run",

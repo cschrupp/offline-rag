@@ -18,20 +18,27 @@ from offline_rag.app.errors import AppError, ErrorCode, SafeErrorDetails
 from offline_rag.app.operations import OperationHandle
 from offline_rag.app.traces import ProductTraceStore
 from offline_rag.app.workspace.memory import WorkspaceMemory
+from offline_rag.app.workspace.semantic_catalog import CatalogMetadataBuildResult
 from offline_rag.app.workspace.store import WorkspaceStore
 from offline_rag.generation.openai_compatible import OpenAICompatibleGeneratorError
+from offline_rag.recovery.rewrite_contracts import RecoveryRewriteError
 
 
 class _QualifiedRewriteStub:
     def __init__(self, *, query: str = "retrieval terminology expansion") -> None:
         self.query = query
-        self.calls: list[tuple[str, float]] = []
+        self.calls: list[tuple[str, float, dict[str, Any]]] = []
         self.closed = False
 
     def rewrite_bound_query(
-        self, question: str, remaining_seconds: float, *, attempt_id: str
+        self,
+        question: str,
+        remaining_seconds: float,
+        *,
+        attempt_id: str,
+        **catalog_arguments,
     ) -> str:
-        self.calls.append((question, remaining_seconds))
+        self.calls.append((question, remaining_seconds, catalog_arguments))
         return self.query
 
     def close(self) -> None:
@@ -210,6 +217,138 @@ def test_conversation_api_recovers_once_on_pinned_selected_scope(
             conversation_trace is not None and conversation_trace.status == "answered"
         )
         assert conversation_trace.query_trace_id == body["query_trace_id"]
+
+
+@pytest.mark.parametrize("outcome", ["success", "failure", "skip", "cancel"])
+def test_catalog_aware_recovery_durably_records_metadata_for_all_outcomes(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    outcome: str,
+) -> None:
+    with _conversation_client(tmp_path) as (client, runtime, _captures, generator):
+        _enable_experimental_recovery(runtime, "r1")
+        runtime.settings.retrieval_recovery.rewriter.catalog_aware_query_rewrite = True
+        workspace_id, alpha_id, _beta_id, _alpha_document = _seed_workspace(
+            client, key=f"catalog-recovery-{outcome}"
+        )
+        catalog_result = CatalogMetadataBuildResult(
+            metadata_json='{"sources":[{"source":1,"metadata":[]}]}',
+            catalog_id="semcat_" + "a" * 64,
+            source_count=1,
+            metadata_candidate_count=3,
+            metadata_included_count=2,
+            metadata_omitted_count=1,
+            input_tokens=141,
+        )
+        monkeypatch.setattr(
+            "offline_rag.app.query.build_scoped_rewrite_catalog_metadata",
+            lambda *args, **kwargs: catalog_result,
+        )
+        rewrite_query = (
+            "What does the selected source say about this topic?"
+            if outcome == "skip"
+            else "retrieval terminology expansion"
+        )
+        rewrite = _QualifiedRewriteStub(query=rewrite_query)
+        monkeypatch.setattr(
+            "offline_rag.generation.orchestrate.OpenAICompatibleRecoveryRewriter",
+            lambda _settings: rewrite,
+        )
+        generation_calls = 0
+
+        def respond(request):
+            nonlocal generation_calls
+            text = "\n".join(message.content for message in request.messages)
+            if "conversation-context resolver" in text:
+                return json.dumps({"retrieval_question": "", "context_used": False})
+            generation_calls += 1
+            if generation_calls == 1:
+                return _answer_response(text, abstain=True)
+            return _answer_response(text, abstain=False)
+
+        generator._response_fn = respond  # type: ignore[attr-defined]
+        generator.generate_with_timeout = (  # type: ignore[attr-defined]
+            lambda request, *, timeout_seconds: generator.generate(request)
+        )
+
+        if outcome == "failure":
+
+            class _FailingRewrite:
+                def rewrite_bound_query(self, *args, **kwargs):
+                    raise RecoveryRewriteError(
+                        "controlled provider failure",
+                        failure_reason="provider_error",
+                        provider_http_status=503,
+                    )
+
+                def close(self):
+                    return None
+
+            monkeypatch.setattr(
+                "offline_rag.generation.orchestrate.OpenAICompatibleRecoveryRewriter",
+                lambda _settings: _FailingRewrite(),
+            )
+        elif outcome == "cancel":
+            original_checkpoint = OperationHandle.checkpoint
+
+            def cancel_after_rewrite(operation, where=None):
+                if where == "after_recovery_rewrite":
+                    raise AppError(
+                        ErrorCode.REQUEST_TIMEOUT,
+                        details=SafeErrorDetails(reason="query_deadline_exceeded"),
+                    )
+                return original_checkpoint(operation, where)
+
+            monkeypatch.setattr(OperationHandle, "checkpoint", cancel_after_rewrite)
+
+        response = client.post(
+            f"/v1/workspaces/{workspace_id}/conversation/turn",
+            json={
+                "question": "What does the selected source say about this topic?",
+                "source_ids": [alpha_id],
+            },
+        )
+        if outcome == "failure":
+            assert response.status_code == 500, response.text
+            trace_id = response.json()["trace_id"]
+        elif outcome == "cancel":
+            assert response.status_code == 504, response.text
+            trace_id = response.json()["trace_id"]
+        else:
+            assert response.status_code == 200, response.text
+            trace_id = response.json()["query_trace_id"]
+
+        trace = ProductTraceStore(runtime.settings).get(trace_id)
+        assert trace is not None and trace.internal_diagnostics is not None
+        recovery = trace.internal_diagnostics.conditional_recovery
+        assert recovery is not None
+        assert recovery.semantic_catalog_id == catalog_result.catalog_id
+        assert recovery.semantic_catalog_snapshot_id == trace.snapshot_id
+        assert recovery.semantic_catalog_document_count == 1
+        assert recovery.catalog_metadata_candidate_count == 3
+        assert recovery.catalog_metadata_included_count == 2
+        assert recovery.catalog_metadata_omitted_count == 1
+        assert recovery.catalog_input_tokens == 141
+        assert recovery.catalog_input_budget_tokens is not None
+        assert recovery.catalog_model_context_tokens == 8192
+        assert (
+            recovery.catalog_output_reservation_tokens
+            == runtime.settings.retrieval_recovery.rewriter.max_output_tokens
+        )
+        assert recovery.catalog_tokenizer_encoding == "cl100k_base"
+        serialized_trace = trace.model_dump_json()
+        assert "metadata_json" not in serialized_trace
+        assert "NMR (nuclear magnetic resonance)" not in serialized_trace
+        if outcome == "success":
+            assert trace.status == "answered"
+            assert recovery.outcome == "recovered_answer"
+        elif outcome == "failure":
+            assert recovery.failure_class == "provider_error"
+            assert recovery.provider_http_status == 503
+        elif outcome == "skip":
+            assert recovery.skip_reason == "invalid_or_unchanged_rewrite"
+        else:
+            assert recovery.failure_stage == "after_rewrite"
 
 
 def test_failed_recovery_preserves_one_terminal_error_trace_and_no_memory(

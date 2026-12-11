@@ -52,7 +52,9 @@ class _Closeable:
 def _provision(settings: AppSettings) -> None:
     settings.paths.docling_artifacts.mkdir(parents=True, exist_ok=True)
     (settings.paths.docling_artifacts / "placeholder.bin").write_bytes(b"unit")
-    write_provisioning_manifest(settings.paths.docling_artifacts, docling_version="test")
+    write_provisioning_manifest(
+        settings.paths.docling_artifacts, docling_version="test"
+    )
     if not (TIKTOKEN_SRC / "offline-rag-tokenizer.json").exists():
         pytest.skip("tiktoken artifacts not provisioned")
     if settings.paths.tokenizer_artifacts.exists():
@@ -76,7 +78,9 @@ def _settings(tmp_path: Path, **api_overrides: object) -> AppSettings:
             "approved_models": [APPROVED_MODEL],
         }
     )
-    api = settings.api.model_copy(update=api_overrides) if api_overrides else settings.api
+    api = (
+        settings.api.model_copy(update=api_overrides) if api_overrides else settings.api
+    )
     reranker = settings.reranker.model_copy(
         update={"enabled": True, "implementation": "fake"}
     )
@@ -101,7 +105,11 @@ def _runtime(settings: AppSettings) -> ApplicationRuntime:
     reranker = _RecordingReranker()
     generator = FakeGenerator(
         default_response=json.dumps(
-            {"abstain": True, "answer": None, "citation_ids": []}
+            {
+                "abstain": True,
+                "blocks": [],
+                "abstention_reason": "insufficient_support",
+            }
         )
     )
 
@@ -120,7 +128,9 @@ def _runtime(settings: AppSettings) -> ApplicationRuntime:
 
 
 @contextmanager
-def _client(tmp_path: Path, **api: object) -> Iterator[tuple[TestClient, ApplicationRuntime]]:
+def _client(
+    tmp_path: Path, **api: object
+) -> Iterator[tuple[TestClient, ApplicationRuntime]]:
     settings = _settings(tmp_path, **api)
     runtime = _runtime(settings)
     app = create_app(runtime=runtime)
@@ -152,7 +162,9 @@ def _product_current(settings: AppSettings, corpus: str) -> str | None:
     path = current_pointer_path(settings.paths.corpora, corpus)
     if not path.exists():
         return None
-    return PublishedPointer.model_validate_json(path.read_text(encoding="utf-8")).snapshot_id
+    return PublishedPointer.model_validate_json(
+        path.read_text(encoding="utf-8")
+    ).snapshot_id
 
 
 # ---------------------------------------------------------------------------
@@ -274,7 +286,9 @@ def test_f9_source_rename_replay_after_replace(tmp_path: Path) -> None:
         )
         assert _wait(client, add.json()["operation_id"])["status"] == "succeeded"
         ws = client.get(f"/v1/workspaces/{wid}").json()
-        sid = client.get(f"/v1/workspaces/{wid}/sources").json()["sources"][0]["source_id"]
+        sid = client.get(f"/v1/workspaces/{wid}/sources").json()["sources"][0][
+            "source_id"
+        ]
         rename = client.patch(
             f"/v1/workspaces/{wid}/sources/{sid}",
             json={"display_name": "renamed.txt"},
@@ -504,7 +518,9 @@ def test_f13_patch_crash_before_workspace_write(tmp_path: Path) -> None:
         runtime.shutdown()
 
 
-def test_f13_patch_crash_after_workspace_before_journal_committed(tmp_path: Path) -> None:
+def test_f13_patch_crash_after_workspace_before_journal_committed(
+    tmp_path: Path,
+) -> None:
     """Torn window: workspace.json landed; journal still INTENT (no mark_committed)."""
     settings = _settings(tmp_path)
     runtime = _runtime(settings)
@@ -578,7 +594,9 @@ def test_f13_delete_crash_before_workspace_write(tmp_path: Path) -> None:
 
         out = recover_workspace_transactions(settings)
         assert any(item[1] == "A" for item in out["sync_mutations"])
-        assert ops.get(wid, op.operation_id).status is ManagedOperationStatus.INTERRUPTED
+        assert (
+            ops.get(wid, op.operation_id).status is ManagedOperationStatus.INTERRUPTED
+        )
         assert store.get(wid).revision == prior_rev
         assert store.get(wid).status.value == "empty"
     finally:
@@ -653,7 +671,9 @@ def test_f13_source_patch_three_crash_points(tmp_path: Path) -> None:
             files={"files": ("a.txt", b"src patch pumps\n", "text/plain")},
         )
         assert _wait(client, add.json()["operation_id"])["status"] == "succeeded"
-        sid = client.get(f"/v1/workspaces/{wid}/sources").json()["sources"][0]["source_id"]
+        sid = client.get(f"/v1/workspaces/{wid}/sources").json()["sources"][0][
+            "source_id"
+        ]
         settings = runtime.settings
         from offline_rag.app.workspace.leases import WorkspaceMutationLease
         from offline_rag.app.workspace.lifecycle import recover_workspace_transactions
@@ -663,7 +683,9 @@ def test_f13_source_patch_three_crash_points(tmp_path: Path) -> None:
         )
         out = recover_workspace_transactions(settings)
         assert any(item[1] == "A" for item in out["sync_mutations"])
-        assert ops.get(wid, op_a.operation_id).status is ManagedOperationStatus.INTERRUPTED
+        assert (
+            ops.get(wid, op_a.operation_id).status is ManagedOperationStatus.INTERRUPTED
+        )
         assert store.get(wid).revision == prior
 
         op_b, prepared, result, sync, store, ops, _ = _f13_prepare_source_patch(
@@ -706,12 +728,23 @@ def test_f7_failure_recovery_holds_corpus_lease(tmp_path: Path) -> None:
         release = threading.Event()
         original = NonEmptyPublicationCoordinator.recover
 
-        def gated(self, workspace_id, *, lease=None, corpus_lease=None):
+        def gated(
+            self,
+            workspace_id,
+            *,
+            lease=None,
+            corpus_lease=None,
+            terminalize_abandoned=True,
+        ):
             entered.set()
             assert corpus_lease is not None and corpus_lease.held
             assert release.wait(timeout=10)
             return original(
-                self, workspace_id, lease=lease, corpus_lease=corpus_lease
+                self,
+                workspace_id,
+                lease=lease,
+                corpus_lease=corpus_lease,
+                terminalize_abandoned=terminalize_abandoned,
             )
 
         NonEmptyPublicationCoordinator.recover = gated  # type: ignore[method-assign]
@@ -754,15 +787,21 @@ def test_f7_failure_recovery_holds_corpus_lease(tmp_path: Path) -> None:
 # ---------------------------------------------------------------------------
 
 
-def _legacy_ingest_body(corpus: str, filename: str, content: bytes) -> tuple[bytes, str]:
+def _legacy_ingest_body(
+    corpus: str, filename: str, content: bytes
+) -> tuple[bytes, str]:
     boundary = "----own"
     body = (
-        f"--{boundary}\r\n"
-        f'Content-Disposition: form-data; name="corpus"\r\n\r\n{corpus}\r\n'
-        f"--{boundary}\r\n"
-        f'Content-Disposition: form-data; name="files"; filename="{filename}"\r\n'
-        f"Content-Type: text/plain\r\n\r\n"
-    ).encode() + content + f"\r\n--{boundary}--\r\n".encode()
+        (
+            f"--{boundary}\r\n"
+            f'Content-Disposition: form-data; name="corpus"\r\n\r\n{corpus}\r\n'
+            f"--{boundary}\r\n"
+            f'Content-Disposition: form-data; name="files"; filename="{filename}"\r\n'
+            f"Content-Type: text/plain\r\n\r\n"
+        ).encode()
+        + content
+        + f"\r\n--{boundary}--\r\n".encode()
+    )
     return body, boundary
 
 
@@ -788,7 +827,9 @@ def test_workspace_owned_corpus_blocks_legacy_ingest(tmp_path: Path) -> None:
         assert legacy.status_code == 409, legacy.text
         assert legacy.json()["error"]["code"] == "workspace_conflict"
         assert _product_current(runtime.settings, corpus) == snap
-        ok_body, boundary = _legacy_ingest_body("manuals", "y.txt", b"standalone pumps\n")
+        ok_body, boundary = _legacy_ingest_body(
+            "manuals", "y.txt", b"standalone pumps\n"
+        )
         ok = client.post(
             "/v1/ingest",
             content=ok_body,
@@ -967,7 +1008,9 @@ def test_f15_recovery_nonfinal_remove_result(tmp_path: Path) -> None:
         )
         assert _wait(client, add.json()["operation_id"])["status"] == "succeeded"
         sources = client.get(f"/v1/workspaces/{wid}/sources").json()["sources"]
-        remove_id = next(s["source_id"] for s in sources if s["display_name"] == "one.txt")
+        remove_id = next(
+            s["source_id"] for s in sources if s["display_name"] == "one.txt"
+        )
         removed_version = next(
             s["version"] for s in sources if s["source_id"] == remove_id
         )
@@ -1086,7 +1129,13 @@ def test_f12_pipeline_supersession_isolation(tmp_path: Path) -> None:
 
         def _capture(request: GeneratorRequest) -> str:
             generator_requests.append(request)
-            return json.dumps({"abstain": True, "answer": None, "citation_ids": []})
+            return json.dumps(
+                {
+                    "abstain": True,
+                    "blocks": [],
+                    "abstention_reason": "insufficient_support",
+                }
+            )
 
         embedder = FakeEmbedder(dimension=8, normalize=True)
         reranker = _RecordingReranker()
@@ -1159,9 +1208,7 @@ def test_f12_pipeline_supersession_isolation(tmp_path: Path) -> None:
                 chunk_set_id=binding.chunk_set_id,
             )
             dense_docs = {c.document_id for c in dens.candidates}
-            dense_text = " ".join(
-                getattr(c, "text", "") or "" for c in dens.candidates
-            )
+            dense_text = " ".join(getattr(c, "text", "") or "" for c in dens.candidates)
             assert old_doc not in dense_docs
             assert OLD_MARKER not in dense_text
 
@@ -1303,7 +1350,9 @@ def test_f17_source_patch_reconciles_after_post_write_apperror(tmp_path: Path) -
             files={"files": ("a.txt", b"f17 src pumps\n", "text/plain")},
         )
         assert _wait(client, add.json()["operation_id"])["status"] == "succeeded"
-        sid = client.get(f"/v1/workspaces/{wid}/sources").json()["sources"][0]["source_id"]
+        sid = client.get(f"/v1/workspaces/{wid}/sources").json()["sources"][0][
+            "source_id"
+        ]
         rev = client.get(f"/v1/workspaces/{wid}").json()["revision"]
         life = runtime.workspace_lifecycle
         original = type(life.sync_mutations).mark_workspace_committed
@@ -1458,9 +1507,7 @@ def _wait_startup_trap(
     timeout: float = 30.0,
 ) -> Path:
     """Wait until the worker hit the SUCCEEDED crash with journal retained."""
-    journal = (
-        settings.paths.workspaces / workspace_id / "journal" / journal_name
-    )
+    journal = settings.paths.workspaces / workspace_id / "journal" / journal_name
     deadline = time.time() + timeout
     while time.time() < deadline:
         if crash["hit"] and journal.is_file():
@@ -1575,7 +1622,9 @@ def test_f18_startup_recovery_nonfinal_remove_result(tmp_path: Path) -> None:
         )
         assert _wait(client, add.json()["operation_id"])["status"] == "succeeded"
         sources = client.get(f"/v1/workspaces/{wid}/sources").json()["sources"]
-        remove_id = next(s["source_id"] for s in sources if s["display_name"] == "one.txt")
+        remove_id = next(
+            s["source_id"] for s in sources if s["display_name"] == "one.txt"
+        )
         removed_version = next(
             s["version"] for s in sources if s["source_id"] == remove_id
         )

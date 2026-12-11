@@ -79,7 +79,18 @@ def build_conditional_recovery_rewriter_semantic_payload(
                 "prompt_contract_literal": CATALOG_CONDITIONAL_RECOVERY_REWRITE_PROMPT_V1,
                 "prompt_template_sha256": catalog_conditional_recovery_prompt_sha256(),
                 "input_contract": "catalog-conditional-recovery-query-input-v1",
-                "catalog_input_token_budget": int(rewriter.catalog_input_token_budget),
+                "catalog_input_token_budget": rewriter.catalog_input_token_budget,
+                "catalog_model_context_tokens": int(
+                    rewriter.catalog_model_context_tokens
+                ),
+                "catalog_tokenizer_encoding": rewriter.catalog_tokenizer_encoding,
+                "catalog_message_overhead_tokens": int(
+                    rewriter.catalog_message_overhead_tokens
+                ),
+                "catalog_context_safety_margin_tokens": int(
+                    rewriter.catalog_context_safety_margin_tokens
+                ),
+                "max_output_tokens": int(rewriter.max_output_tokens),
             }
         )
         return payload

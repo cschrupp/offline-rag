@@ -144,7 +144,10 @@ def test_install_rerun_only_replaces_application_and_keeps_persistent_roots() ->
     assert 'activate-release --app-link "$APP_DIR"' in installer
     assert '"$APP_DIR/.venv/bin/offline-rag" --help' in installer
     assert "git archive" in builder
-    assert "npm ci && npm run build" in builder
+    assert (
+        '(cd "$SOURCE/ui" && npm ci && VITE_SENECA_SOURCE_SHA="$SOURCE_SHA" '
+        "npm run build)"
+    ) in builder
     assert "RELEASE.json" in builder
     assert "sha256sum" in builder
     assert "git " not in installer

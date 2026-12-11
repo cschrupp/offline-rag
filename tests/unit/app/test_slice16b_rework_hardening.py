@@ -52,7 +52,9 @@ class _Closeable:
 def _provision_assets(settings: AppSettings) -> None:
     settings.paths.docling_artifacts.mkdir(parents=True, exist_ok=True)
     (settings.paths.docling_artifacts / "placeholder.bin").write_bytes(b"unit")
-    write_provisioning_manifest(settings.paths.docling_artifacts, docling_version="test")
+    write_provisioning_manifest(
+        settings.paths.docling_artifacts, docling_version="test"
+    )
     if not (TIKTOKEN_SRC / "offline-rag-tokenizer.json").exists():
         pytest.skip("tiktoken artifacts not provisioned")
     if settings.paths.tokenizer_artifacts.exists():
@@ -76,7 +78,9 @@ def _settings(tmp_path: Path, **api_overrides: object) -> AppSettings:
             "approved_models": [APPROVED_MODEL],
         }
     )
-    api = settings.api.model_copy(update=api_overrides) if api_overrides else settings.api
+    api = (
+        settings.api.model_copy(update=api_overrides) if api_overrides else settings.api
+    )
     reranker = settings.reranker.model_copy(
         update={"enabled": True, "implementation": "fake"}
     )
@@ -95,7 +99,13 @@ def _runtime(settings: AppSettings) -> ApplicationRuntime:
         _ = request
         # Deterministic abstention keeps HTTP query on the contract without
         # requiring citation-valid grounded JSON from digest embeddings.
-        return json.dumps({"abstain": True, "answer": None, "citation_ids": []})
+        return json.dumps(
+            {
+                "abstain": True,
+                "blocks": [],
+                "abstention_reason": "insufficient_support",
+            }
+        )
 
     generator = FakeGenerator(response_fn=_response_fn)
 
@@ -114,7 +124,9 @@ def _runtime(settings: AppSettings) -> ApplicationRuntime:
 
 
 @contextmanager
-def _client(tmp_path: Path, **api_overrides: object) -> Iterator[tuple[TestClient, ApplicationRuntime]]:
+def _client(
+    tmp_path: Path, **api_overrides: object
+) -> Iterator[tuple[TestClient, ApplicationRuntime]]:
     settings = _settings(tmp_path, **api_overrides)
     runtime = _runtime(settings)
     app = create_app(runtime=runtime)
@@ -122,7 +134,9 @@ def _client(tmp_path: Path, **api_overrides: object) -> Iterator[tuple[TestClien
         yield client, runtime
 
 
-def _wait_operation(client: TestClient, operation_id: str, *, timeout: float = 60.0) -> dict:
+def _wait_operation(
+    client: TestClient, operation_id: str, *, timeout: float = 60.0
+) -> dict:
     deadline = time.time() + timeout
     while time.time() < deadline:
         response = client.get(f"/v1/operations/{operation_id}")
@@ -148,7 +162,9 @@ def _product_current(settings: AppSettings, corpus: str) -> str | None:
     path = current_pointer_path(settings.paths.corpora, corpus)
     if not path.exists():
         return None
-    return PublishedPointer.model_validate_json(path.read_text(encoding="utf-8")).snapshot_id
+    return PublishedPointer.model_validate_json(
+        path.read_text(encoding="utf-8")
+    ).snapshot_id
 
 
 def _active_source_text(settings: AppSettings, workspace_id: str) -> str:
@@ -349,7 +365,9 @@ def test_f3_retry_while_running_does_not_overload(tmp_path: Path) -> None:
             first = client.post(
                 f"/v1/workspaces/{wid}/sources",
                 headers={"Idempotency-Key": "same-add", "If-Match": '"1"'},
-                files={"files": ("a.txt", b"alpha content about pumps\n", "text/plain")},
+                files={
+                    "files": ("a.txt", b"alpha content about pumps\n", "text/plain")
+                },
             )
             assert first.status_code == 202, first.text
             op_id = first.json()["operation_id"]
@@ -367,7 +385,9 @@ def test_f3_retry_while_running_does_not_overload(tmp_path: Path) -> None:
             retry = client.post(
                 f"/v1/workspaces/{wid}/sources",
                 headers={"Idempotency-Key": "same-add", "If-Match": '"1"'},
-                files={"files": ("a.txt", b"alpha content about pumps\n", "text/plain")},
+                files={
+                    "files": ("a.txt", b"alpha content about pumps\n", "text/plain")
+                },
             )
             assert retry.status_code == 202, retry.text
             assert retry.json()["operation_id"] == op_id
@@ -479,7 +499,9 @@ def test_f1_corpus_lease_held_until_workspace_commit(tmp_path: Path) -> None:
             add = client.post(
                 f"/v1/workspaces/{wid}/sources",
                 headers={"Idempotency-Key": "f1-add", "If-Match": '"1"'},
-                files={"files": ("a.txt", b"lease hold text about pumps\n", "text/plain")},
+                files={
+                    "files": ("a.txt", b"lease hold text about pumps\n", "text/plain")
+                },
             )
             assert add.status_code == 202, add.text
             assert entered.wait(timeout=30)
@@ -589,7 +611,11 @@ def test_f4_spool_durable_before_202_and_interrupt(tmp_path: Path) -> None:
             present = list(staging.glob("ws_upload_*"))
             assert present or seen_spools
             for root in present or seen_spools:
-                files = list((root / "files").glob("*")) if (root / "files").exists() else []
+                files = (
+                    list((root / "files").glob("*"))
+                    if (root / "files").exists()
+                    else []
+                )
                 assert files or root.exists()
         finally:
             gate.set()
@@ -605,7 +631,9 @@ def test_f4_spool_durable_before_202_and_interrupt(tmp_path: Path) -> None:
         assert ws.status.value == "empty"
         assert ws.current_snapshot_id is None
         quarantined = quarantine_orphan_workspace_spools(runtime.settings)
-        assert quarantined or not list(runtime.settings.paths.staging.glob("ws_upload_*"))
+        assert quarantined or not list(
+            runtime.settings.paths.staging.glob("ws_upload_*")
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -681,9 +709,9 @@ def test_f6_supersession_old_marker_absent(tmp_path: Path) -> None:
         source_id = client.get(f"/v1/workspaces/{wid}/sources").json()["sources"][0][
             "source_id"
         ]
-        version_before = client.get(f"/v1/workspaces/{wid}/sources").json()["sources"][0][
-            "version"
-        ]
+        version_before = client.get(f"/v1/workspaces/{wid}/sources").json()["sources"][
+            0
+        ]["version"]
 
         # Query against N (binding only; generation may abstain under fake embedder).
         q_n = client.post(
@@ -770,8 +798,12 @@ def test_f6_batch_add_remove_without_reupload(tmp_path: Path) -> None:
         assert len(sources) == 2
         names = sorted(item["display_name"] for item in sources)
         assert names == ["one.txt", "two.txt"]
-        remove_id = next(s["source_id"] for s in sources if s["display_name"] == "one.txt")
-        keep_id = next(s["source_id"] for s in sources if s["display_name"] == "two.txt")
+        remove_id = next(
+            s["source_id"] for s in sources if s["display_name"] == "one.txt"
+        )
+        keep_id = next(
+            s["source_id"] for s in sources if s["display_name"] == "two.txt"
+        )
         ws = client.get(f"/v1/workspaces/{wid}").json()
         delete = client.delete(
             f"/v1/workspaces/{wid}/sources/{remove_id}",

@@ -66,7 +66,9 @@ class _Closeable:
 def _provision_assets(settings: AppSettings) -> None:
     settings.paths.docling_artifacts.mkdir(parents=True, exist_ok=True)
     (settings.paths.docling_artifacts / "placeholder.bin").write_bytes(b"unit")
-    write_provisioning_manifest(settings.paths.docling_artifacts, docling_version="test")
+    write_provisioning_manifest(
+        settings.paths.docling_artifacts, docling_version="test"
+    )
     if not (TIKTOKEN_SRC / "offline-rag-tokenizer.json").exists():
         pytest.skip("tiktoken artifacts not provisioned")
     if settings.paths.tokenizer_artifacts.exists():
@@ -93,7 +95,9 @@ def _settings(tmp_path: Path, **api_overrides: object) -> AppSettings:
     reranker = settings.reranker.model_copy(
         update={"enabled": True, "implementation": "fake"}
     )
-    api = settings.api.model_copy(update=api_overrides) if api_overrides else settings.api
+    api = (
+        settings.api.model_copy(update=api_overrides) if api_overrides else settings.api
+    )
     settings = settings.model_copy(
         update={"generation": generation, "reranker": reranker, "api": api}
     )
@@ -206,10 +210,13 @@ def _hold_execute(
 
     def _fake(
         handle: SnapshotQueryRuntimeHandle,
-        question: str,
         *,
+        retrieval_question: str,
+        answer_intent: str,
         control: OperationHandle | None = None,
+        **_execution_options: Any,
     ) -> GroundedAnswerResult:
+        del handle, answer_intent
         entered.set()
         while not release.is_set():
             if checkpoint_while_held and control is not None:
@@ -221,7 +228,7 @@ def _hold_execute(
         if control is not None:
             control.checkpoint("post_hold")
         if isinstance(canned, GroundedAnswerResult):
-            return canned.model_copy(update={"query": question})
+            return canned.model_copy(update={"query": retrieval_question})
         return canned
 
     monkeypatch.setattr("offline_rag.app.query._execute_snapshot_query", _fake)
@@ -266,9 +273,7 @@ def test_query_overload_and_independent_capacity_classes(
         lexical_index_id=identity.lexical_index_id,
         context_config_hash=identity.context_config_hash,
     )
-    _hold_execute(
-        monkeypatch, entered=entered, release=release, result=success
-    )
+    _hold_execute(monkeypatch, entered=entered, release=release, result=success)
     app = create_app(runtime=runtime)
     traces_before = {p.name for p in _trace_files(settings)}
 
@@ -416,10 +421,13 @@ def test_short_deadline_maps_to_request_timeout(
 
     def slow_execute(
         handle: SnapshotQueryRuntimeHandle,
-        question: str,
         *,
+        retrieval_question: str,
+        answer_intent: str,
         control: OperationHandle | None = None,
+        **_execution_options: Any,
     ) -> GroundedAnswerResult:
+        del handle, answer_intent
         deadline = time.monotonic() + 0.2
         while time.monotonic() < deadline:
             if control is not None:
@@ -432,7 +440,7 @@ def test_short_deadline_maps_to_request_timeout(
             dense_index_id=identity.dense_index_id,
             lexical_index_id=identity.lexical_index_id,
             context_config_hash=identity.context_config_hash,
-            query=question,
+            query=retrieval_question,
         )
 
     monkeypatch.setattr("offline_rag.app.query._execute_snapshot_query", slow_execute)
@@ -472,22 +480,23 @@ def test_generation_timeout_when_deadline_not_expired(
 
     def timeout_result(
         handle: SnapshotQueryRuntimeHandle,
-        question: str,
         *,
+        retrieval_question: str,
+        answer_intent: str,
         control: OperationHandle | None = None,
+        **_execution_options: Any,
     ) -> GroundedAnswerResult:
+        del handle, answer_intent
         if control is not None:
             control.checkpoint("pre_gen")
         return _canned(
             status="generation_failed",
             answer_text=None,
             generation_failure_reason="timeout",
-            query=question,
+            query=retrieval_question,
         )
 
-    monkeypatch.setattr(
-        "offline_rag.app.query._execute_snapshot_query", timeout_result
-    )
+    monkeypatch.setattr("offline_rag.app.query._execute_snapshot_query", timeout_result)
     op = runtime.operations.admit_query(deadline_seconds=30.0)
     try:
         with pytest.raises(AppError) as exc:
@@ -1115,9 +1124,7 @@ def test_ready_false_while_registry_draining_before_state_flip(
     release_cancel = threading.Event()
     real_signal_cancel = OperationHandle.signal_cancel
 
-    def blocking_signal_cancel(
-        self: OperationHandle, reason: CancelReason
-    ) -> None:
+    def blocking_signal_cancel(self: OperationHandle, reason: CancelReason) -> None:
         if reason is CancelReason.SHUTDOWN:
             entered_cancel.set()
             assert release_cancel.wait(timeout=5)
@@ -1152,9 +1159,7 @@ def test_ready_false_while_registry_draining_before_state_flip(
             transport=transport, base_url="http://test"
         ) as client:
             ready = await client.get("/health/ready")
-            docs = await client.get(
-                "/v1/documents", params={"corpus": "engineering"}
-            )
+            docs = await client.get("/v1/documents", params={"corpus": "engineering"})
             trace = await client.get("/v1/trace/trace_" + ("a" * 32))
             return ready, docs, trace
 
@@ -1446,9 +1451,9 @@ def test_product_query_passes_control_checkpoint_into_orchestrator(
 
     def answering(
         self: SnapshotQueryRuntimeHandle,
-        question: str,
         *,
         checkpoint: Any = None,
+        **_execution_options: Any,
     ) -> GroundedAnswerResult:
         assert checkpoint is not None
         checkpoint("before_context")

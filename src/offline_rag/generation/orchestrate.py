@@ -312,6 +312,27 @@ class GroundedAnswerOrchestrator:
                 rewrite_input_tokens=catalog_attempt_provenance.get(
                     "catalog_input_tokens"
                 ),
+                catalog_metadata_candidate_count=catalog_attempt_provenance.get(
+                    "catalog_metadata_candidate_count"
+                ),
+                catalog_metadata_included_count=catalog_attempt_provenance.get(
+                    "catalog_metadata_included_count"
+                ),
+                catalog_metadata_omitted_count=catalog_attempt_provenance.get(
+                    "catalog_metadata_omitted_count"
+                ),
+                catalog_input_budget_tokens=catalog_attempt_provenance.get(
+                    "catalog_input_budget_tokens"
+                ),
+                catalog_model_context_tokens=catalog_attempt_provenance.get(
+                    "catalog_model_context_tokens"
+                ),
+                catalog_output_reservation_tokens=catalog_attempt_provenance.get(
+                    "catalog_output_reservation_tokens"
+                ),
+                catalog_tokenizer_encoding=catalog_attempt_provenance.get(
+                    "catalog_tokenizer_encoding"
+                ),
                 failure_stage=failure_stage,
                 failure_class=failure_class,
             )
@@ -713,6 +734,18 @@ class GroundedAnswerOrchestrator:
                         recovery_block["semantic_catalog_document_count"] = (
                             catalog_context["catalog_document_count"]
                         )
+                        for field_name in (
+                            "catalog_metadata_candidate_count",
+                            "catalog_metadata_included_count",
+                            "catalog_metadata_omitted_count",
+                            "catalog_input_tokens",
+                            "catalog_input_budget_tokens",
+                            "catalog_model_context_tokens",
+                            "catalog_output_reservation_tokens",
+                            "catalog_tokenizer_encoding",
+                        ):
+                            if field_name in catalog_context:
+                                recovery_block[field_name] = catalog_context[field_name]
                         catalog_attempt_provenance.update(
                             {
                                 "catalog_id": catalog_context["catalog_id"],
@@ -720,6 +753,30 @@ class GroundedAnswerOrchestrator:
                                 "catalog_document_count": catalog_context[
                                     "catalog_document_count"
                                 ],
+                                "catalog_metadata_candidate_count": catalog_context.get(
+                                    "catalog_metadata_candidate_count", 0
+                                ),
+                                "catalog_metadata_included_count": catalog_context.get(
+                                    "catalog_metadata_included_count", 0
+                                ),
+                                "catalog_metadata_omitted_count": catalog_context.get(
+                                    "catalog_metadata_omitted_count", 0
+                                ),
+                                "catalog_input_tokens": catalog_context.get(
+                                    "catalog_input_tokens"
+                                ),
+                                "catalog_input_budget_tokens": catalog_context.get(
+                                    "catalog_input_budget_tokens"
+                                ),
+                                "catalog_model_context_tokens": catalog_context.get(
+                                    "catalog_model_context_tokens"
+                                ),
+                                "catalog_output_reservation_tokens": catalog_context.get(
+                                    "catalog_output_reservation_tokens"
+                                ),
+                                "catalog_tokenizer_encoding": catalog_context.get(
+                                    "catalog_tokenizer_encoding"
+                                ),
                             }
                         )
                     except Exception as exc:  # noqa: BLE001 - optional metadata fails closed

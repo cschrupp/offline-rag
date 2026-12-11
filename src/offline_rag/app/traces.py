@@ -179,6 +179,18 @@ class ProductTraceConditionalRecovery(BaseModel):
     rewriter_model: str | None = Field(default=None, max_length=256)
     rewriter_config_hash: str | None = Field(default=None, max_length=128)
     provider_http_status: int | None = Field(default=None, ge=100, le=599)
+    semantic_catalog_id: str | None = Field(default=None, max_length=128)
+    semantic_catalog_snapshot_id: str | None = Field(default=None, max_length=128)
+    semantic_catalog_document_count: int | None = Field(default=None, ge=0)
+    catalog_metadata_candidate_count: int | None = Field(default=None, ge=0)
+    catalog_metadata_included_count: int | None = Field(default=None, ge=0)
+    catalog_metadata_omitted_count: int | None = Field(default=None, ge=0)
+    catalog_input_tokens: int | None = Field(default=None, ge=0)
+    catalog_input_budget_tokens: int | None = Field(default=None, ge=0)
+    catalog_model_context_tokens: int | None = Field(default=None, ge=1)
+    catalog_output_reservation_tokens: int | None = Field(default=None, ge=1)
+    catalog_tokenizer_encoding: str | None = Field(default=None, max_length=80)
+    catalog_failure_class: str | None = Field(default=None, max_length=80)
     generation_attempts: list[ProductTraceGenerationAttempt] = Field(
         default_factory=list, max_length=2
     )

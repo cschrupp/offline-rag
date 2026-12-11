@@ -39,5 +39,12 @@ class GenerationAttemptEventV1:
     semantic_catalog_snapshot_id: str | None = None
     semantic_catalog_document_count: int | None = None
     rewrite_input_tokens: int | None = None
+    catalog_metadata_candidate_count: int | None = None
+    catalog_metadata_included_count: int | None = None
+    catalog_metadata_omitted_count: int | None = None
+    catalog_input_budget_tokens: int | None = None
+    catalog_model_context_tokens: int | None = None
+    catalog_output_reservation_tokens: int | None = None
+    catalog_tokenizer_encoding: str | None = None
     failure_stage: str | None = None
     failure_class: str | None = None

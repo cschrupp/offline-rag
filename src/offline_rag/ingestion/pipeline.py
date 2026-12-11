@@ -6,6 +6,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from offline_rag.config.models import AppSettings
 from offline_rag.core.ids import (
@@ -54,6 +55,9 @@ from offline_rag.ingestion.semantic_catalog import (
     build_semantic_source_profile,
 )
 from offline_rag.ingestion.text_parser import TextParser
+
+if TYPE_CHECKING:
+    from offline_rag.generation.protocol import Generator
 
 ParserFactory = Callable[[], object]
 
@@ -194,7 +198,13 @@ def run_ingestion(
     published_empty_parses: Mapping[str, PublishedEmptyParse] | None = None,
     on_progress: ProgressReporter | None = None,
     on_document_phase: ObservabilityReporter | None = None,
+    semantic_enrichment_generator: Generator | None = None,
 ) -> IngestionReport:
+    from offline_rag.ingestion.semantic_enrichment import (
+        enrich_semantic_source_profile,
+        semantic_enrichment_config_hash,
+    )
+
     started = datetime.now(tz=UTC)
     run_id = new_execution_id(prefix="ingest")
     name = validate_corpus_name(corpus_name)
@@ -398,15 +408,60 @@ def run_ingestion(
             )
             semantic_profile_status = "available"
             semantic_profile_failure: str | None = None
+            semantic_profile_coverage: dict[str, object] | None = None
             try:
                 catalog_store = SemanticCatalogStore(
                     settings.paths.processed, settings.paths.workspaces
                 )
-                catalog_store.save_profile(build_semantic_source_profile(parsed))
+                deterministic_profile = catalog_store.save_profile(
+                    build_semantic_source_profile(parsed)
+                )
+                if settings.semantic_enrichment.enabled:
+                    enrichment_hash = semantic_enrichment_config_hash(
+                        settings.semantic_enrichment
+                    )
+                    profile = catalog_store.find_profile_for_source(
+                        document_id=entry.document_id,
+                        content_hash=entry.source_content_hash,
+                        parsed_artifact_id=entry.parsed_artifact_id,
+                        parse_config_hash=entry.parse_config_hash,
+                        model_config_hash=enrichment_hash,
+                    )
+                    if (
+                        profile is not None
+                        and profile.coverage is not None
+                        and profile.coverage.status == "complete"
+                    ):
+                        semantic_profile_status = "enriched_cache_reused"
+                    elif semantic_enrichment_generator is None:
+                        semantic_profile_status = "deterministic_only"
+                        semantic_profile_failure = "provider_unavailable"
+                    else:
+                        profile = enrich_semantic_source_profile(
+                            parsed,
+                            generator=semantic_enrichment_generator,
+                            settings=settings.semantic_enrichment,
+                            model_config_hash=enrichment_hash,
+                            tokenizer_artifacts=settings.paths.tokenizer_artifacts,
+                            checkpoint_root=settings.paths.processed,
+                        )
+                        profile = catalog_store.save_profile(profile)
+                        semantic_profile_status = (
+                            "enriched"
+                            if profile.coverage
+                            and profile.coverage.status == "complete"
+                            else "enriched_partial"
+                        )
+                    if profile is not None and profile.coverage is not None:
+                        semantic_profile_coverage = profile.coverage.model_dump(
+                            mode="json"
+                        )
+                else:
+                    profile = deterministic_profile
             except Exception as exc:
                 # Enrichment is derived metadata. A profile failure must not
                 # invalidate otherwise usable source evidence or publication.
-                semantic_profile_status = "unavailable"
+                semantic_profile_status = "deterministic_only"
                 semantic_profile_failure = type(exc).__name__
             prior = previous_sources.get(source.source_path)
             if prior is None:
@@ -449,6 +504,11 @@ def run_ingestion(
                     processed_artifact=entry.processed_artifact,
                     metadata={
                         "semantic_profile_status": semantic_profile_status,
+                        **(
+                            {"semantic_profile_coverage": semantic_profile_coverage}
+                            if semantic_profile_coverage is not None
+                            else {}
+                        ),
                         **(
                             {"semantic_profile_failure_class": semantic_profile_failure}
                             if semantic_profile_failure

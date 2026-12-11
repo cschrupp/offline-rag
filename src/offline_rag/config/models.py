@@ -496,6 +496,91 @@ class GenerationSettings(BaseModel):
         return stripped or None
 
 
+class SemanticEnrichmentSettings(BaseModel):
+    """Explicit, bounded document enrichment using a configured provider."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: bool = False
+    provider: Literal["openai_compatible"] = "openai_compatible"
+    adapter_contract: NonEmptyStr = "openai-compatible-semantic-enrichment-v1"
+    base_url: NonEmptyStr = "http://127.0.0.1:11434/v1"
+    model: str | None = None
+    api_key: str | None = Field(default=None, repr=False, exclude=True)
+    approved_endpoints: list[NonEmptyStr] = Field(
+        default_factory=lambda: ["http://127.0.0.1:11434/v1"]
+    )
+    approved_models: list[NonEmptyStr] = Field(default_factory=list)
+    network_policy: Literal["localhost_only", "private_network"] = "localhost_only"
+    allow_source_content_transmission: bool = False
+    temperature: Score = 0.0
+    timeout_seconds: PositiveInt = 120
+    model_context_tokens: PositiveInt | None = None
+    tokenizer_encoding: NonEmptyStr = "cl100k_base"
+    tokenizer_contract: NonEmptyStr = "tiktoken-explicit-encoding-v1"
+    reserved_output_tokens: PositiveInt = 1200
+    context_safety_margin_tokens: NonNegativeInt = 256
+    max_section_input_tokens: PositiveInt = 6000
+    max_sections_per_document: PositiveInt = 128
+    max_provider_calls_per_document: PositiveInt = 160
+
+    @field_validator("temperature")
+    @classmethod
+    def _temperature_range(cls, value: float) -> float:
+        if value < 0.0 or value > 2.0:
+            raise ValueError("temperature must be between 0.0 and 2.0")
+        return value
+
+    @field_validator("model", mode="before")
+    @classmethod
+    def _normalize_model(cls, value: Any) -> str | None:
+        if value is None:
+            return None
+        if not isinstance(value, str):
+            raise TypeError("semantic_enrichment.model must be a string or null")
+        return value.strip() or None
+
+    @field_validator("api_key")
+    @classmethod
+    def _normalize_api_key(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        return value.strip() or None
+
+    @model_validator(mode="after")
+    def _validate_enabled_enrichment(self) -> SemanticEnrichmentSettings:
+        if self.enabled:
+            if self.model is None or self.model not in self.approved_models:
+                raise ValueError(
+                    "enabled semantic enrichment requires an approved model"
+                )
+            if self.model_context_tokens is None:
+                raise ValueError(
+                    "enabled semantic enrichment requires explicit model context"
+                )
+            if not self.allow_source_content_transmission:
+                raise ValueError(
+                    "enabled semantic enrichment requires explicit source-content authorization"
+                )
+            if (
+                self.reserved_output_tokens + self.context_safety_margin_tokens
+                >= self.model_context_tokens
+            ):
+                raise ValueError("semantic enrichment leaves no input context")
+        return self
+
+    def __repr__(self) -> str:
+        return (
+            "SemanticEnrichmentSettings("
+            f"enabled={self.enabled!r}, provider={self.provider!r}, "
+            f"base_url={self.base_url!r}, model={self.model!r}, "
+            f"api_key={'********' if self.api_key else None!r}, "
+            f"network_policy={self.network_policy!r}, "
+            f"model_context_tokens={self.model_context_tokens!r}, "
+            f"reserved_output_tokens={self.reserved_output_tokens!r})"
+        )
+
+
 class AuthoringContractSettings(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -589,7 +674,11 @@ class RecoveryRewriterSettings(BaseModel):
     )
     approved_models: list[str] = Field(default_factory=list)
     prompt_contract: Literal["recovery-query-rewrite-v1"] = "recovery-query-rewrite-v1"
-    catalog_input_token_budget: PositiveInt = 1200
+    catalog_input_token_budget: PositiveInt | None = None
+    catalog_model_context_tokens: PositiveInt = 8192
+    catalog_tokenizer_encoding: NonEmptyStr = "cl100k_base"
+    catalog_message_overhead_tokens: NonNegativeInt = 8
+    catalog_context_safety_margin_tokens: NonNegativeInt = 256
     output_contract: Literal["recovery-rewrite-output-v1"] = (
         "recovery-rewrite-output-v1"
     )
@@ -811,6 +900,9 @@ class AppSettings(BaseModel):
     reranker: RerankerSettings = Field(default_factory=RerankerSettings)
     context: ContextSettings = Field(default_factory=ContextSettings)
     generation: GenerationSettings = Field(default_factory=GenerationSettings)
+    semantic_enrichment: SemanticEnrichmentSettings = Field(
+        default_factory=SemanticEnrichmentSettings
+    )
     diagnostics: LocalDiagnosticSettings = Field(
         default_factory=LocalDiagnosticSettings
     )
@@ -833,4 +925,7 @@ class AppSettings(BaseModel):
         data = self.model_dump(mode="json")
         data.pop("api", None)
         data.pop("diagnostics", None)
+        # Derived catalog enrichment is independently versioned and must not
+        # change source parsing, passage, or retrieval identities.
+        data.pop("semantic_enrichment", None)
         return data
