@@ -372,6 +372,9 @@ class _EnrichmentCheckpointStore:
         attempt_number: int,
         maximum_attempts: int,
         section_index: int | None,
+        output_reservation_tokens: int,
+        additional_context_margin_tokens: int,
+        request_configuration_id: str,
     ) -> Path:
         """Durably record a provider attempt before the network call begins."""
         while True:
@@ -395,6 +398,9 @@ class _EnrichmentCheckpointStore:
                 "stage": stage,
                 "attempt_number": attempt_number,
                 "section_index": section_index,
+                "output_reservation_tokens": output_reservation_tokens,
+                "additional_context_margin_tokens": additional_context_margin_tokens,
+                "request_configuration_id": request_configuration_id,
                 "status": "started",
                 "normalization_policy": semantic_enrichment_normalization_identity(),
             }
@@ -897,6 +903,8 @@ def _generate(
     section_index: int | None,
     settings: SemanticEnrichmentSettings,
     counter: TokenCounter,
+    additional_context_margin_tokens: int = 0,
+    request_configuration_id: str = "semantic-enrichment-stage-budget-v1",
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     prompt_contract, _ = _STAGE_PROMPTS[stage]
     response_format = {
@@ -914,7 +922,10 @@ def _generate(
             schema_name, schema, counter
         )
         total_tokens = (
-            request_tokens + output_tokens + settings.context_safety_margin_tokens
+            request_tokens
+            + output_tokens
+            + settings.context_safety_margin_tokens
+            + additional_context_margin_tokens
         )
         if total_tokens > (settings.model_context_tokens or 0):
             checkpoint_store.record_job_state(
@@ -933,6 +944,9 @@ def _generate(
             attempt_number=attempt_number,
             maximum_attempts=settings.max_provider_calls_per_document,
             section_index=section_index,
+            output_reservation_tokens=output_tokens,
+            additional_context_margin_tokens=additional_context_margin_tokens,
+            request_configuration_id=request_configuration_id,
         )
         request = GeneratorRequest(
             messages=tuple(
@@ -948,6 +962,9 @@ def _generate(
                 "prompt_contract": prompt_contract,
                 "validation_contract": SEMANTIC_ENRICHMENT_VALIDATION_CONTRACT,
                 "stage": stage,
+                "output_reservation_tokens": output_tokens,
+                "additional_context_margin_tokens": additional_context_margin_tokens,
+                "request_configuration_id": request_configuration_id,
             },
         )
         try:
@@ -1059,6 +1076,10 @@ def enrich_semantic_source_profile(
     tokenizer_artifacts: Any,
     checkpoint_root: Path,
     token_counter: TokenCounter | None = None,
+    section_output_reservation_overrides: dict[int, int] | None = None,
+    section_output_reservation_override_id: str | None = None,
+    aggregation_packing_margin_tokens: int = 0,
+    aggregation_packing_configuration_id: str = "aggregation-packing-default-v1",
 ) -> SemanticSourceProfile:
     """Generate source-anchored summaries and terminology under hard budgets.
 
@@ -1104,6 +1125,30 @@ def enrich_semantic_source_profile(
     )
     all_sections = _sections(parsed)
     selected_sections = all_sections[: settings.max_sections_per_document]
+    section_output_reservation_overrides = section_output_reservation_overrides or {}
+    if any(
+        not isinstance(index, int)
+        or index < 0
+        or index >= len(selected_sections)
+        or not isinstance(tokens, int)
+        or isinstance(tokens, bool)
+        or tokens <= 0
+        for index, tokens in section_output_reservation_overrides.items()
+    ):
+        raise ValueError("section output reservation override is invalid")
+    if (
+        section_output_reservation_overrides
+        and not section_output_reservation_override_id
+    ):
+        raise ValueError("section output reservation override requires an identity")
+    if (
+        not isinstance(aggregation_packing_margin_tokens, int)
+        or isinstance(aggregation_packing_margin_tokens, bool)
+        or aggregation_packing_margin_tokens < 0
+    ):
+        raise ValueError("aggregation packing margin must be a nonnegative integer")
+    if not aggregation_packing_configuration_id:
+        raise ValueError("aggregation packing configuration identity is required")
     planned_calls: list[dict[str, Any]] = []
     for section_index, section in enumerate(selected_sections):
         empty_payload = {
@@ -1315,7 +1360,9 @@ def enrich_semantic_source_profile(
                 generator,
                 model=settings.model,
                 temperature=float(settings.temperature),
-                output_tokens=settings.section_output_tokens,
+                output_tokens=section_output_reservation_overrides.get(
+                    call["section_index"], settings.section_output_tokens
+                ),
                 payload=call["payload"],
                 stage="section",
                 schema_name="semantic_section_enrichment_v1",
@@ -1326,6 +1373,11 @@ def enrich_semantic_source_profile(
                 section_index=call["section_index"],
                 settings=settings,
                 counter=counter,
+                request_configuration_id=(
+                    section_output_reservation_override_id
+                    if call["section_index"] in section_output_reservation_overrides
+                    else "semantic-enrichment-stage-budget-v1"
+                ),
             )
             output_json = raw
             cached_usage = {
@@ -1420,7 +1472,10 @@ def enrich_semantic_source_profile(
             schema_name, schema, counter
         )
         return (
-            count + output_tokens + settings.context_safety_margin_tokens
+            count
+            + output_tokens
+            + settings.context_safety_margin_tokens
+            + aggregation_packing_margin_tokens
             <= settings.model_context_tokens,
             count,
         )
@@ -1517,6 +1572,8 @@ def enrich_semantic_source_profile(
                         section_index=None,
                         settings=settings,
                         counter=counter,
+                        additional_context_margin_tokens=aggregation_packing_margin_tokens,
+                        request_configuration_id=aggregation_packing_configuration_id,
                     )
                     output = raw
                     rollup_input = _count_messages(
@@ -1581,6 +1638,8 @@ def enrich_semantic_source_profile(
                     section_index=None,
                     settings=settings,
                     counter=counter,
+                    additional_context_margin_tokens=aggregation_packing_margin_tokens,
+                    request_configuration_id=aggregation_packing_configuration_id,
                 )
                 document_output = _DocumentOutput.model_validate(raw_document)
                 cached_usage = {

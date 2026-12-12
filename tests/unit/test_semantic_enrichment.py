@@ -147,7 +147,7 @@ def _settings(**overrides) -> SemanticEnrichmentSettings:
     return SemanticEnrichmentSettings(**values)
 
 
-def _run(parsed, generator, tmp_path, settings=None):
+def _run(parsed, generator, tmp_path, settings=None, **execution_options):
     return enrich_semantic_source_profile(
         parsed,
         generator=generator,
@@ -155,6 +155,7 @@ def _run(parsed, generator, tmp_path, settings=None):
         model_config_hash="modelcfg_" + "e" * 64,
         tokenizer_artifacts=tmp_path / "tokenizers",
         checkpoint_root=tmp_path / "processed",
+        **execution_options,
     )
 
 
@@ -265,6 +266,111 @@ def test_interrupted_enrichment_resumes_completed_sections(tmp_path, monkeypatch
     assert len(resumed.requests) == 2
     assert profile.coverage.summarized_section_count == 2
     assert profile.coverage.status == "complete"
+
+
+def test_section_output_override_is_request_scoped_and_preserves_checkpoint_scope(
+    tmp_path, monkeypatch
+):
+    from offline_rag.chunking.tokenize import TiktokenTokenCounter
+
+    monkeypatch.setattr(
+        TiktokenTokenCounter, "count", lambda _self, text: len(text.split())
+    )
+    parsed = _parsed_document(section_count=2)
+
+    class _StopBeforeSecondSection(_MockGenerator):
+        def generate(self, request):
+            if len(self.requests) == 1:
+                raise RuntimeError("stop before second section")
+            return super().generate(request)
+
+    settings = _settings(model_context_tokens=16384)
+    initial = _StopBeforeSecondSection()
+    with pytest.raises(RuntimeError, match="stop before second section"):
+        _run(parsed, initial, tmp_path, settings)
+
+    resumed = _MockGenerator()
+    profile = _run(
+        parsed,
+        resumed,
+        tmp_path,
+        settings,
+        section_output_reservation_overrides={1: 8192},
+        section_output_reservation_override_id=(
+            "mrex-section-1-confirmed-truncation-output-8192-v1"
+        ),
+    )
+
+    assert profile.coverage.status == "complete"
+    section_requests = [
+        request
+        for request in resumed.requests
+        if request.response_format["json_schema"]["name"]
+        == "semantic_section_enrichment_v1"
+    ]
+    assert len(section_requests) == 1
+    assert section_requests[0].max_output_tokens == 8192
+    assert semantic_enrichment_config_hash(settings) == semantic_enrichment_config_hash(
+        _settings(model_context_tokens=16384)
+    )
+    attempt_root = next(
+        (tmp_path / "processed" / "semantic-enrichment-cache").glob("*/attempts")
+    )
+    attempts = [json.loads(path.read_text()) for path in attempt_root.glob("*.json")]
+    override = next(
+        attempt
+        for attempt in attempts
+        if attempt.get("request_configuration_id")
+        == "mrex-section-1-confirmed-truncation-output-8192-v1"
+    )
+    assert override["output_reservation_tokens"] == 8192
+    assert override["section_index"] == 1
+    assert override["additional_context_margin_tokens"] == 0
+
+
+def test_aggregation_packing_margin_is_applied_to_rollups_and_document(
+    tmp_path, monkeypatch
+):
+    from offline_rag.chunking.tokenize import TiktokenTokenCounter
+
+    monkeypatch.setattr(
+        TiktokenTokenCounter, "count", lambda _self, text: len(text.split())
+    )
+    settings = _settings(
+        model_context_tokens=1000,
+        section_output_tokens=100,
+        rollup_output_tokens=200,
+        document_output_tokens=300,
+        context_safety_margin_tokens=80,
+        max_section_input_tokens=100,
+        max_provider_calls_per_document=64,
+    )
+    generator = _MockGenerator(long_section_description=True)
+
+    profile = _run(
+        _parsed_document(section_count=12),
+        generator,
+        tmp_path,
+        settings,
+        aggregation_packing_margin_tokens=200,
+        aggregation_packing_configuration_id="fixture-aggregation-margin-v1",
+    )
+
+    assert profile.coverage.status == "complete"
+    attempts_root = next(
+        (tmp_path / "processed" / "semantic-enrichment-cache").glob("*/attempts")
+    )
+    aggregation_attempts = [
+        json.loads(path.read_text())
+        for path in attempts_root.glob("*.json")
+        if json.loads(path.read_text()).get("stage") in {"rollup", "document"}
+    ]
+    assert aggregation_attempts
+    assert all(
+        attempt["additional_context_margin_tokens"] == 200
+        and attempt["request_configuration_id"] == "fixture-aggregation-margin-v1"
+        for attempt in aggregation_attempts
+    )
 
 
 def test_long_document_rolls_up_sections_without_dropping_them(tmp_path, monkeypatch):
