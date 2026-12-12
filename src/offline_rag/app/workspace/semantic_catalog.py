@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+import time
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -14,7 +15,6 @@ from offline_rag.app.publication import (
     ProductPublicationRegistry,
     snapshot_manifest_path,
 )
-from offline_rag.chunking.tokenize import TiktokenTokenCounter
 from offline_rag.config.models import AppSettings
 from offline_rag.core.ids import artifact_bytes_hash
 from offline_rag.ingestion.persistence import load_parsed_document
@@ -24,6 +24,12 @@ from offline_rag.ingestion.semantic_catalog import (
     SemanticSourceCatalog,
     build_semantic_source_profile,
     semantic_catalog_id,
+)
+from offline_rag.recovery.catalog_token_counting import (
+    CATALOG_RESPONSE_FORMAT,
+    Qwen4ChatTokenCounter,
+    create_catalog_token_counter,
+    measure_catalog_prompt,
 )
 
 
@@ -38,6 +44,13 @@ class CatalogMetadataBuildResult:
     metadata_included_count: int
     metadata_omitted_count: int
     input_tokens: int
+    prompt_sha256: str | None = None
+    tokenizer_identity: str | None = None
+    structured_output_tokens: int = 0
+    packing_time_ms: int = 0
+    included_by_source_field: list[dict[str, Any]] | None = None
+    omitted_by_source_field: list[dict[str, Any]] | None = None
+    source_profiles: list[dict[str, Any]] | None = None
 
 
 def _safe_processed_artifact(settings: AppSettings, relative: str) -> Path:
@@ -227,6 +240,32 @@ def semantic_catalog_view(
     }
 
 
+def _rewrite_profile_status(profile: object | None) -> str:
+    """Classify a source profile without implying absent fields are known absent."""
+    if profile is None:
+        return "unavailable"
+    if getattr(profile, "model_identity", None) is None:
+        return "deterministic"
+    coverage = getattr(profile, "coverage", None)
+    if coverage is None or coverage.status != "complete":
+        return "partial"
+    required = (
+        "source_title",
+        "domain",
+        "executive_summary",
+        "detailed_summary",
+    )
+    fields = getattr(profile, "fields", {})
+    if any(
+        fields.get(name) is None
+        or fields[name].value is None
+        or fields[name].status in {"unknown", "unavailable"}
+        for name in required
+    ):
+        return "partial"
+    return "complete"
+
+
 def build_scoped_rewrite_catalog_metadata(
     settings: AppSettings,
     *,
@@ -261,8 +300,10 @@ def build_scoped_rewrite_catalog_metadata(
     if len(selected) != len(document_ids):
         raise ValueError("source scope does not match the bound snapshot catalog")
 
-    rows: list[dict[str, Any]] = []
-    candidates: list[tuple[float, int, int, dict[str, Any]]] = []
+    started = time.perf_counter()
+    candidates: list[tuple[float, int, int, str, str, Any]] = []
+    candidate_counts: dict[tuple[int, str], int] = {}
+    source_statuses: list[dict[str, Any]] = []
     query_terms = {
         term.casefold()
         for term in re.findall(r"[\w/&-]+", question, flags=re.UNICODE)
@@ -309,14 +350,14 @@ def build_scoped_rewrite_catalog_metadata(
 
     for source_index, source in enumerate(selected, start=1):
         profile = profiles.get(source.document_id)
-        row = {
-            "source": source_index,
-            "source_name": source.source_name,
-            "profile_status": source.profile_status,
-            "metadata": [],
-            "metadata_items_omitted": 0,
-        }
-        rows.append(row)
+        profile_status = _rewrite_profile_status(profile)
+        source_statuses.append(
+            {
+                "source_index": source_index,
+                "source_name": source.source_name,
+                "profile_status": profile_status,
+            }
+        )
         if profile is not None:
             for field_position, field_name in enumerate(field_order):
                 field = profile.fields.get(field_name)
@@ -340,51 +381,31 @@ def build_scoped_rewrite_catalog_metadata(
                             score,
                             source_index,
                             field_position * 10_000 + value_index,
-                            {
-                                "field": field_name,
-                                "value": prompt_value,
-                                "status": field.status,
-                            },
+                            field_name,
+                            field.status,
+                            prompt_value,
                         )
                     )
+                    key = (source_index, field_name)
+                    candidate_counts[key] = candidate_counts.get(key, 0) + 1
 
-    payload: dict[str, Any] = {
-        "schema_version": "semantic-source-catalog-rewrite-input-v1",
-        "sources": rows,
-    }
-    counter = TiktokenTokenCounter(
+    counter = create_catalog_token_counter(
         encoding=settings.retrieval_recovery.rewriter.catalog_tokenizer_encoding,
         artifacts_path=settings.paths.tokenizer_artifacts,
     )
-
-    def input_tokens() -> int:
-        messages = build_catalog_conditional_recovery_rewrite_messages(
-            question,
-            json.dumps(
-                payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False
-            ),
-        )
-        serialized_messages = "\n".join(
-            f"{message['role']}\n{message['content']}" for message in messages
-        )
-        return counter.count(serialized_messages) + (
-            len(messages)
-            * settings.retrieval_recovery.rewriter.catalog_message_overhead_tokens
-        )
-
-    if input_tokens() > token_budget:
-        raise ValueError("question and source identities exceed rewrite prompt budget")
-    initial_tokens = input_tokens()
-    if initial_tokens > token_budget:
-        raise ValueError(
-            "question and selected-source inventory exceed rewrite input budget"
-        )
-    included = 0
-    included_candidates: list[tuple[int, dict[str, Any]]] = []
     candidates_by_source: dict[int, list[tuple[float, int, dict[str, Any]]]] = {}
-    for score, source_index, position, candidate in candidates:
+    normalized_candidates: list[tuple[int, str, str, Any]] = []
+    for score, source_index, position, field_name, status, value in candidates:
         candidates_by_source.setdefault(source_index, []).append(
-            (score, position, candidate)
+            (
+                score,
+                position,
+                {
+                    "field": field_name,
+                    "status": status,
+                    "value": value,
+                },
+            )
         )
     for source_candidates in candidates_by_source.values():
         source_candidates.sort(key=lambda item: (-item[0], item[1]))
@@ -396,6 +417,7 @@ def build_scoped_rewrite_catalog_metadata(
         (len(source_candidates) for source_candidates in candidates_by_source.values()),
         default=0,
     )
+    ordered_candidates: list[tuple[int, str, str, Any]] = []
     for candidate_rank in range(maximum_candidates):
         ranked_candidates = []
         for source_index, source_candidates in candidates_by_source.items():
@@ -404,35 +426,166 @@ def build_scoped_rewrite_catalog_metadata(
                 ranked_candidates.append((score, source_index, position, candidate))
         ranked_candidates.sort(key=lambda item: (-item[0], item[1], item[2]))
         for _score, source_index, _position, candidate in ranked_candidates:
-            row = rows[source_index - 1]
-            row["metadata"].append(candidate)
-            if input_tokens() > token_budget:
-                row["metadata"].pop()
-                row["metadata_items_omitted"] += 1
-            else:
-                included += 1
-                included_candidates.append((source_index, candidate))
-    # Rejected-item counters are part of the serialized payload. Their values
-    # can grow after earlier fit checks, so make the final budget check
-    # authoritative by removing the lowest-priority accepted items until the
-    # completed payload fits.
-    while input_tokens() > token_budget and included_candidates:
-        source_index, _candidate = included_candidates.pop()
-        row = rows[source_index - 1]
-        row["metadata"].pop()
-        row["metadata_items_omitted"] += 1
-        included -= 1
-    serialized = json.dumps(
-        payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False
-    )
-    if input_tokens() > token_budget:
+            normalized_candidates.append(
+                (
+                    source_index,
+                    candidate["field"],
+                    candidate["status"],
+                    candidate["value"],
+                )
+            )
+    # Keep the established relevance order, but avoid retokenizing the full
+    # growing prompt for all 37K candidates. Exact chat-template validation is
+    # performed for each bounded adjustment and once again before submission.
+    ordered_candidates = normalized_candidates
+    serialized_candidate_sizes = [
+        len(
+            json.dumps(
+                {"field": field, "status": status, "value": value},
+                sort_keys=True,
+                separators=(",", ":"),
+                ensure_ascii=False,
+            ).encode("utf-8")
+        )
+        + 1
+        for _source_index, field, status, value in ordered_candidates
+    ]
+    cumulative_bytes: list[int] = []
+    total_bytes = 0
+    for size in serialized_candidate_sizes:
+        total_bytes += size
+        cumulative_bytes.append(total_bytes)
+
+    def pack_prefix(count: int) -> str:
+        packed_rows: list[dict[str, Any]] = []
+        for item in source_statuses:
+            packed_rows.append(
+                {
+                    "source": item["source_index"],
+                    "name": item["source_name"],
+                    "profile_status": item["profile_status"],
+                    "metadata": [],
+                }
+            )
+        by_source_field: dict[tuple[int, str, str], list[Any]] = {}
+        for source_index, field_name, status, value in ordered_candidates[:count]:
+            by_source_field.setdefault((source_index, field_name, status), []).append(
+                value
+            )
+        for (source_index, field_name, status), values in by_source_field.items():
+            packed_rows[source_index - 1]["metadata"].append(
+                {"field": field_name, "status": status, "values": values}
+            )
+        return json.dumps(
+            {"sources": packed_rows},
+            sort_keys=True,
+            separators=(",", ":"),
+            ensure_ascii=False,
+        )
+
+    def measure_prefix(count: int):
+        packed_json = pack_prefix(count)
+        messages = build_catalog_conditional_recovery_rewrite_messages(
+            question, packed_json
+        )
+        measurement = measure_catalog_prompt(
+            counter,
+            messages,
+            response_format=CATALOG_RESPONSE_FORMAT,
+            message_overhead_tokens=(
+                0
+                if isinstance(counter, Qwen4ChatTokenCounter)
+                else settings.retrieval_recovery.rewriter.catalog_message_overhead_tokens
+            ),
+        )
+        return packed_json, measurement
+
+    fixed_json, fixed_measurement = measure_prefix(0)
+    if fixed_measurement.input_tokens > token_budget:
+        raise ValueError(
+            "question and selected-source inventory exceed rewrite input budget"
+        )
+    estimate_bytes = max(0, token_budget * 2 - fixed_measurement.input_tokens)
+    candidate_count = 0
+    while (
+        candidate_count < len(cumulative_bytes)
+        and cumulative_bytes[candidate_count] <= estimate_bytes
+    ):
+        candidate_count += 1
+    serialized, measurement = measure_prefix(candidate_count)
+    packing_iterations = 1
+    while packing_iterations < 6 and candidate_count < len(ordered_candidates):
+        current_tokens = measurement.input_tokens
+        if current_tokens >= int(token_budget * 0.94):
+            break
+        desired_bytes = int(
+            max(estimate_bytes, 1) * (token_budget / max(current_tokens, 1)) * 0.9
+        )
+        new_count = candidate_count
+        while (
+            new_count < len(cumulative_bytes)
+            and cumulative_bytes[new_count] <= desired_bytes
+        ):
+            new_count += 1
+        if new_count <= candidate_count:
+            new_count = min(len(ordered_candidates), candidate_count + 1)
+        candidate_count = new_count
+        estimate_bytes = desired_bytes
+        serialized, measurement = measure_prefix(candidate_count)
+        packing_iterations += 1
+    while measurement.input_tokens > token_budget and candidate_count > 0:
+        desired_count = int(
+            candidate_count * (token_budget / measurement.input_tokens) * 0.9
+        )
+        candidate_count = max(0, min(candidate_count - 1, desired_count))
+        serialized, measurement = measure_prefix(candidate_count)
+        packing_iterations += 1
+    if measurement.input_tokens > token_budget:
         raise ValueError("packed source catalog exceeds rewrite prompt budget")
+    included_by_key: dict[tuple[int, str], int] = {}
+    for source_index, field_name, _status, _value in ordered_candidates[
+        :candidate_count
+    ]:
+        key = (source_index, field_name)
+        included_by_key[key] = included_by_key.get(key, 0) + 1
+    included_coverage = []
+    omitted_coverage = []
+    source_names = {row["source_index"]: row["source_name"] for row in source_statuses}
+    for key, total in sorted(candidate_counts.items()):
+        source_index, field_name = key
+        included_count = included_by_key.get(key, 0)
+        coverage = {
+            "source_index": source_index,
+            "source_name": source_names[source_index],
+            "field": field_name,
+            "count": included_count,
+        }
+        if included_count:
+            included_coverage.append(coverage)
+        omitted_count = total - included_count
+        if omitted_count:
+            omitted_coverage.append(
+                {
+                    "source_index": source_index,
+                    "source_name": source_names[source_index],
+                    "field": field_name,
+                    "count": omitted_count,
+                }
+            )
+    elapsed_ms = int((time.perf_counter() - started) * 1000)
     return CatalogMetadataBuildResult(
-        metadata_json=serialized,
+        metadata_json=serialized if candidate_count else fixed_json,
         catalog_id=catalog.catalog_id,
         source_count=len(selected),
         metadata_candidate_count=len(candidates),
-        metadata_included_count=included,
-        metadata_omitted_count=len(candidates) - included,
-        input_tokens=input_tokens(),
+        metadata_included_count=candidate_count,
+        metadata_omitted_count=len(candidates) - candidate_count,
+        input_tokens=measurement.input_tokens,
+        prompt_sha256=measurement.prompt_sha256,
+        tokenizer_identity=measurement.tokenizer_identity,
+        structured_output_tokens=measurement.structured_output_tokens,
+        packing_time_ms=elapsed_ms,
+        included_by_source_field=included_coverage,
+        omitted_by_source_field=omitted_coverage,
+        source_profiles=source_statuses,
     )

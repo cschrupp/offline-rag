@@ -50,6 +50,7 @@ from offline_rag.recovery import (
     parse_recovery_rewrite_output,
     sufficiency_ref_from_decision,
 )
+from offline_rag.recovery.catalog_token_counting import Qwen4ChatTokenCounter
 from offline_rag.recovery.rewrite_prompt import build_recovery_rewrite_messages
 from offline_rag.sufficiency.policy import EMPTY_CONTEXT_GATE_V1
 
@@ -316,6 +317,192 @@ def test_catalog_aware_rewriter_has_distinct_identity_and_bounded_prompt(monkeyp
     assert provenance.prompt_contract == CATALOG_CONDITIONAL_RECOVERY_REWRITE_PROMPT_V1
     assert rewriter.last_catalog_provenance["catalog_id"] == "semcat_test"
     assert rewriter.last_catalog_provenance["catalog_input_tokens"] == 58
+
+
+class _ExactQwenCounterFixture(Qwen4ChatTokenCounter):
+    """Small deterministic stand-in for the pinned Qwen4 counting contract."""
+
+    def __init__(self):
+        class _Encoding:
+            def encode(self, text, **kwargs):
+                return list(range(len(text.split())))
+
+        class _ChatEncoder:
+            def render_tokens(self, messages, **kwargs):
+                content_tokens = sum(
+                    len(message["content"].split()) for message in messages
+                )
+                # Include stable protocol/framing tokens in this fixture.
+                return list(range(content_tokens + 17))
+
+        self._encoding = _Encoding()
+        self._chat_encoder = _ChatEncoder()
+
+
+def test_catalog_qwen_counter_is_shared_and_rejects_oversized_before_post(
+    monkeypatch,
+):
+    from offline_rag.recovery.catalog_token_counting import (
+        QWEN4_ENCODING,
+        Qwen4ChatTokenCounter,
+        measure_catalog_prompt,
+    )
+    from offline_rag.recovery.rewrite_prompt import (
+        build_catalog_conditional_recovery_rewrite_messages,
+    )
+    from offline_rag.recovery.rewrite_provider import OpenAICompatibleRecoveryRewriter
+
+    counter = _ExactQwenCounterFixture()
+    settings = _settings(
+        recovery_enabled=True,
+        catalog_aware_query_rewrite=True,
+        catalog_model_context_tokens=65_536,
+        catalog_input_token_budget=16_384,
+        catalog_tokenizer_encoding=QWEN4_ENCODING,
+        max_output_tokens=1_200,
+        catalog_context_safety_margin_tokens=256,
+    )
+    monkeypatch.setattr(
+        "offline_rag.app.workspace.semantic_catalog.create_catalog_token_counter",
+        lambda **kwargs: counter,
+    )
+    monkeypatch.setattr(
+        "offline_rag.recovery.rewrite_provider.create_catalog_token_counter",
+        lambda **kwargs: counter,
+    )
+    posted = []
+    client = httpx.Client(
+        transport=httpx.MockTransport(
+            lambda request: (
+                posted.append(request) or httpx.Response(200, json={"choices": []})
+            )
+        )
+    )
+    rewriter = OpenAICompatibleRecoveryRewriter(settings, client=client)
+    metadata = json.dumps({"sources": [{"source": 1, "name": "source.pdf"}]})
+    messages = build_catalog_conditional_recovery_rewrite_messages(
+        "original question", metadata
+    )
+    measured = measure_catalog_prompt(counter, messages)
+    assert isinstance(counter, Qwen4ChatTokenCounter)
+    assert measured.tokenizer_identity == "qwen4-official-tokenizer-v1"
+
+    try:
+        with pytest.raises(RecoveryRewriteError) as too_large:
+            rewriter.rewrite_bound_query(
+                "original question",
+                30,
+                catalog_metadata=metadata + (" technical detail" * 20_000),
+                catalog_id="semcat_test",
+                snapshot_id="snap_test",
+                catalog_document_count=1,
+            )
+        assert too_large.value.failure_reason == "prompt_budget_exceeded"
+        assert not posted
+
+        # The final adapter uses the same chat-template counter as the packer
+        # and rejects a changed prompt hash before provider submission.
+        with pytest.raises(RecoveryRewriteError) as mismatched:
+            rewriter.rewrite_bound_query(
+                "original question",
+                30,
+                catalog_metadata=metadata,
+                catalog_id="semcat_test",
+                snapshot_id="snap_test",
+                catalog_document_count=1,
+                catalog_input_tokens=measured.input_tokens,
+                catalog_prompt_sha256="0" * 64,
+                catalog_tokenizer_identity=measured.tokenizer_identity,
+            )
+        assert mismatched.value.failure_reason == "configuration_error"
+        assert not posted
+    finally:
+        client.close()
+
+
+def test_catalog_qwen_prompt_identity_and_provider_telemetry_survive_rewrite(
+    monkeypatch,
+):
+    from offline_rag.recovery.catalog_token_counting import (
+        QWEN4_ENCODING,
+        measure_catalog_prompt,
+    )
+    from offline_rag.recovery.rewrite_prompt import (
+        build_catalog_conditional_recovery_rewrite_messages,
+    )
+    from offline_rag.recovery.rewrite_provider import OpenAICompatibleRecoveryRewriter
+
+    counter = _ExactQwenCounterFixture()
+    settings = _settings(
+        recovery_enabled=True,
+        catalog_aware_query_rewrite=True,
+        catalog_model_context_tokens=65_536,
+        catalog_input_token_budget=16_384,
+        catalog_tokenizer_encoding=QWEN4_ENCODING,
+        max_output_tokens=1_200,
+        catalog_context_safety_margin_tokens=256,
+    )
+    monkeypatch.setattr(
+        "offline_rag.recovery.rewrite_provider.create_catalog_token_counter",
+        lambda **kwargs: counter,
+    )
+    metadata = json.dumps({"sources": [{"source": 1, "name": "source.pdf"}]})
+    messages = build_catalog_conditional_recovery_rewrite_messages(
+        "original question", metadata
+    )
+    measured = measure_catalog_prompt(counter, messages)
+    captured = {}
+
+    def respond(request):
+        captured["body"] = json.loads(request.content)
+        return httpx.Response(
+            200,
+            json={
+                "choices": [
+                    {
+                        "message": {"content": '{"rewritten_query":"expanded terms"}'},
+                        "finish_reason": "stop",
+                    }
+                ],
+                "usage": {
+                    "prompt_tokens": 137,
+                    "completion_tokens": 12,
+                    "total_tokens": 149,
+                },
+            },
+        )
+
+    client = httpx.Client(transport=httpx.MockTransport(respond))
+    rewriter = OpenAICompatibleRecoveryRewriter(settings, client=client)
+    try:
+        assert (
+            rewriter.rewrite_bound_query(
+                "original question",
+                30,
+                catalog_metadata=metadata,
+                catalog_id="semcat_test",
+                snapshot_id="snap_test",
+                catalog_document_count=1,
+                catalog_input_tokens=measured.input_tokens,
+                catalog_prompt_sha256=measured.prompt_sha256,
+                catalog_tokenizer_identity=measured.tokenizer_identity,
+            )
+            == "expanded terms"
+        )
+    finally:
+        client.close()
+
+    provenance = rewriter.last_catalog_provenance
+    assert provenance["catalog_input_tokens"] == measured.input_tokens
+    assert provenance["catalog_prompt_sha256"] == measured.prompt_sha256
+    assert provenance["catalog_tokenizer_identity"] == measured.tokenizer_identity
+    assert provenance["rewrite_provider_http_status"] == 200
+    assert provenance["rewrite_provider_finish_reason"] == "stop"
+    assert provenance["rewrite_provider_prompt_tokens"] == 137
+    assert provenance["rewrite_provider_completion_tokens"] == 12
+    assert provenance["rewrite_provider_total_tokens"] == 149
+    assert provenance["catalog_reserved_context_tokens"] <= 65_536
+    assert captured["body"]["max_tokens"] == 1_200
 
 
 def test_bound_rewrite_uses_conditional_provenance_and_prompt() -> None:
@@ -963,12 +1150,12 @@ def test_catalog_is_requested_only_for_eligible_recovery(initial_status, monkeyp
             "catalog_metadata_candidate_count",
             "catalog_metadata_included_count",
             "catalog_metadata_omitted_count",
-            "catalog_input_tokens",
             "catalog_input_budget_tokens",
             "catalog_model_context_tokens",
             "catalog_output_reservation_tokens",
             "catalog_tokenizer_encoding",
         }.intersection(rewrite_kwargs)
+        assert rewrite_kwargs["catalog_input_tokens"] == 65005
         assert rewrite_kwargs["attempt_id"].startswith("rra_")
         assert result.status == "answered"
         assert (

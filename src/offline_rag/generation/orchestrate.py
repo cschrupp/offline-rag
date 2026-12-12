@@ -333,6 +333,61 @@ class GroundedAnswerOrchestrator:
                 catalog_tokenizer_encoding=catalog_attempt_provenance.get(
                     "catalog_tokenizer_encoding"
                 ),
+                catalog_tokenizer_identity=catalog_attempt_provenance.get(
+                    "catalog_tokenizer_identity"
+                ),
+                catalog_prompt_sha256=catalog_attempt_provenance.get(
+                    "catalog_prompt_sha256"
+                ),
+                catalog_structured_output_tokens=catalog_attempt_provenance.get(
+                    "catalog_structured_output_tokens"
+                ),
+                catalog_safety_margin_tokens=catalog_attempt_provenance.get(
+                    "catalog_safety_margin_tokens"
+                ),
+                catalog_reserved_context_tokens=catalog_attempt_provenance.get(
+                    "catalog_reserved_context_tokens"
+                ),
+                catalog_packing_time_ms=catalog_attempt_provenance.get(
+                    "catalog_packing_time_ms"
+                ),
+                catalog_included_metadata_by_source_field=tuple(
+                    catalog_attempt_provenance.get(
+                        "catalog_included_metadata_by_source_field", []
+                    )
+                ),
+                catalog_omitted_metadata_by_source_field=tuple(
+                    catalog_attempt_provenance.get(
+                        "catalog_omitted_metadata_by_source_field", []
+                    )
+                ),
+                catalog_source_profiles=tuple(
+                    catalog_attempt_provenance.get("catalog_source_profiles", [])
+                ),
+                rewrite_provider_http_status=catalog_attempt_provenance.get(
+                    "rewrite_provider_http_status"
+                ),
+                rewrite_provider_error_type=catalog_attempt_provenance.get(
+                    "rewrite_provider_error_type"
+                ),
+                rewrite_provider_error_code=catalog_attempt_provenance.get(
+                    "rewrite_provider_error_code"
+                ),
+                rewrite_provider_finish_reason=catalog_attempt_provenance.get(
+                    "rewrite_provider_finish_reason"
+                ),
+                rewrite_provider_prompt_tokens=catalog_attempt_provenance.get(
+                    "rewrite_provider_prompt_tokens"
+                ),
+                rewrite_provider_completion_tokens=catalog_attempt_provenance.get(
+                    "rewrite_provider_completion_tokens"
+                ),
+                rewrite_provider_total_tokens=catalog_attempt_provenance.get(
+                    "rewrite_provider_total_tokens"
+                ),
+                rewrite_provider_latency_ms=catalog_attempt_provenance.get(
+                    "rewrite_provider_latency_ms"
+                ),
                 failure_stage=failure_stage,
                 failure_class=failure_class,
             )
@@ -730,6 +785,19 @@ class GroundedAnswerOrchestrator:
                         catalog_arguments = {
                             key: catalog_context[key] for key in required_catalog_keys
                         }
+                        for optional_key in (
+                            "catalog_input_tokens",
+                            "catalog_prompt_sha256",
+                            "catalog_tokenizer_identity",
+                            "catalog_packing_time_ms",
+                            "catalog_included_metadata_by_source_field",
+                            "catalog_omitted_metadata_by_source_field",
+                            "catalog_source_profiles",
+                        ):
+                            if optional_key in catalog_context:
+                                catalog_arguments[optional_key] = catalog_context[
+                                    optional_key
+                                ]
                         recovery_block["semantic_catalog_id"] = catalog_context[
                             "catalog_id"
                         ]
@@ -748,6 +816,15 @@ class GroundedAnswerOrchestrator:
                             "catalog_model_context_tokens",
                             "catalog_output_reservation_tokens",
                             "catalog_tokenizer_encoding",
+                            "catalog_tokenizer_identity",
+                            "catalog_prompt_sha256",
+                            "catalog_structured_output_tokens",
+                            "catalog_safety_margin_tokens",
+                            "catalog_reserved_context_tokens",
+                            "catalog_packing_time_ms",
+                            "catalog_included_metadata_by_source_field",
+                            "catalog_omitted_metadata_by_source_field",
+                            "catalog_source_profiles",
                         ):
                             if field_name in catalog_context:
                                 recovery_block[field_name] = catalog_context[field_name]
@@ -781,6 +858,33 @@ class GroundedAnswerOrchestrator:
                                 ),
                                 "catalog_tokenizer_encoding": catalog_context.get(
                                     "catalog_tokenizer_encoding"
+                                ),
+                                "catalog_tokenizer_identity": catalog_context.get(
+                                    "catalog_tokenizer_identity"
+                                ),
+                                "catalog_prompt_sha256": catalog_context.get(
+                                    "catalog_prompt_sha256"
+                                ),
+                                "catalog_structured_output_tokens": catalog_context.get(
+                                    "catalog_structured_output_tokens"
+                                ),
+                                "catalog_safety_margin_tokens": catalog_context.get(
+                                    "catalog_safety_margin_tokens"
+                                ),
+                                "catalog_reserved_context_tokens": catalog_context.get(
+                                    "catalog_reserved_context_tokens"
+                                ),
+                                "catalog_packing_time_ms": catalog_context.get(
+                                    "catalog_packing_time_ms"
+                                ),
+                                "catalog_included_metadata_by_source_field": catalog_context.get(
+                                    "catalog_included_metadata_by_source_field", []
+                                ),
+                                "catalog_omitted_metadata_by_source_field": catalog_context.get(
+                                    "catalog_omitted_metadata_by_source_field", []
+                                ),
+                                "catalog_source_profiles": catalog_context.get(
+                                    "catalog_source_profiles", []
                                 ),
                             }
                         )
@@ -833,6 +937,9 @@ class GroundedAnswerOrchestrator:
                         (time.perf_counter() - rewrite_started) * 1000
                     )
                 except RecoveryRewriteError as exc:
+                    if exc.catalog_provenance:
+                        recovery_block.update(exc.catalog_provenance)
+                        catalog_attempt_provenance.update(exc.catalog_provenance)
                     recovery_block["failure_stage"] = "rewrite"
                     recovery_block["failure_class"] = exc.failure_reason
                     if exc.provider_http_status is not None:

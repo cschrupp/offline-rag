@@ -33,11 +33,25 @@ class RecoveryRewriteError(RuntimeError):
         failure_reason: str = "provider_error",
         provenance: RecoveryRewriteProvenanceV1 | None = None,
         provider_http_status: int | None = None,
+        provider_error_type: str | None = None,
+        provider_error_code: str | None = None,
+        provider_finish_reason: str | None = None,
+        provider_prompt_tokens: int | None = None,
+        provider_completion_tokens: int | None = None,
+        provider_total_tokens: int | None = None,
+        catalog_provenance: dict[str, object] | None = None,
     ) -> None:
         super().__init__(message)
         self.failure_reason = failure_reason
         self.provenance = provenance
         self.provider_http_status = provider_http_status
+        self.provider_error_type = provider_error_type
+        self.provider_error_code = provider_error_code
+        self.provider_finish_reason = provider_finish_reason
+        self.provider_prompt_tokens = provider_prompt_tokens
+        self.provider_completion_tokens = provider_completion_tokens
+        self.provider_total_tokens = provider_total_tokens
+        self.catalog_provenance = catalog_provenance or {}
 
 
 class RecoveryRewriteInputV1(BaseModel):

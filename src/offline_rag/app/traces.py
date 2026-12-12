@@ -15,6 +15,10 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 from offline_rag.app.errors import AppError, ErrorCode
 from offline_rag.config.models import AppSettings
 from offline_rag.ingestion.io import atomic_write_text
+from offline_rag.recovery.catalog_token_counting import (
+    CatalogFieldCoverageV1,
+    CatalogSourceProfileSummaryV1,
+)
 
 TRACE_SCHEMA_VERSION = "offline-rag-product-query-trace-v1"
 TRACE_ID_RE = re.compile(r"^trace_[0-9a-f]{32}$")
@@ -190,7 +194,30 @@ class ProductTraceConditionalRecovery(BaseModel):
     catalog_model_context_tokens: int | None = Field(default=None, ge=1)
     catalog_output_reservation_tokens: int | None = Field(default=None, ge=1)
     catalog_tokenizer_encoding: str | None = Field(default=None, max_length=80)
+    catalog_tokenizer_identity: str | None = Field(default=None, max_length=80)
+    catalog_prompt_sha256: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
+    catalog_structured_output_tokens: int | None = Field(default=None, ge=0)
+    catalog_safety_margin_tokens: int | None = Field(default=None, ge=0)
+    catalog_reserved_context_tokens: int | None = Field(default=None, ge=0)
+    catalog_packing_time_ms: int | None = Field(default=None, ge=0)
+    catalog_included_metadata_by_source_field: list[CatalogFieldCoverageV1] = Field(
+        default_factory=list, max_length=512
+    )
+    catalog_omitted_metadata_by_source_field: list[CatalogFieldCoverageV1] = Field(
+        default_factory=list, max_length=512
+    )
+    catalog_source_profiles: list[CatalogSourceProfileSummaryV1] = Field(
+        default_factory=list, max_length=64
+    )
     catalog_failure_class: str | None = Field(default=None, max_length=80)
+    rewrite_provider_http_status: int | None = Field(default=None, ge=100, le=599)
+    rewrite_provider_latency_ms: int | None = Field(default=None, ge=0)
+    rewrite_provider_error_type: str | None = Field(default=None, max_length=80)
+    rewrite_provider_error_code: str | None = Field(default=None, max_length=80)
+    rewrite_provider_finish_reason: str | None = Field(default=None, max_length=80)
+    rewrite_provider_prompt_tokens: int | None = Field(default=None, ge=0)
+    rewrite_provider_completion_tokens: int | None = Field(default=None, ge=0)
+    rewrite_provider_total_tokens: int | None = Field(default=None, ge=0)
     generation_attempts: list[ProductTraceGenerationAttempt] = Field(
         default_factory=list, max_length=2
     )
@@ -391,7 +418,7 @@ class ProductTraceStore:
                 record = ProductQueryTrace.model_validate_json(
                     path.read_text(encoding="utf-8")
                 )
-            except (OSError, ValueError):
+            except OSError, ValueError:
                 return None
             if not self._is_retained(record, now=datetime.now(tz=UTC)):
                 return None
@@ -419,7 +446,7 @@ class ProductTraceStore:
                 record = ProductQueryTrace.model_validate_json(
                     path.read_text(encoding="utf-8")
                 )
-            except (OSError, ValueError):
+            except OSError, ValueError:
                 path.unlink(missing_ok=True)
                 continue
             created = record.created_at

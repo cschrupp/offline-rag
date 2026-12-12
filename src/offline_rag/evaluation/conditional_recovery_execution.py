@@ -115,11 +115,29 @@ def execute_conditional_recovery_case(
                 "catalog_metadata_included_count": catalog_result.metadata_included_count,
                 "catalog_metadata_omitted_count": catalog_result.metadata_omitted_count,
                 "catalog_input_tokens": catalog_result.input_tokens,
+                "catalog_prompt_sha256": catalog_result.prompt_sha256,
+                "catalog_tokenizer_identity": catalog_result.tokenizer_identity,
+                "catalog_structured_output_tokens": catalog_result.structured_output_tokens,
+                "catalog_packing_time_ms": catalog_result.packing_time_ms,
+                "catalog_included_metadata_by_source_field": (
+                    catalog_result.included_by_source_field or []
+                ),
+                "catalog_omitted_metadata_by_source_field": (
+                    catalog_result.omitted_by_source_field or []
+                ),
+                "catalog_source_profiles": catalog_result.source_profiles or [],
                 "catalog_input_budget_tokens": effective_catalog_input_budget(
                     runtime.settings
                 ),
                 "catalog_model_context_tokens": rewriter.catalog_model_context_tokens,
                 "catalog_output_reservation_tokens": rewriter.max_output_tokens,
+                "catalog_safety_margin_tokens": rewriter.catalog_context_safety_margin_tokens,
+                "catalog_reserved_context_tokens": (
+                    catalog_result.input_tokens
+                    + catalog_result.structured_output_tokens
+                    + rewriter.max_output_tokens
+                    + rewriter.catalog_context_safety_margin_tokens
+                ),
                 "catalog_tokenizer_encoding": rewriter.catalog_tokenizer_encoding,
             }
 

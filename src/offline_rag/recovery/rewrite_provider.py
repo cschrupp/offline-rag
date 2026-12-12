@@ -4,18 +4,25 @@ from __future__ import annotations
 
 import json
 import re
+import time
 from typing import Any
 
 import httpx
 from pydantic import ValidationError
 
-from offline_rag.chunking.tokenize import TiktokenTokenCounter
 from offline_rag.config.models import AppSettings
 from offline_rag.core.ids import DIRECT_OUTPUT_V1
 from offline_rag.core.network_policy import destination_satisfies_policy_no_dns
 from offline_rag.generation.openai_compatible import (
     endpoint_authorized,
     normalize_endpoint,
+)
+from offline_rag.recovery.catalog_token_counting import (
+    CATALOG_RESPONSE_FORMAT,
+    Qwen4ChatTokenCounter,
+    create_catalog_token_counter,
+    measure_catalog_prompt,
+    structured_output_overhead_tokens,
 )
 from offline_rag.recovery.rewrite_contracts import (
     RECOVERY_REWRITE_OUTPUT_V1,
@@ -40,11 +47,25 @@ from offline_rag.recovery.rewrite_provenance import (
 def effective_catalog_input_budget(settings: AppSettings) -> int:
     """Return input room after output reservation and model-context margin."""
     rewriter = settings.retrieval_recovery.rewriter
+    try:
+        counter = create_catalog_token_counter(
+            encoding=rewriter.catalog_tokenizer_encoding,
+            artifacts_path=settings.paths.tokenizer_artifacts,
+        )
+        structured_overhead = structured_output_overhead_tokens(counter)
+    except Exception as exc:
+        raise RecoveryRewriteError(
+            "catalog-aware rewrite tokenizer is unavailable",
+            failure_reason="catalog_tokenizer_unavailable",
+        ) from exc
     available = (
         rewriter.catalog_model_context_tokens
         - rewriter.max_output_tokens
         - rewriter.catalog_context_safety_margin_tokens
+        - structured_overhead
     )
+    if not isinstance(counter, Qwen4ChatTokenCounter):
+        available -= 2 * rewriter.catalog_message_overhead_tokens
     if rewriter.catalog_input_token_budget is not None:
         available = min(available, rewriter.catalog_input_token_budget)
     if available <= 0:
@@ -117,7 +138,31 @@ def _with_provenance(
         failure_reason=exc.failure_reason,
         provenance=provenance,
         provider_http_status=exc.provider_http_status,
+        provider_error_type=exc.provider_error_type,
+        provider_error_code=exc.provider_error_code,
+        provider_finish_reason=exc.provider_finish_reason,
+        provider_prompt_tokens=exc.provider_prompt_tokens,
+        provider_completion_tokens=exc.provider_completion_tokens,
+        provider_total_tokens=exc.provider_total_tokens,
+        catalog_provenance=exc.catalog_provenance,
     )
+
+
+def _safe_provider_identity(value: Any) -> str | None:
+    """Retain only short provider error identifiers, never message text."""
+    if not isinstance(value, str):
+        return None
+    normalized = value.strip()
+    if not normalized or len(normalized) > 80:
+        return None
+    if not re.fullmatch(r"[A-Za-z0-9_.:-]+", normalized):
+        return None
+    return normalized
+
+
+def _usage_count(usage: Any, key: str) -> int | None:
+    value = usage.get(key) if isinstance(usage, dict) else None
+    return value if type(value) is int and value >= 0 else None
 
 
 class OpenAICompatibleRecoveryRewriter:
@@ -162,6 +207,7 @@ class OpenAICompatibleRecoveryRewriter:
         self._client = client or httpx.Client(timeout=timeout, headers=headers)
         self.rewrite_calls = 0
         self.last_catalog_provenance: dict[str, Any] = {}
+        self.last_provider_metadata: dict[str, Any] = {}
 
     def close(self) -> None:
         if self._owned_client:
@@ -212,6 +258,13 @@ class OpenAICompatibleRecoveryRewriter:
         catalog_id: str | None = None,
         snapshot_id: str | None = None,
         catalog_document_count: int | None = None,
+        catalog_input_tokens: int | None = None,
+        catalog_prompt_sha256: str | None = None,
+        catalog_tokenizer_identity: str | None = None,
+        catalog_packing_time_ms: int | None = None,
+        catalog_included_metadata_by_source_field: list[dict[str, Any]] | None = None,
+        catalog_omitted_metadata_by_source_field: list[dict[str, Any]] | None = None,
+        catalog_source_profiles: list[dict[str, Any]] | None = None,
     ) -> str:
         """Produce one retrieval query, optionally grounded in scoped catalog metadata."""
         rewriter_settings = self.settings.retrieval_recovery.rewriter
@@ -225,37 +278,84 @@ class OpenAICompatibleRecoveryRewriter:
             messages = build_catalog_conditional_recovery_rewrite_messages(
                 question, catalog_metadata or ""
             )
-            counter = TiktokenTokenCounter(
+            counter = create_catalog_token_counter(
                 encoding=rewriter_settings.catalog_tokenizer_encoding,
                 artifacts_path=self.settings.paths.tokenizer_artifacts,
             )
-            serialized_messages = "\n".join(
-                f"{message['role']}\n{message['content']}" for message in messages
-            )
             try:
-                input_tokens = counter.count(serialized_messages) + (
-                    len(messages) * rewriter_settings.catalog_message_overhead_tokens
+                measurement = measure_catalog_prompt(
+                    counter,
+                    messages,
+                    response_format=CATALOG_RESPONSE_FORMAT,
+                    message_overhead_tokens=(
+                        0
+                        if isinstance(counter, Qwen4ChatTokenCounter)
+                        else rewriter_settings.catalog_message_overhead_tokens
+                    ),
                 )
             except Exception as exc:
                 raise RecoveryRewriteError(
                     "catalog-aware rewrite tokenizer is unavailable",
                     failure_reason="catalog_tokenizer_unavailable",
                 ) from exc
+            input_tokens = measurement.input_tokens
             input_budget = effective_catalog_input_budget(self.settings)
             if input_tokens > input_budget:
                 raise RecoveryRewriteError(
                     "catalog-aware rewrite exceeds the model-context input budget",
                     failure_reason="prompt_budget_exceeded",
                 )
+            if (
+                catalog_input_tokens is not None
+                and catalog_input_tokens != input_tokens
+            ):
+                raise RecoveryRewriteError(
+                    "catalog prompt token count changed after packing",
+                    failure_reason="configuration_error",
+                )
+            if (
+                catalog_prompt_sha256 is not None
+                and catalog_prompt_sha256 != measurement.prompt_sha256
+            ):
+                raise RecoveryRewriteError(
+                    "catalog prompt identity changed after packing",
+                    failure_reason="configuration_error",
+                )
+            if (
+                catalog_tokenizer_identity is not None
+                and catalog_tokenizer_identity != measurement.tokenizer_identity
+            ):
+                raise RecoveryRewriteError(
+                    "catalog tokenizer identity changed after packing",
+                    failure_reason="configuration_error",
+                )
             catalog_provenance = {
                 "catalog_id": catalog_id,
                 "snapshot_id": snapshot_id,
                 "catalog_document_count": catalog_document_count,
                 "catalog_input_tokens": input_tokens,
+                "catalog_prompt_sha256": measurement.prompt_sha256,
+                "catalog_tokenizer_identity": measurement.tokenizer_identity,
+                "catalog_structured_output_tokens": measurement.structured_output_tokens,
                 "catalog_input_budget_tokens": input_budget,
                 "catalog_model_context_tokens": rewriter_settings.catalog_model_context_tokens,
                 "catalog_output_reservation_tokens": rewriter_settings.max_output_tokens,
+                "catalog_safety_margin_tokens": rewriter_settings.catalog_context_safety_margin_tokens,
+                "catalog_reserved_context_tokens": (
+                    input_tokens
+                    + measurement.structured_output_tokens
+                    + rewriter_settings.max_output_tokens
+                    + rewriter_settings.catalog_context_safety_margin_tokens
+                ),
                 "catalog_tokenizer_encoding": rewriter_settings.catalog_tokenizer_encoding,
+                "catalog_packing_time_ms": catalog_packing_time_ms,
+                "catalog_included_metadata_by_source_field": (
+                    catalog_included_metadata_by_source_field or []
+                ),
+                "catalog_omitted_metadata_by_source_field": (
+                    catalog_omitted_metadata_by_source_field or []
+                ),
+                "catalog_source_profiles": catalog_source_profiles or [],
             }
         else:
             if catalog_metadata is not None:
@@ -264,14 +364,23 @@ class OpenAICompatibleRecoveryRewriter:
                     failure_reason="configuration_error",
                 )
             messages = build_conditional_recovery_rewrite_messages(question)
-        output, _ = self._rewrite(
-            messages,
-            remaining_seconds=remaining_seconds,
-            attempt_id=attempt_id,
-            provenance=build_conditional_recovery_rewrite_attempt_provenance(
-                self.settings
-            ),
-        )
+        try:
+            output, _ = self._rewrite(
+                messages,
+                remaining_seconds=remaining_seconds,
+                attempt_id=attempt_id,
+                provenance=build_conditional_recovery_rewrite_attempt_provenance(
+                    self.settings
+                ),
+            )
+        except RecoveryRewriteError as exc:
+            if catalog_provenance:
+                catalog_provenance.update(self.last_provider_metadata)
+                self.last_catalog_provenance = catalog_provenance
+                exc.catalog_provenance = dict(catalog_provenance)
+            raise
+        if catalog_provenance:
+            catalog_provenance.update(self.last_provider_metadata)
         self.last_catalog_provenance = catalog_provenance
         return output.rewritten_query
 
@@ -286,6 +395,8 @@ class OpenAICompatibleRecoveryRewriter:
         attempt = provenance or build_recovery_rewrite_attempt_provenance(
             self.settings, rewrite_call_count=1
         )
+        self.last_provider_metadata = {}
+        request_started = time.perf_counter()
         try:
             self._assert_authorized()
             self.rewrite_calls += 1
@@ -333,11 +444,39 @@ class OpenAICompatibleRecoveryRewriter:
                     provenance=attempt,
                 ) from exc
             if response.status_code >= 400:
+                provider_error_type = None
+                provider_error_code = None
+                try:
+                    error_payload = response.json()
+                    error_details = (
+                        error_payload.get("error")
+                        if isinstance(error_payload, dict)
+                        else None
+                    )
+                    if isinstance(error_details, dict):
+                        provider_error_type = _safe_provider_identity(
+                            error_details.get("type")
+                        )
+                        provider_error_code = _safe_provider_identity(
+                            error_details.get("code")
+                        )
+                except json.JSONDecodeError, ValueError:
+                    pass
+                self.last_provider_metadata = {
+                    "rewrite_provider_http_status": response.status_code,
+                    "rewrite_provider_error_type": provider_error_type,
+                    "rewrite_provider_error_code": provider_error_code,
+                    "rewrite_provider_latency_ms": int(
+                        (time.perf_counter() - request_started) * 1000
+                    ),
+                }
                 raise RecoveryRewriteError(
                     f"recovery rewriter provider error: HTTP {response.status_code}",
                     failure_reason="provider_error",
                     provenance=attempt,
                     provider_http_status=response.status_code,
+                    provider_error_type=provider_error_type,
+                    provider_error_code=provider_error_code,
                 )
             try:
                 payload = response.json()
@@ -353,9 +492,67 @@ class OpenAICompatibleRecoveryRewriter:
                     failure_reason="provider_error",
                     provenance=attempt,
                 )
+            choices = payload.get("choices")
+            choice = choices[0] if isinstance(choices, list) and choices else None
+            usage = payload.get("usage")
+            self.last_provider_metadata = {
+                "rewrite_provider_http_status": response.status_code,
+                "rewrite_provider_finish_reason": (
+                    _safe_provider_identity(choice.get("finish_reason"))
+                    if isinstance(choice, dict)
+                    else None
+                ),
+                "rewrite_provider_prompt_tokens": _usage_count(usage, "prompt_tokens"),
+                "rewrite_provider_completion_tokens": _usage_count(
+                    usage, "completion_tokens"
+                ),
+                "rewrite_provider_total_tokens": _usage_count(usage, "total_tokens"),
+                "rewrite_provider_latency_ms": int(
+                    (time.perf_counter() - request_started) * 1000
+                ),
+            }
+            if (
+                self.last_provider_metadata["rewrite_provider_finish_reason"]
+                == "length"
+            ):
+                raise RecoveryRewriteError(
+                    "recovery rewriter output was truncated",
+                    failure_reason="incomplete_output",
+                    provenance=attempt,
+                    provider_http_status=response.status_code,
+                    provider_finish_reason="length",
+                    provider_prompt_tokens=self.last_provider_metadata[
+                        "rewrite_provider_prompt_tokens"
+                    ],
+                    provider_completion_tokens=self.last_provider_metadata[
+                        "rewrite_provider_completion_tokens"
+                    ],
+                    provider_total_tokens=self.last_provider_metadata[
+                        "rewrite_provider_total_tokens"
+                    ],
+                )
             raw = _extract_message_content(payload)
             parsed = parse_recovery_rewrite_output(raw)
         except RecoveryRewriteError as exc:
+            if not self.last_provider_metadata:
+                self.last_provider_metadata = {
+                    "rewrite_provider_latency_ms": int(
+                        (time.perf_counter() - request_started) * 1000
+                    )
+                }
+            for attribute, metadata_key in (
+                ("provider_http_status", "rewrite_provider_http_status"),
+                ("provider_error_type", "rewrite_provider_error_type"),
+                ("provider_error_code", "rewrite_provider_error_code"),
+                ("provider_finish_reason", "rewrite_provider_finish_reason"),
+                ("provider_prompt_tokens", "rewrite_provider_prompt_tokens"),
+                ("provider_completion_tokens", "rewrite_provider_completion_tokens"),
+                ("provider_total_tokens", "rewrite_provider_total_tokens"),
+            ):
+                if getattr(exc, attribute) is None:
+                    setattr(
+                        exc, attribute, self.last_provider_metadata.get(metadata_key)
+                    )
             raise _with_provenance(exc, attempt) from exc
 
         success = attempt.model_copy(update={"rewritten_query": parsed.rewritten_query})

@@ -239,6 +239,33 @@ def test_catalog_aware_recovery_durably_records_metadata_for_all_outcomes(
             metadata_included_count=2,
             metadata_omitted_count=1,
             input_tokens=141,
+            prompt_sha256="c" * 64,
+            tokenizer_identity="qwen4-official-tokenizer-v1",
+            structured_output_tokens=6,
+            packing_time_ms=27,
+            included_by_source_field=[
+                {
+                    "source_index": 1,
+                    "source_name": "source.pdf",
+                    "field": "sections",
+                    "count": 2,
+                }
+            ],
+            omitted_by_source_field=[
+                {
+                    "source_index": 1,
+                    "source_name": "source.pdf",
+                    "field": "acronyms",
+                    "count": 1,
+                }
+            ],
+            source_profiles=[
+                {
+                    "source_index": 1,
+                    "source_name": "source.pdf",
+                    "profile_status": "partial",
+                }
+            ],
         )
         monkeypatch.setattr(
             "offline_rag.app.query.build_scoped_rewrite_catalog_metadata",
@@ -279,6 +306,49 @@ def test_catalog_aware_recovery_durably_records_metadata_for_all_outcomes(
                         "controlled provider failure",
                         failure_reason="provider_error",
                         provider_http_status=503,
+                        provider_error_type="upstream_error",
+                        provider_error_code="schema_rejected",
+                        provider_finish_reason="length",
+                        provider_prompt_tokens=141,
+                        provider_completion_tokens=256,
+                        provider_total_tokens=397,
+                        catalog_provenance={
+                            "catalog_prompt_sha256": "c" * 64,
+                            "catalog_tokenizer_identity": "qwen4-official-tokenizer-v1",
+                            "catalog_structured_output_tokens": 6,
+                            "catalog_packing_time_ms": 27,
+                            "catalog_included_metadata_by_source_field": [
+                                {
+                                    "source_index": 1,
+                                    "source_name": "source.pdf",
+                                    "field": "sections",
+                                    "count": 2,
+                                }
+                            ],
+                            "catalog_omitted_metadata_by_source_field": [
+                                {
+                                    "source_index": 1,
+                                    "source_name": "source.pdf",
+                                    "field": "acronyms",
+                                    "count": 1,
+                                }
+                            ],
+                            "catalog_source_profiles": [
+                                {
+                                    "source_index": 1,
+                                    "source_name": "source.pdf",
+                                    "profile_status": "partial",
+                                }
+                            ],
+                            "rewrite_provider_http_status": 503,
+                            "rewrite_provider_error_type": "upstream_error",
+                            "rewrite_provider_error_code": "schema_rejected",
+                            "rewrite_provider_finish_reason": "length",
+                            "rewrite_provider_prompt_tokens": 141,
+                            "rewrite_provider_completion_tokens": 256,
+                            "rewrite_provider_total_tokens": 397,
+                            "rewrite_provider_latency_ms": 801,
+                        },
                     )
 
                 def close(self):
@@ -336,6 +406,13 @@ def test_catalog_aware_recovery_durably_records_metadata_for_all_outcomes(
             == runtime.settings.retrieval_recovery.rewriter.max_output_tokens
         )
         assert recovery.catalog_tokenizer_encoding == "cl100k_base"
+        assert recovery.catalog_prompt_sha256 == "c" * 64
+        assert recovery.catalog_tokenizer_identity == "qwen4-official-tokenizer-v1"
+        assert recovery.catalog_structured_output_tokens == 6
+        assert recovery.catalog_packing_time_ms == 27
+        assert recovery.catalog_included_metadata_by_source_field[0].field == "sections"
+        assert recovery.catalog_omitted_metadata_by_source_field[0].field == "acronyms"
+        assert recovery.catalog_source_profiles[0].profile_status == "partial"
         serialized_trace = trace.model_dump_json()
         assert "metadata_json" not in serialized_trace
         assert "NMR (nuclear magnetic resonance)" not in serialized_trace
@@ -345,6 +422,13 @@ def test_catalog_aware_recovery_durably_records_metadata_for_all_outcomes(
         elif outcome == "failure":
             assert recovery.failure_class == "provider_error"
             assert recovery.provider_http_status == 503
+            assert recovery.rewrite_provider_error_type == "upstream_error"
+            assert recovery.rewrite_provider_error_code == "schema_rejected"
+            assert recovery.rewrite_provider_finish_reason == "length"
+            assert recovery.rewrite_provider_prompt_tokens == 141
+            assert recovery.rewrite_provider_completion_tokens == 256
+            assert recovery.rewrite_provider_total_tokens == 397
+            assert recovery.rewrite_provider_latency_ms == 801
         elif outcome == "skip":
             assert recovery.skip_reason == "invalid_or_unchanged_rewrite"
         else:

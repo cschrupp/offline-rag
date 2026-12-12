@@ -184,7 +184,7 @@ def _latency_int(diagnostics: dict[str, Any] | None, key: str) -> int | None:
         return None
     try:
         return int(value)
-    except (TypeError, ValueError):
+    except TypeError, ValueError:
         return None
 
 
@@ -416,7 +416,7 @@ def _internal_trace_diagnostics(
     payload = {key: value for key, value in raw.items() if key in allowed}
     try:
         return ProductTraceDiagnosticSummary.model_validate(payload)
-    except (TypeError, ValueError):
+    except TypeError, ValueError:
         # Diagnostic projection must never change a query's scientific outcome.
         return None
 
@@ -556,6 +556,24 @@ def run_bound_snapshot_query(
                     "catalog_metadata_included_count": catalog_result.metadata_included_count,
                     "catalog_metadata_omitted_count": catalog_result.metadata_omitted_count,
                     "catalog_input_tokens": catalog_result.input_tokens,
+                    "catalog_prompt_sha256": catalog_result.prompt_sha256,
+                    "catalog_tokenizer_identity": catalog_result.tokenizer_identity,
+                    "catalog_structured_output_tokens": catalog_result.structured_output_tokens,
+                    "catalog_packing_time_ms": catalog_result.packing_time_ms,
+                    "catalog_included_metadata_by_source_field": (
+                        catalog_result.included_by_source_field or []
+                    ),
+                    "catalog_omitted_metadata_by_source_field": (
+                        catalog_result.omitted_by_source_field or []
+                    ),
+                    "catalog_source_profiles": catalog_result.source_profiles or [],
+                    "catalog_safety_margin_tokens": runtime.settings.retrieval_recovery.rewriter.catalog_context_safety_margin_tokens,
+                    "catalog_reserved_context_tokens": (
+                        catalog_result.input_tokens
+                        + catalog_result.structured_output_tokens
+                        + runtime.settings.retrieval_recovery.rewriter.max_output_tokens
+                        + runtime.settings.retrieval_recovery.rewriter.catalog_context_safety_margin_tokens
+                    ),
                     "catalog_input_budget_tokens": effective_catalog_input_budget(
                         runtime.settings
                     ),
