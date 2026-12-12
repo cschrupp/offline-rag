@@ -172,6 +172,12 @@ def test_enrichment_is_source_anchored_bounded_and_cached(tmp_path, monkeypatch)
     assert profile.schema_version == "semantic-source-profile-v2"
     assert profile.coverage.status == "complete"
     assert profile.coverage.provider_call_count == 2
+    assert "executive summary" not in generator.requests[0].messages[0].content.lower()
+    assert "detailed summary" not in generator.requests[0].messages[0].content.lower()
+    assert (
+        "section_description"
+        in generator.requests[0].response_format["json_schema"]["schema"]["required"]
+    )
     assert profile.fields["source_title"].value == "MReX Fluid Measurements"
     assert profile.fields["executive_summary"].status == "derived"
     assert profile.fields["keywords"].value == ["saline fluid", "NMR"]
@@ -312,7 +318,7 @@ def test_enrichment_uses_independent_stage_output_reservations(tmp_path, monkeyp
         TiktokenTokenCounter, "count", lambda _self, text: len(text.split())
     )
     settings = _settings(
-        model_context_tokens=1000,
+        model_context_tokens=1800,
         section_output_tokens=111,
         rollup_output_tokens=222,
         document_output_tokens=333,
@@ -356,7 +362,7 @@ def test_structured_enrichment_result_with_length_finish_is_rejected(
 ):
     from offline_rag.chunking.tokenize import TiktokenTokenCounter
     from offline_rag.ingestion.semantic_enrichment import (
-        SemanticEnrichmentOutputTruncatedError,
+        SemanticEnrichmentOutputValidationError,
     )
 
     monkeypatch.setattr(
@@ -372,13 +378,255 @@ def test_structured_enrichment_result_with_length_finish_is_rejected(
                 finish_reason="length",
             )
 
+    generator = _LengthFinishedGenerator()
     with pytest.raises(
-        SemanticEnrichmentOutputTruncatedError, match="output-token limit"
+        SemanticEnrichmentOutputValidationError, match="corrective retry"
     ):
-        _run(_parsed_document(), _LengthFinishedGenerator(), tmp_path)
+        _run(_parsed_document(), generator, tmp_path)
 
-    checkpoint_files = list((tmp_path / "processed").rglob("*.json"))
-    assert checkpoint_files == []
+    store_root = tmp_path / "processed" / "semantic-enrichment-cache"
+    attempts = list(store_root.rglob("attempts/*.json"))
+    assert len(generator.requests) == 2
+    assert len(attempts) == 2
+    assert all(
+        json.loads(path.read_text())["status"] == "truncated_output"
+        for path in attempts
+    )
+    assert (
+        "provider reported finish_reason=length"
+        in generator.requests[1].messages[-1].content
+    )
+    job_states = list(store_root.rglob("job-state.json"))
+    assert len(job_states) == 1
+    assert json.loads(job_states[0].read_text())["status"] == "incomplete"
+    assert list(store_root.glob("[0-9a-f]*.json")) == []
+
+
+def test_nested_semantic_fields_enforce_required_properties_and_extra_forbid():
+    from pydantic import ValidationError
+
+    from offline_rag.ingestion.semantic_enrichment import _SectionOutput
+
+    valid = {
+        "section_description": "A source-supported section summary.",
+        "keywords": [],
+        "concepts": [],
+        "acronyms": [],
+        "mnemonics": [],
+        "named_entities": [],
+        "alternative_terminology": [],
+    }
+    invalid_values = []
+    missing_acronym_property = {
+        **valid,
+        "acronyms": [{"spelling": "NMR", "expansion": None}],
+    }
+    invalid_values.append(missing_acronym_property)
+    extra_mnemonic_property = {
+        **valid,
+        "mnemonics": [
+            {
+                "spelling": "SNR",
+                "measurement_or_definition": None,
+                "unit": None,
+                "equipment_context": None,
+                "alternative_terms": [],
+                "unsupported": "value",
+            }
+        ],
+    }
+    invalid_values.append(extra_mnemonic_property)
+    missing_alternative_relation = {
+        **valid,
+        "alternative_terminology": [
+            {"term": "saline fluid", "alternative": "saline mud"}
+        ],
+    }
+    invalid_values.append(missing_alternative_relation)
+
+    for value in invalid_values:
+        with pytest.raises(ValidationError):
+            _SectionOutput.model_validate(value)
+
+
+def test_schema_invalid_response_gets_one_corrective_retry_and_is_checkpointed(
+    tmp_path, monkeypatch
+):
+    from offline_rag.chunking.tokenize import TiktokenTokenCounter
+
+    monkeypatch.setattr(
+        TiktokenTokenCounter, "count", lambda _self, text: len(text.split())
+    )
+
+    class _InvalidOnceGenerator(_MockGenerator):
+        def generate(self, request):
+            if not self.requests:
+                self.requests.append(request)
+                invalid = {
+                    "section_description": "An invalid first section response.",
+                    "keywords": [],
+                    "acronyms": [],
+                    "mnemonics": [],
+                    "named_entities": [],
+                    "alternative_terminology": [],
+                    "unexpected": True,
+                }
+                return GeneratorResponse(content=json.dumps(invalid))
+            return super().generate(request)
+
+    generator = _InvalidOnceGenerator()
+    profile = _run(_parsed_document(), generator, tmp_path)
+
+    assert profile.coverage.status == "complete"
+    assert profile.coverage.provider_call_count == 3
+    assert len(generator.requests) == 3
+    first, correction, _document = generator.requests
+    assert first.messages[:2] == correction.messages[:2]
+    assert len(correction.messages) == 3
+    assert '"code":"missing"' in correction.messages[-1].content
+    assert "unexpected" in correction.messages[-1].content
+    assert "An invalid first section response" not in correction.messages[-1].content
+    attempt_files = list(
+        (tmp_path / "processed" / "semantic-enrichment-cache").rglob("attempts/*.json")
+    )
+    assert [json.loads(path.read_text())["status"] for path in attempt_files] == [
+        "schema_invalid",
+        "validated",
+        "validated",
+    ]
+
+
+def test_failed_corrective_attempt_keeps_prior_checkpoint_and_resumes(
+    tmp_path, monkeypatch
+):
+    from offline_rag.chunking.tokenize import TiktokenTokenCounter
+    from offline_rag.ingestion.semantic_enrichment import (
+        SemanticEnrichmentOutputValidationError,
+    )
+
+    monkeypatch.setattr(
+        TiktokenTokenCounter, "count", lambda _self, text: len(text.split())
+    )
+
+    class _FailAfterFirstSection(_MockGenerator):
+        def generate(self, request):
+            if not self.requests:
+                return super().generate(request)
+            self.requests.append(request)
+            invalid = {
+                "section_description": "Invalid response.",
+                "keywords": [],
+                "concepts": [],
+                "acronyms": [],
+                "mnemonics": [],
+                "named_entities": [],
+                "alternative_terminology": [],
+                "extra": True,
+            }
+            return GeneratorResponse(content=json.dumps(invalid))
+
+    failed = _FailAfterFirstSection()
+    parsed = _parsed_document(section_count=2)
+    with pytest.raises(SemanticEnrichmentOutputValidationError):
+        _run(parsed, failed, tmp_path)
+
+    cache_root = tmp_path / "processed" / "semantic-enrichment-cache"
+    cached_outputs = [
+        path
+        for path in cache_root.rglob("*.json")
+        if "attempts" not in path.parts and path.name != "job-state.json"
+    ]
+    assert len(cached_outputs) == 1
+    job_state_path = next(cache_root.rglob("job-state.json"))
+    job_state = json.loads(job_state_path.read_text())
+    assert job_state["status"] == "incomplete"
+    assert job_state["section_index"] == 1
+    assert job_state["completed_checkpoint_count"] == 1
+    assert job_state["provider_attempt_count"] == 3
+
+    resumed = _MockGenerator()
+    profile = _run(parsed, resumed, tmp_path)
+    assert profile.coverage.status == "complete"
+    assert profile.coverage.provider_call_count == 5
+    assert len(resumed.requests) == 2
+
+
+def test_call_budget_counts_both_invalid_attempts_and_stops(tmp_path, monkeypatch):
+    from offline_rag.chunking.tokenize import TiktokenTokenCounter
+    from offline_rag.ingestion.semantic_enrichment import (
+        SemanticEnrichmentOutputValidationError,
+    )
+
+    monkeypatch.setattr(
+        TiktokenTokenCounter, "count", lambda _self, text: len(text.split())
+    )
+
+    class _InvalidGenerator(_MockGenerator):
+        def generate(self, request):
+            self.requests.append(request)
+            return GeneratorResponse(
+                content=json.dumps({"section_description": "missing required fields"})
+            )
+
+    generator = _InvalidGenerator()
+    with pytest.raises(SemanticEnrichmentOutputValidationError):
+        _run(
+            _parsed_document(),
+            generator,
+            tmp_path,
+            _settings(max_provider_calls_per_document=2),
+        )
+    assert len(generator.requests) == 2
+    cache_root = tmp_path / "processed" / "semantic-enrichment-cache"
+    attempts = sorted(cache_root.rglob("attempts/*.json"))
+    assert len(attempts) == 2
+    assert all(
+        json.loads(path.read_text())["status"] == "schema_invalid" for path in attempts
+    )
+    job_state = json.loads(next(cache_root.rglob("job-state.json")).read_text())
+    assert job_state["failure_reason"] == "corrective_attempt_invalid"
+
+
+def test_provider_transport_failure_is_recorded_without_retry(tmp_path, monkeypatch):
+    from offline_rag.chunking.tokenize import TiktokenTokenCounter
+
+    monkeypatch.setattr(
+        TiktokenTokenCounter, "count", lambda _self, text: len(text.split())
+    )
+
+    class _ProviderFailureGenerator(_MockGenerator):
+        def generate(self, request):
+            self.requests.append(request)
+            raise TimeoutError("provider timed out")
+
+    generator = _ProviderFailureGenerator()
+    with pytest.raises(TimeoutError, match="provider timed out"):
+        _run(_parsed_document(), generator, tmp_path)
+
+    assert len(generator.requests) == 1
+    cache_root = tmp_path / "processed" / "semantic-enrichment-cache"
+    attempt = next(cache_root.rglob("attempts/*.json"))
+    record = json.loads(attempt.read_text())
+    assert record["status"] == "provider_failure"
+    assert record["validation_errors"][0]["code"] == "TimeoutError"
+    job_state = json.loads(next(cache_root.rglob("job-state.json")).read_text())
+    assert job_state["status"] == "incomplete"
+    assert job_state["failure_reason"] == "provider_failure"
+
+
+def test_stage_prompts_and_validation_contracts_have_separate_identities():
+    from offline_rag.ingestion.semantic_enrichment import (
+        _STAGE_PROMPTS,
+        _stage_prompt_sha256,
+    )
+
+    assert len({contract for contract, _ in _STAGE_PROMPTS.values()}) == 3
+    hashes = _stage_prompt_sha256()
+    assert len(set(hashes.values())) == 3
+    assert "executive summary" not in _STAGE_PROMPTS["section"][1].lower()
+    assert "empty array" in _STAGE_PROMPTS["section"][1].lower()
+    assert "2,400 characters" in _STAGE_PROMPTS["rollup"][1]
+    assert "14,000 characters" in _STAGE_PROMPTS["document"][1]
 
 
 def test_call_budget_records_partial_coverage_and_preserves_section_fields(
