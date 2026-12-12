@@ -63,7 +63,7 @@ def _context_latency_ms(context: HybridRerankContextResult) -> int:
     if isinstance(breakdown, dict) and "total" in breakdown:
         try:
             return int(breakdown["total"])
-        except (TypeError, ValueError):
+        except TypeError, ValueError:
             return 0
     return 0
 
@@ -724,7 +724,12 @@ class GroundedAnswerOrchestrator:
                             raise ValueError("catalog context snapshot mismatch")
                         if type(catalog_context["catalog_document_count"]) is not int:
                             raise ValueError("catalog document count is invalid")
-                        catalog_arguments = catalog_context
+                        # Keep diagnostic accounting in the recovery trace, but
+                        # pass only the catalog provider contract accepted by
+                        # the bound-query rewriter.
+                        catalog_arguments = {
+                            key: catalog_context[key] for key in required_catalog_keys
+                        }
                         recovery_block["semantic_catalog_id"] = catalog_context[
                             "catalog_id"
                         ]

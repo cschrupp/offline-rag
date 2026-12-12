@@ -909,6 +909,14 @@ def test_catalog_is_requested_only_for_eligible_recovery(initial_status, monkeyp
             "catalog_id": "catalog_exact_snapshot",
             "snapshot_id": "snapshot_exact",
             "catalog_document_count": 1,
+            "catalog_metadata_candidate_count": 12,
+            "catalog_metadata_included_count": 5,
+            "catalog_metadata_omitted_count": 7,
+            "catalog_input_tokens": 65005,
+            "catalog_input_budget_tokens": 65024,
+            "catalog_model_context_tokens": 65536,
+            "catalog_output_reservation_tokens": 256,
+            "catalog_tokenizer_encoding": "cl100k_base",
         }
     )
 
@@ -951,11 +959,25 @@ def test_catalog_is_requested_only_for_eligible_recovery(initial_status, monkeyp
             "snapshot_id": "snapshot_exact",
             "catalog_document_count": 1,
         }
+        assert not {
+            "catalog_metadata_candidate_count",
+            "catalog_metadata_included_count",
+            "catalog_metadata_omitted_count",
+            "catalog_input_tokens",
+            "catalog_input_budget_tokens",
+            "catalog_model_context_tokens",
+            "catalog_output_reservation_tokens",
+            "catalog_tokenizer_encoding",
+        }.intersection(rewrite_kwargs)
         assert rewrite_kwargs["attempt_id"].startswith("rra_")
         assert result.status == "answered"
         assert (
             result.diagnostics["retrieval_recovery"]["semantic_catalog_snapshot_id"]
             == "snapshot_exact"
+        )
+        assert (
+            result.diagnostics["retrieval_recovery"]["catalog_metadata_candidate_count"]
+            == 12
         )
 
 

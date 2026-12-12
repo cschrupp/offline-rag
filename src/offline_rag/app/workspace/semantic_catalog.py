@@ -163,7 +163,7 @@ def load_or_build_semantic_catalog(
                     profile_status="available",
                 )
             )
-        except (OSError, ValueError, TypeError):
+        except OSError, ValueError, TypeError:
             rows.append(
                 SemanticCatalogSource(
                     document_id=entry.document_id,
@@ -380,6 +380,7 @@ def build_scoped_rewrite_catalog_metadata(
             "question and selected-source inventory exceed rewrite input budget"
         )
     included = 0
+    included_candidates: list[tuple[int, dict[str, Any]]] = []
     candidates_by_source: dict[int, list[tuple[float, int, dict[str, Any]]]] = {}
     for score, source_index, position, candidate in candidates:
         candidates_by_source.setdefault(source_index, []).append(
@@ -410,6 +411,17 @@ def build_scoped_rewrite_catalog_metadata(
                 row["metadata_items_omitted"] += 1
             else:
                 included += 1
+                included_candidates.append((source_index, candidate))
+    # Rejected-item counters are part of the serialized payload. Their values
+    # can grow after earlier fit checks, so make the final budget check
+    # authoritative by removing the lowest-priority accepted items until the
+    # completed payload fits.
+    while input_tokens() > token_budget and included_candidates:
+        source_index, _candidate = included_candidates.pop()
+        row = rows[source_index - 1]
+        row["metadata"].pop()
+        row["metadata_items_omitted"] += 1
+        included -= 1
     serialized = json.dumps(
         payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False
     )
