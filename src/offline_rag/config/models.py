@@ -518,11 +518,29 @@ class SemanticEnrichmentSettings(BaseModel):
     model_context_tokens: PositiveInt | None = None
     tokenizer_encoding: NonEmptyStr = "cl100k_base"
     tokenizer_contract: NonEmptyStr = "tiktoken-explicit-encoding-v1"
-    reserved_output_tokens: PositiveInt = 1200
+    section_output_tokens: PositiveInt = 4096
+    rollup_output_tokens: PositiveInt = 4096
+    document_output_tokens: PositiveInt = 8192
     context_safety_margin_tokens: NonNegativeInt = 256
     max_section_input_tokens: PositiveInt = 6000
     max_sections_per_document: PositiveInt = 128
     max_provider_calls_per_document: PositiveInt = 160
+
+    @model_validator(mode="before")
+    @classmethod
+    def _migrate_legacy_output_reservation(cls, value: Any) -> Any:
+        """Map the former shared output limit to stage-specific limits."""
+        if not isinstance(value, dict) or "reserved_output_tokens" not in value:
+            return value
+        migrated = dict(value)
+        legacy_limit = migrated.pop("reserved_output_tokens")
+        for field_name in (
+            "section_output_tokens",
+            "rollup_output_tokens",
+            "document_output_tokens",
+        ):
+            migrated.setdefault(field_name, legacy_limit)
+        return migrated
 
     @field_validator("temperature")
     @classmethod
@@ -563,7 +581,12 @@ class SemanticEnrichmentSettings(BaseModel):
                     "enabled semantic enrichment requires explicit source-content authorization"
                 )
             if (
-                self.reserved_output_tokens + self.context_safety_margin_tokens
+                max(
+                    self.section_output_tokens,
+                    self.rollup_output_tokens,
+                    self.document_output_tokens,
+                )
+                + self.context_safety_margin_tokens
                 >= self.model_context_tokens
             ):
                 raise ValueError("semantic enrichment leaves no input context")
@@ -577,7 +600,9 @@ class SemanticEnrichmentSettings(BaseModel):
             f"api_key={'********' if self.api_key else None!r}, "
             f"network_policy={self.network_policy!r}, "
             f"model_context_tokens={self.model_context_tokens!r}, "
-            f"reserved_output_tokens={self.reserved_output_tokens!r})"
+            f"section_output_tokens={self.section_output_tokens!r}, "
+            f"rollup_output_tokens={self.rollup_output_tokens!r}, "
+            f"document_output_tokens={self.document_output_tokens!r})"
         )
 
 

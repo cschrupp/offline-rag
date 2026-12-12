@@ -270,7 +270,9 @@ def test_long_document_rolls_up_sections_without_dropping_them(tmp_path, monkeyp
     generator = _MockGenerator(long_section_description=True)
     settings = _settings(
         model_context_tokens=1000,
-        reserved_output_tokens=100,
+        section_output_tokens=100,
+        rollup_output_tokens=200,
+        document_output_tokens=300,
         context_safety_margin_tokens=80,
         max_section_input_tokens=100,
         max_provider_calls_per_document=64,
@@ -284,7 +286,99 @@ def test_long_document_rolls_up_sections_without_dropping_them(tmp_path, monkeyp
         request.response_format["json_schema"]["name"] == "semantic_document_rollup_v1"
         for request in generator.requests
     )
+    budgets = {
+        request.response_format["json_schema"]["name"]: request.max_output_tokens
+        for request in generator.requests
+        if request.response_format["json_schema"]["name"]
+        != "semantic_document_rollup_v1"
+    }
+    assert budgets == {
+        "semantic_section_enrichment_v1": 100,
+        "semantic_document_enrichment_v2": 300,
+    }
+    assert {
+        request.max_output_tokens
+        for request in generator.requests
+        if request.response_format["json_schema"]["name"]
+        == "semantic_document_rollup_v1"
+    } == {200}
     assert len(generator.requests) <= settings.max_provider_calls_per_document
+
+
+def test_enrichment_uses_independent_stage_output_reservations(tmp_path, monkeypatch):
+    from offline_rag.chunking.tokenize import TiktokenTokenCounter
+
+    monkeypatch.setattr(
+        TiktokenTokenCounter, "count", lambda _self, text: len(text.split())
+    )
+    settings = _settings(
+        model_context_tokens=1000,
+        section_output_tokens=111,
+        rollup_output_tokens=222,
+        document_output_tokens=333,
+        context_safety_margin_tokens=80,
+        max_section_input_tokens=100,
+        max_provider_calls_per_document=64,
+    )
+    generator = _MockGenerator(long_section_description=True)
+
+    profile = _run(_parsed_document(section_count=12), generator, tmp_path, settings)
+
+    assert profile.coverage.status == "complete"
+    observed = {}
+    for request in generator.requests:
+        name = request.response_format["json_schema"]["name"]
+        observed.setdefault(name, set()).add(request.max_output_tokens)
+    assert observed["semantic_section_enrichment_v1"] == {111}
+    assert observed["semantic_document_rollup_v1"] == {222}
+    assert observed["semantic_document_enrichment_v2"] == {333}
+
+
+def test_legacy_shared_output_reservation_migrates_to_each_stage():
+    settings = SemanticEnrichmentSettings(reserved_output_tokens=777)
+
+    assert settings.section_output_tokens == 777
+    assert settings.rollup_output_tokens == 777
+    assert settings.document_output_tokens == 777
+
+
+def test_stage_output_reservations_change_enrichment_identity():
+    baseline = _settings()
+    changed = _settings(document_output_tokens=2048)
+
+    assert semantic_enrichment_config_hash(baseline) != semantic_enrichment_config_hash(
+        changed
+    )
+
+
+def test_structured_enrichment_result_with_length_finish_is_rejected(
+    tmp_path, monkeypatch
+):
+    from offline_rag.chunking.tokenize import TiktokenTokenCounter
+    from offline_rag.ingestion.semantic_enrichment import (
+        SemanticEnrichmentOutputTruncatedError,
+    )
+
+    monkeypatch.setattr(
+        TiktokenTokenCounter, "count", lambda _self, text: len(text.split())
+    )
+
+    class _LengthFinishedGenerator(_MockGenerator):
+        def generate(self, request):
+            response = super().generate(request)
+            return GeneratorResponse(
+                content=response.content,
+                usage=response.usage,
+                finish_reason="length",
+            )
+
+    with pytest.raises(
+        SemanticEnrichmentOutputTruncatedError, match="output-token limit"
+    ):
+        _run(_parsed_document(), _LengthFinishedGenerator(), tmp_path)
+
+    checkpoint_files = list((tmp_path / "processed").rglob("*.json"))
+    assert checkpoint_files == []
 
 
 def test_call_budget_records_partial_coverage_and_preserves_section_fields(

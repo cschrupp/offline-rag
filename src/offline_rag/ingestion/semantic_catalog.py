@@ -533,7 +533,7 @@ class SemanticCatalogStore:
             profile = SemanticSourceProfile.model_validate_json(
                 path.read_text(encoding="utf-8")
             )
-        except OSError, ValueError, TypeError:
+        except (OSError, ValueError, TypeError):
             return None
         return (
             profile
@@ -675,7 +675,7 @@ class SemanticCatalogStore:
             catalog = SemanticSourceCatalog.model_validate_json(
                 path.read_text(encoding="utf-8")
             )
-        except OSError, ValueError, TypeError:
+        except (OSError, ValueError, TypeError):
             return None
         expected_id = semantic_catalog_id(
             catalog.workspace_id, catalog.snapshot_id, catalog.sources
@@ -719,7 +719,7 @@ class SemanticCatalogStore:
             catalog = SemanticSourceCatalog.model_validate_json(
                 path.read_text(encoding="utf-8")
             )
-        except OSError, ValueError, TypeError:
+        except (OSError, ValueError, TypeError):
             return None
         expected_id = semantic_catalog_id(workspace_id, snapshot_id, catalog.sources)
         if (

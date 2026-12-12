@@ -41,7 +41,7 @@ async def run_owned_worker[T](
         while not stop_watch.is_set() and not future.done():
             try:
                 disconnected = await request.is_disconnected()
-            except RuntimeError, AttributeError:
+            except (RuntimeError, AttributeError):
                 return
             if disconnected:
                 if retain_on_repeated_cancel:

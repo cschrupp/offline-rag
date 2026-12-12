@@ -391,7 +391,7 @@ class ProductTraceStore:
                 record = ProductQueryTrace.model_validate_json(
                     path.read_text(encoding="utf-8")
                 )
-            except OSError, ValueError:
+            except (OSError, ValueError):
                 return None
             if not self._is_retained(record, now=datetime.now(tz=UTC)):
                 return None
@@ -419,7 +419,7 @@ class ProductTraceStore:
                 record = ProductQueryTrace.model_validate_json(
                     path.read_text(encoding="utf-8")
                 )
-            except OSError, ValueError:
+            except (OSError, ValueError):
                 path.unlink(missing_ok=True)
                 continue
             created = record.created_at

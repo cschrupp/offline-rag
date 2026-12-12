@@ -163,7 +163,7 @@ def load_or_build_semantic_catalog(
                     profile_status="available",
                 )
             )
-        except OSError, ValueError, TypeError:
+        except (OSError, ValueError, TypeError):
             rows.append(
                 SemanticCatalogSource(
                     document_id=entry.document_id,

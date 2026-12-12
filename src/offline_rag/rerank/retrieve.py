@@ -55,7 +55,7 @@ def _process_peak_rss_bytes() -> int | None:
 
     try:
         max_rss = int(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss)
-    except OSError, ValueError:
+    except (OSError, ValueError):
         return None
 
     if sys.platform.startswith("linux"):

@@ -184,7 +184,7 @@ def _latency_int(diagnostics: dict[str, Any] | None, key: str) -> int | None:
         return None
     try:
         return int(value)
-    except TypeError, ValueError:
+    except (TypeError, ValueError):
         return None
 
 
@@ -416,7 +416,7 @@ def _internal_trace_diagnostics(
     payload = {key: value for key, value in raw.items() if key in allowed}
     try:
         return ProductTraceDiagnosticSummary.model_validate(payload)
-    except TypeError, ValueError:
+    except (TypeError, ValueError):
         # Diagnostic projection must never change a query's scientific outcome.
         return None
 

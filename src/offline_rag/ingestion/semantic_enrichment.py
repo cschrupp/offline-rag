@@ -10,7 +10,7 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
-from offline_rag.chunking.tokenize import TiktokenTokenCounter
+from offline_rag.chunking.tokenize import TiktokenTokenCounter, TokenCounter
 from offline_rag.config.models import (
     AppSettings,
     GenerationSettings,
@@ -288,7 +288,11 @@ def semantic_enrichment_config_hash(settings: SemanticEnrichmentSettings) -> str
         "base_url": settings.base_url.rstrip("/"),
         "model": settings.model,
         "temperature": float(settings.temperature),
-        "max_output_tokens": settings.reserved_output_tokens,
+        "output_tokens": {
+            "section": settings.section_output_tokens,
+            "rollup": settings.rollup_output_tokens,
+            "document": settings.document_output_tokens,
+        },
         "model_context_tokens": settings.model_context_tokens,
         "tokenizer_encoding": settings.tokenizer_encoding,
         "tokenizer_contract": settings.tokenizer_contract,
@@ -320,7 +324,7 @@ def semantic_enrichment_provider_settings(settings: AppSettings) -> AppSettings:
         base_url=enrichment.base_url,
         model=enrichment.model,
         temperature=enrichment.temperature,
-        max_output_tokens=enrichment.reserved_output_tokens,
+        max_output_tokens=enrichment.section_output_tokens,
         timeout_seconds=enrichment.timeout_seconds,
         api_key=enrichment.api_key,
         approved_endpoints=list(enrichment.approved_endpoints),
@@ -373,6 +377,22 @@ def _count_messages(
     # token accounting, when returned, is stored separately from this estimate.
     return sum(
         counter.count(f"{item['role']}\n{item['content']}") + 8 for item in messages
+    )
+
+
+def _count_response_schema(
+    schema_name: str,
+    schema: dict[str, Any],
+    counter: TiktokenTokenCounter,
+) -> int:
+    response_format = {
+        "type": "json_schema",
+        "json_schema": {"name": schema_name, "strict": True, "schema": schema},
+    }
+    return counter.count(
+        json.dumps(
+            response_format, sort_keys=True, separators=(",", ":"), ensure_ascii=False
+        )
     )
 
 
@@ -475,6 +495,10 @@ def _generate(
         metadata={"contract": SEMANTIC_ENRICHMENT_OUTPUT_CONTRACT},
     )
     response = generator.generate(request)
+    if response.finish_reason == "length":
+        raise SemanticEnrichmentOutputTruncatedError(
+            "semantic enrichment structured output reached its output-token limit"
+        )
     try:
         output = json.loads(response.content)
     except json.JSONDecodeError as exc:
@@ -482,6 +506,10 @@ def _generate(
     if not isinstance(output, dict):
         raise TypeError("semantic enrichment output must be an object")
     return output, response.usage
+
+
+class SemanticEnrichmentOutputTruncatedError(ValueError):
+    """Raised when a provider reports an output truncated by its token limit."""
 
 
 def enrich_semantic_source_profile(
@@ -492,6 +520,7 @@ def enrich_semantic_source_profile(
     model_config_hash: str,
     tokenizer_artifacts: Any,
     checkpoint_root: Path,
+    token_counter: TokenCounter | None = None,
 ) -> SemanticSourceProfile:
     """Generate source-anchored summaries and terminology under hard budgets.
 
@@ -505,17 +534,16 @@ def enrich_semantic_source_profile(
         raise ValueError("semantic enrichment model is not approved")
     if settings.model_context_tokens is None:
         raise ValueError("semantic enrichment model context is unknown")
-    input_budget = (
+    section_input_budget = (
         settings.model_context_tokens
-        - settings.reserved_output_tokens
+        - settings.section_output_tokens
         - settings.context_safety_margin_tokens
     )
-    if input_budget <= 0:
+    if section_input_budget <= 0:
         raise ValueError("semantic enrichment has no input token budget")
 
-    counter = TiktokenTokenCounter(
-        encoding=settings.tokenizer_encoding,
-        artifacts_path=tokenizer_artifacts,
+    counter = token_counter or TiktokenTokenCounter(
+        encoding=settings.tokenizer_encoding, artifacts_path=tokenizer_artifacts
     )
     base = build_semantic_source_profile(parsed)
     checkpoint_scope = hashlib.sha256(
@@ -541,10 +569,15 @@ def enrich_semantic_source_profile(
             "task": "describe one document section and extract supported terminology",
             "section": _section_payload(section, ""),
         }
-        fixed_overhead = _count_messages(_messages(empty_payload), counter)
+        section_schema_tokens = _count_response_schema(
+            "semantic_section_enrichment_v1", _SECTION_SCHEMA, counter
+        )
+        fixed_overhead = (
+            _count_messages(_messages(empty_payload), counter) + section_schema_tokens
+        )
         excerpt_budget = min(
             settings.max_section_input_tokens,
-            input_budget - fixed_overhead - 32,
+            section_input_budget - fixed_overhead - 32,
         )
         if excerpt_budget <= 0:
             raise ValueError("semantic section instructions exceed model input budget")
@@ -560,6 +593,7 @@ def enrich_semantic_source_profile(
             batch_section: dict[str, Any],
             batch_fragments: list[str],
             batch_block_ids: set[str],
+            schema_tokens: int = section_schema_tokens,
         ) -> None:
             if not batch_fragments:
                 return
@@ -569,10 +603,10 @@ def enrich_semantic_source_profile(
                 "section": _section_payload(batch_section, excerpt),
             }
             messages = _messages(payload)
-            count = _count_messages(messages, counter)
+            count = _count_messages(messages, counter) + schema_tokens
             if (
                 count
-                + settings.reserved_output_tokens
+                + settings.section_output_tokens
                 + settings.context_safety_margin_tokens
                 > settings.model_context_tokens
             ):
@@ -625,9 +659,12 @@ def enrich_semantic_source_profile(
                     "task": "describe one document section and extract supported terminology",
                     "section": _section_payload(section, trial),
                 }
-                trial_count = _count_messages(_messages(trial_payload), counter)
+                trial_count = (
+                    _count_messages(_messages(trial_payload), counter)
+                    + section_schema_tokens
+                )
                 if pending_fragments and (
-                    trial_count > input_budget
+                    trial_count > section_input_budget
                     or counter.count(trial) > settings.max_section_input_tokens
                 ):
                     flush_section_batch(
@@ -642,11 +679,12 @@ def enrich_semantic_source_profile(
                     "task": "describe one document section and extract supported terminology",
                     "section": _section_payload(section, fragment_text),
                 }
-                one_fragment_count = _count_messages(
-                    _messages(one_fragment_payload), counter
+                one_fragment_count = (
+                    _count_messages(_messages(one_fragment_payload), counter)
+                    + section_schema_tokens
                 )
                 if (
-                    one_fragment_count > input_budget
+                    one_fragment_count > section_input_budget
                     or counter.count(fragment_text) > settings.max_section_input_tokens
                 ):
                     raise ValueError(
@@ -730,7 +768,7 @@ def enrich_semantic_source_profile(
                 generator,
                 model=settings.model,
                 temperature=float(settings.temperature),
-                output_tokens=settings.reserved_output_tokens,
+                output_tokens=settings.section_output_tokens,
                 messages=messages,
                 schema_name="semantic_section_enrichment_v1",
                 schema=_SECTION_SCHEMA,
@@ -820,13 +858,19 @@ def enrich_semantic_source_profile(
     }
     all_section_parts_present = len(executable_calls) + len(cached_calls) == len(calls)
 
-    def payload_fits(payload: dict[str, Any]) -> tuple[bool, int]:
+    def payload_fits(
+        payload: dict[str, Any],
+        *,
+        output_tokens: int,
+        schema_name: str,
+        schema: dict[str, Any],
+    ) -> tuple[bool, int]:
         messages = _messages(payload)
-        count = _count_messages(messages, counter)
+        count = _count_messages(messages, counter) + _count_response_schema(
+            schema_name, schema, counter
+        )
         return (
-            count
-            + settings.reserved_output_tokens
-            + settings.context_safety_margin_tokens
+            count + output_tokens + settings.context_safety_margin_tokens
             <= settings.model_context_tokens,
             count,
         )
@@ -837,7 +881,12 @@ def enrich_semantic_source_profile(
         for item in items:
             trial = [*current, item]
             trial_payload = {"task": "summarize faithfully", "items": trial}
-            fits, _ = payload_fits(trial_payload)
+            fits, _ = payload_fits(
+                trial_payload,
+                output_tokens=settings.rollup_output_tokens,
+                schema_name="semantic_document_rollup_v1",
+                schema=_ROLLUP_SCHEMA,
+            )
             if current and not fits:
                 groups.append(current)
                 current = [item]
@@ -863,7 +912,12 @@ def enrich_semantic_source_profile(
                 "source_title_as_recorded": parsed.document.title,
                 "section_descriptions": rollup_items,
             }
-            fits, aggregate_input = payload_fits(final_payload)
+            fits, aggregate_input = payload_fits(
+                final_payload,
+                output_tokens=settings.document_output_tokens,
+                schema_name="semantic_document_enrichment_v2",
+                schema=_DOCUMENT_SCHEMA,
+            )
             if fits:
                 break
             groups = make_rollup_groups(rollup_items)
@@ -899,7 +953,7 @@ def enrich_semantic_source_profile(
                         generator,
                         model=settings.model,
                         temperature=float(settings.temperature),
-                        output_tokens=min(settings.reserved_output_tokens, 512),
+                        output_tokens=settings.rollup_output_tokens,
                         messages=messages,
                         schema_name="semantic_document_rollup_v1",
                         schema=_ROLLUP_SCHEMA,
@@ -951,7 +1005,7 @@ def enrich_semantic_source_profile(
                     generator,
                     model=settings.model,
                     temperature=float(settings.temperature),
-                    output_tokens=settings.reserved_output_tokens,
+                    output_tokens=settings.document_output_tokens,
                     messages=aggregate_messages,
                     schema_name="semantic_document_enrichment_v2",
                     schema=_DOCUMENT_SCHEMA,

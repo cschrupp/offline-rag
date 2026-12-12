@@ -63,7 +63,7 @@ def _context_latency_ms(context: HybridRerankContextResult) -> int:
     if isinstance(breakdown, dict) and "total" in breakdown:
         try:
             return int(breakdown["total"])
-        except TypeError, ValueError:
+        except (TypeError, ValueError):
             return 0
     return 0
 
