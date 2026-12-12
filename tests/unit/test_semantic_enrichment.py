@@ -742,6 +742,228 @@ def test_provider_settings_enforce_explicit_enrichment_network_policy():
         semantic_enrichment_provider_settings(public)
 
 
+def test_keyword_overflow_is_normalized_and_overflow_is_preserved_privately(
+    tmp_path, monkeypatch
+):
+    from offline_rag.chunking.tokenize import TiktokenTokenCounter
+    from offline_rag.ingestion.semantic_enrichment import (
+        SEMANTIC_ENRICHMENT_NORMALIZATION_POLICY,
+        semantic_enrichment_normalization_identity,
+    )
+
+    monkeypatch.setattr(
+        TiktokenTokenCounter, "count", lambda _self, text: len(text.split())
+    )
+
+    class _OverflowKeywordsGenerator(_MockGenerator):
+        def generate(self, request):
+            response = super().generate(request)
+            if request.response_format["json_schema"]["name"] != (
+                "semantic_section_enrichment_v1"
+            ):
+                return response
+            payload = json.loads(response.content)
+            payload["keywords"] = [
+                *(f"technical-term-{index}" for index in range(26)),
+                "technical-term-0",
+            ]
+            return GeneratorResponse(
+                content=json.dumps(payload),
+                usage=response.usage,
+                finish_reason=response.finish_reason,
+            )
+
+    generator = _OverflowKeywordsGenerator()
+    profile = _run(_parsed_document(), generator, tmp_path)
+    cache_root = tmp_path / "processed" / "semantic-enrichment-cache"
+    attempt_paths = sorted(cache_root.rglob("attempts/*.json"))
+    section_attempt = json.loads(attempt_paths[0].read_text())
+
+    assert profile.coverage.status == "complete"
+    assert len(generator.requests) == 2  # One section and document aggregation.
+    assert section_attempt["status"] == "normalized"
+    assert section_attempt["raw_schema_conformance"] is False
+    assert section_attempt["normalized_acceptance"] is True
+    assert section_attempt["normalization"]["policy"] == (
+        SEMANTIC_ENRICHMENT_NORMALIZATION_POLICY
+    )
+    assert section_attempt["normalization"]["retained_items"] == [
+        f"technical-term-{index}" for index in range(24)
+    ]
+    assert section_attempt["normalization"]["overflow_terms"] == [
+        "technical-term-24",
+        "technical-term-25",
+    ]
+    assert section_attempt["normalization"]["removed_exact_duplicates"] == [
+        "technical-term-0"
+    ]
+    assert profile.fields["keywords"].value[:24] == [
+        f"technical-term-{index}" for index in range(24)
+    ]
+
+    cache_entries = [
+        json.loads(path.read_text())
+        for path in cache_root.rglob("*.json")
+        if "attempts" not in path.parts and path.name != "job-state.json"
+    ]
+    normalized_entry = next(
+        entry
+        for entry in cache_entries
+        if entry["usage"]
+        .get("_semantic_enrichment_normalization", {})
+        .get("normalized_acceptance")
+    )
+    assert (
+        normalized_entry["usage"]["_semantic_enrichment_normalization"]
+        == (section_attempt["normalization"])
+    )
+    assert (
+        section_attempt["normalization"]["sha256"]
+        == (semantic_enrichment_normalization_identity()["sha256"])
+    )
+
+
+@pytest.mark.parametrize(
+    ("invalid_keyword", "extra_field"),
+    [(17, False), ("term-24", True)],
+)
+def test_keyword_normalization_rejects_malformed_or_unrelated_schema_errors(
+    tmp_path, monkeypatch, invalid_keyword, extra_field
+):
+    from offline_rag.chunking.tokenize import TiktokenTokenCounter
+    from offline_rag.ingestion.semantic_enrichment import (
+        SemanticEnrichmentOutputValidationError,
+    )
+
+    monkeypatch.setattr(
+        TiktokenTokenCounter, "count", lambda _self, text: len(text.split())
+    )
+
+    class _InvalidKeywordGenerator(_MockGenerator):
+        def generate(self, request):
+            response = super().generate(request)
+            if request.response_format["json_schema"]["name"] != (
+                "semantic_section_enrichment_v1"
+            ):
+                return response
+            payload = json.loads(response.content)
+            keywords = [f"term-{index}" for index in range(25)]
+            keywords[-1] = invalid_keyword
+            payload["keywords"] = keywords
+            if extra_field:
+                payload["mnemonics"] = [
+                    {
+                        "spelling": "NMR",
+                        "measurement_or_definition": None,
+                        "unit": None,
+                        "equipment_context": None,
+                        "alternative_terms": [],
+                        "unapproved": "must remain invalid",
+                    }
+                ]
+            return GeneratorResponse(
+                content=json.dumps(payload),
+                usage=response.usage,
+                finish_reason=response.finish_reason,
+            )
+
+    generator = _InvalidKeywordGenerator()
+    with pytest.raises(SemanticEnrichmentOutputValidationError):
+        _run(_parsed_document(), generator, tmp_path)
+
+    assert len(generator.requests) == 2
+    cache_root = tmp_path / "processed" / "semantic-enrichment-cache"
+    attempts = sorted(cache_root.rglob("attempts/*.json"))
+    assert len(attempts) == 2
+    records = [json.loads(path.read_text()) for path in attempts]
+    assert all(record["status"] == "schema_invalid" for record in records)
+    assert all(record["normalized_acceptance"] is False for record in records)
+    assert all("normalization" not in record for record in records)
+    if extra_field:
+        assert any(
+            issue["code"] == "extra_forbidden"
+            for issue in records[0]["validation_errors"]
+        )
+    else:
+        assert any(
+            issue["code"] in {"string_type", "too_long"}
+            for issue in records[0]["validation_errors"]
+        )
+
+
+def test_unchanged_raw_checkpoints_remain_compatible_without_identity_rewrite(
+    tmp_path, monkeypatch
+):
+    from offline_rag.chunking.tokenize import TiktokenTokenCounter
+    from offline_rag.ingestion.semantic_enrichment import _canonical
+
+    monkeypatch.setattr(
+        TiktokenTokenCounter, "count", lambda _self, text: len(text.split())
+    )
+    parsed = _parsed_document()
+    original = _run(parsed, _MockGenerator(), tmp_path)
+    cache_root = tmp_path / "processed" / "semantic-enrichment-cache"
+    checkpoint_paths = [
+        path
+        for path in cache_root.rglob("*.json")
+        if "attempts" not in path.parts and path.name != "job-state.json"
+    ]
+    before = {path: path.read_bytes() for path in checkpoint_paths}
+
+    # Simulate a checkpoint produced before the separately versioned
+    # normalization policy existed. Keep its original key, scope, payload and
+    # checksum consistent; the strict current schema is revalidated on reuse.
+    for path in checkpoint_paths:
+        entry = json.loads(path.read_text())
+        entry["usage"].pop("_semantic_enrichment_normalization", None)
+        entry["sha256"] = (
+            __import__("hashlib")
+            .sha256(_canonical({"payload": entry["payload"], "usage": entry["usage"]}))
+            .hexdigest()
+        )
+        path.write_text(json.dumps(entry, sort_keys=True, separators=(",", ":")))
+    legacy_bytes = {path: path.read_bytes() for path in checkpoint_paths}
+
+    class _NoCallGenerator(_MockGenerator):
+        def generate(self, request):
+            raise AssertionError("compatible validated checkpoint must be reused")
+
+    resumed = _run(parsed, _NoCallGenerator(), tmp_path)
+    assert resumed.profile_id == original.profile_id
+    assert {path: path.read_bytes() for path in checkpoint_paths} == legacy_bytes
+    assert all(before[path] != legacy_bytes[path] for path in checkpoint_paths)
+
+
+def test_normalized_checkpoint_rejects_a_different_policy_identity():
+    from offline_rag.ingestion.semantic_enrichment import (
+        _SectionOutput,
+        _validate_checkpoint_output,
+    )
+
+    payload = {
+        "section_description": "A source-supported section summary.",
+        "keywords": [],
+        "concepts": [],
+        "acronyms": [],
+        "mnemonics": [],
+        "named_entities": [],
+        "alternative_terminology": [],
+    }
+    usage = {
+        "_semantic_enrichment_normalization": {
+            "policy": "keyword-overflow-normalization-v0",
+            "sha256": "0" * 64,
+            "raw_schema_conformance": False,
+            "normalized_acceptance": True,
+            "field": "keywords",
+            "overflow_terms": ["overflow-term"],
+        }
+    }
+
+    with pytest.raises(ValueError, match="normalization policy mismatch"):
+        _validate_checkpoint_output(payload, usage, output_model=_SectionOutput)
+
+
 def test_ingestion_keeps_source_usable_when_enrichment_provider_fails(
     tmp_path, monkeypatch
 ):

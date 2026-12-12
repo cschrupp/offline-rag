@@ -32,6 +32,15 @@ from offline_rag.ingestion.semantic_catalog import (
 SEMANTIC_ENRICHMENT_PROMPT_CONTRACT = "semantic-source-enrichment-prompts-v3"
 SEMANTIC_ENRICHMENT_OUTPUT_CONTRACT = "semantic-source-enrichment-output-v3"
 SEMANTIC_ENRICHMENT_VALIDATION_CONTRACT = "semantic-source-enrichment-validation-v2"
+SEMANTIC_ENRICHMENT_NORMALIZATION_POLICY = "keyword-overflow-normalization-v1"
+
+_NORMALIZATION_POLICY_SPEC = {
+    "identity": SEMANTIC_ENRICHMENT_NORMALIZATION_POLICY,
+    "applies_to": {"section.keywords": 24, "document.keywords": 96},
+    "deduplication": "exact-string-first-occurrence-preserved",
+    "projection": "preserve-first-max-items-and-record-overflow-in-private-attempt-and-checkpoint-metadata",
+    "other_fields": "strict-canonical-schema-validation",
+}
 
 _SECTION_PROMPT_CONTRACT = "semantic-section-enrichment-prompt-v2"
 _ROLLUP_PROMPT_CONTRACT = "semantic-rollup-prompt-v2"
@@ -387,6 +396,7 @@ class _EnrichmentCheckpointStore:
                 "attempt_number": attempt_number,
                 "section_index": section_index,
                 "status": "started",
+                "normalization_policy": semantic_enrichment_normalization_identity(),
             }
             encoded = _canonical(record)
             try:
@@ -416,6 +426,9 @@ class _EnrichmentCheckpointStore:
         *,
         status: str,
         failure_codes: list[dict[str, str]] | None = None,
+        raw_schema_conformance: bool | None = None,
+        normalized_acceptance: bool = False,
+        normalization: dict[str, Any] | None = None,
     ) -> None:
         if path.is_symlink() or path.parent.resolve(
             strict=True
@@ -425,6 +438,10 @@ class _EnrichmentCheckpointStore:
         record["status"] = status
         if failure_codes:
             record["validation_errors"] = failure_codes
+        record["raw_schema_conformance"] = raw_schema_conformance
+        record["normalized_acceptance"] = normalized_acceptance
+        if normalization is not None:
+            record["normalization"] = normalization
         atomic_write_text(
             path, json.dumps(record, sort_keys=True, separators=(",", ":"))
         )
@@ -448,6 +465,7 @@ class _EnrichmentCheckpointStore:
             "failure_reason": failure_reason,
             "completed_checkpoint_count": self.count_completed(),
             "provider_attempt_count": self.count_attempts(),
+            "normalization_policy": semantic_enrichment_normalization_identity(),
         }
         atomic_write_text(
             self.job_state_path,
@@ -495,6 +513,122 @@ def semantic_enrichment_config_hash(settings: SemanticEnrichmentSettings) -> str
         "validation_schema_sha256": _validation_schema_sha256(),
     }
     return hashlib.sha256(_canonical(identity)).hexdigest()
+
+
+def semantic_enrichment_normalization_identity() -> dict[str, str]:
+    """Return the versioned keyword-normalization identity separately.
+
+    This identity is intentionally excluded from generation and checkpoint
+    identities. Existing schema-valid checkpoints can therefore be reused
+    when their source, generation contract, and strict validation contract
+    still match; any checkpoint containing normalized output is tied to this
+    policy identity and cannot be reused under a different policy.
+    """
+    return {
+        "policy": SEMANTIC_ENRICHMENT_NORMALIZATION_POLICY,
+        "sha256": hashlib.sha256(_canonical(_NORMALIZATION_POLICY_SPEC)).hexdigest(),
+    }
+
+
+def _normalize_keyword_overflow(
+    raw_output: dict[str, Any],
+    *,
+    stage: str,
+    output_model: type[BaseModel],
+    validation_error: ValidationError,
+) -> tuple[BaseModel, dict[str, Any]] | None:
+    """Normalize only a keyword-array cardinality violation.
+
+    All non-keyword properties must already satisfy the complete model. The
+    exact overflow strings are retained in private provenance, while the
+    canonical profile receives a deterministic first-occurrence projection.
+    """
+    maximum_by_stage = {"section": 24, "document": 96}
+    maximum = maximum_by_stage.get(stage)
+    if maximum is None:
+        return None
+
+    errors = validation_error.errors(include_url=False)
+    if len(errors) != 1 or errors[0].get("loc") != ("keywords",):
+        return None
+    if errors[0].get("type") != "too_long":
+        return None
+
+    keywords = raw_output.get("keywords")
+    if not isinstance(keywords, list) or len(keywords) <= maximum:
+        return None
+    if any(not isinstance(keyword, str) for keyword in keywords):
+        return None
+
+    # Validate all other fields, including nested structures and extra keys,
+    # before applying the one permitted list normalization.
+    without_keywords = dict(raw_output)
+    without_keywords["keywords"] = []
+    try:
+        output_model.model_validate(without_keywords)
+    except ValidationError:
+        return None
+
+    unique_keywords: list[str] = []
+    seen: set[str] = set()
+    duplicates: list[str] = []
+    for keyword in keywords:
+        if keyword in seen:
+            duplicates.append(keyword)
+            continue
+        seen.add(keyword)
+        unique_keywords.append(keyword)
+
+    retained = unique_keywords[:maximum]
+    overflow = unique_keywords[maximum:]
+    normalized_payload = dict(raw_output)
+    normalized_payload["keywords"] = retained
+    try:
+        validated = output_model.model_validate(normalized_payload)
+    except ValidationError:
+        return None
+
+    provenance = {
+        **semantic_enrichment_normalization_identity(),
+        "field": "keywords",
+        "raw_schema_conformance": False,
+        "normalized_acceptance": True,
+        "raw_item_count": len(keywords),
+        "unique_item_count": len(unique_keywords),
+        "retained_items": retained,
+        "removed_exact_duplicates": duplicates,
+        "overflow_terms": overflow,
+        "projection": f"first_{maximum}_unique_in_source_order",
+    }
+    return validated, provenance
+
+
+def _validate_checkpoint_output(
+    payload: dict[str, Any],
+    usage: dict[str, Any],
+    *,
+    output_model: type[BaseModel],
+) -> BaseModel:
+    """Revalidate cached payloads and enforce normalization-policy identity.
+
+    Legacy checkpoints with no normalization metadata remain compatible only
+    because their checkpoint scope and checksum already bind the unchanged
+    generation/validation contracts, and this function revalidates their full
+    canonical schema before reuse.
+    """
+    provenance = usage.get("_semantic_enrichment_normalization")
+    if provenance is not None:
+        if not isinstance(provenance, dict):
+            raise ValueError("semantic enrichment normalization metadata is invalid")
+        expected = semantic_enrichment_normalization_identity()
+        if (
+            provenance.get("policy") != expected["policy"]
+            or provenance.get("sha256") != expected["sha256"]
+        ):
+            raise ValueError(
+                "semantic enrichment checkpoint normalization policy mismatch"
+            )
+    return output_model.model_validate(payload)
 
 
 def semantic_enrichment_provider_settings(settings: AppSettings) -> AppSettings:
@@ -840,6 +974,7 @@ def _generate(
             raise
 
         validation_error: Exception | None = None
+        normalization_provenance: dict[str, Any] | None = None
         if response.finish_reason == "length":
             validation_error = SemanticEnrichmentOutputTruncatedError(
                 "provider reported finish_reason=length"
@@ -849,12 +984,45 @@ def _generate(
                 raw_output = json.loads(response.content)
                 if not isinstance(raw_output, dict):
                     raise TypeError("response must be a JSON object")
-                validated = output_model.model_validate(raw_output)
+                try:
+                    validated = output_model.model_validate(raw_output)
+                except ValidationError as exc:
+                    normalized = _normalize_keyword_overflow(
+                        raw_output,
+                        stage=stage,
+                        output_model=output_model,
+                        validation_error=exc,
+                    )
+                    if normalized is None:
+                        raise
+                    validated, normalization_provenance = normalized
             except (json.JSONDecodeError, TypeError, ValidationError) as exc:
                 validation_error = exc
         if validation_error is None:
-            checkpoint_store.finish_attempt(attempt_path, status="validated")
-            return validated.model_dump(mode="json"), response.usage
+            if normalization_provenance is None:
+                checkpoint_store.finish_attempt(
+                    attempt_path,
+                    status="validated",
+                    raw_schema_conformance=True,
+                    normalized_acceptance=False,
+                )
+                usage = dict(response.usage)
+                usage["_semantic_enrichment_normalization"] = {
+                    **semantic_enrichment_normalization_identity(),
+                    "raw_schema_conformance": True,
+                    "normalized_acceptance": False,
+                }
+            else:
+                checkpoint_store.finish_attempt(
+                    attempt_path,
+                    status="normalized",
+                    raw_schema_conformance=False,
+                    normalized_acceptance=True,
+                    normalization=normalization_provenance,
+                )
+                usage = dict(response.usage)
+                usage["_semantic_enrichment_normalization"] = normalization_provenance
+            return validated.model_dump(mode="json"), usage
 
         last_validation_errors = _validation_error_summary(validation_error)
         checkpoint_store.finish_attempt(
@@ -865,6 +1033,8 @@ def _generate(
                 else "schema_invalid"
             ),
             failure_codes=last_validation_errors,
+            raw_schema_conformance=False,
+            normalized_acceptance=False,
         )
         if attempt_number == 2:
             checkpoint_store.record_job_state(
@@ -1091,6 +1261,9 @@ def enrich_semantic_source_profile(
         if cached is None:
             missing_calls.append(call)
         else:
+            _validate_checkpoint_output(
+                cached[0], cached[1], output_model=_SectionOutput
+            )
             cached_calls[call["key"]] = cached
     planned_call_keys_by_block: dict[str, set[str]] = {}
     planned_call_keys_by_section: dict[int, set[str]] = {}
@@ -1161,7 +1334,9 @@ def enrich_semantic_source_profile(
             }
             checkpoint_store.save(call["key"], output_json, cached_usage)
             cached = (output_json, cached_usage)
-        parsed_output = _SectionOutput.model_validate(cached[0])
+        parsed_output = _validate_checkpoint_output(
+            cached[0], cached[1], output_model=_SectionOutput
+        )
         completed_call_keys.add(call["key"])
         output_json = parsed_output.model_dump(mode="json")
         section_index = call["section_index"]
@@ -1360,7 +1535,9 @@ def enrich_semantic_source_profile(
                     record_usage(cached_usage)
                     summary = _RollupOutput.model_validate(output).summary
                 else:
-                    summary = _RollupOutput.model_validate(cached[0]).summary
+                    summary = _validate_checkpoint_output(
+                        cached[0], cached[1], output_model=_RollupOutput
+                    ).summary
                     record_usage(cached[1])
                 next_items.append({"group_summary": summary})
             if final_payload is None:
@@ -1382,7 +1559,11 @@ def enrich_semantic_source_profile(
             ).hexdigest()
             cached_document = checkpoint_store.load(final_cache_key)
             if cached_document is not None:
-                document_output = _DocumentOutput.model_validate(cached_document[0])
+                document_output = _validate_checkpoint_output(
+                    cached_document[0],
+                    cached_document[1],
+                    output_model=_DocumentOutput,
+                )
                 record_usage(cached_document[1])
             elif budget_remaining > 0:
                 raw_document, usage = _generate(
