@@ -1,0 +1,1849 @@
+{
+  "$defs": {
+    "ApplicabilityV1": {
+      "additionalProperties": false,
+      "description": "Context that prevents a term from being generalized across tools.",
+      "properties": {
+        "acquisition_mode": {
+          "$ref": "#/$defs/EvidenceValue_Annotated_str__Strict_strict_True___"
+        },
+        "manufacturer": {
+          "$ref": "#/$defs/EvidenceValue_Annotated_str__Strict_strict_True___"
+        },
+        "revision": {
+          "$ref": "#/$defs/EvidenceValue_Annotated_str__Strict_strict_True___"
+        },
+        "software_or_firmware": {
+          "$ref": "#/$defs/EvidenceValue_Annotated_str__Strict_strict_True___"
+        },
+        "tool_or_instrument": {
+          "$ref": "#/$defs/EvidenceValue_Annotated_str__Strict_strict_True___"
+        },
+        "use_context": {
+          "$ref": "#/$defs/EvidenceValue_Annotated_str__Strict_strict_True___"
+        }
+      },
+      "required": [
+        "manufacturer",
+        "tool_or_instrument",
+        "revision",
+        "software_or_firmware",
+        "acquisition_mode",
+        "use_context"
+      ],
+      "title": "ApplicabilityV1",
+      "type": "object"
+    },
+    "ConceptRecordV1": {
+      "additionalProperties": false,
+      "properties": {
+        "concept_id": {
+          "minLength": 1,
+          "title": "Concept Id",
+          "type": "string"
+        },
+        "concept_type": {
+          "$ref": "#/$defs/EvidenceValue_Annotated_str__Strict_strict_True___"
+        },
+        "preferred_label": {
+          "$ref": "#/$defs/EvidenceValue_Annotated_str__Strict_strict_True___"
+        }
+      },
+      "required": [
+        "concept_id",
+        "preferred_label",
+        "concept_type"
+      ],
+      "title": "ConceptRecordV1",
+      "type": "object"
+    },
+    "ConflictRecordV1": {
+      "additionalProperties": false,
+      "properties": {
+        "competing_sense_ids": {
+          "items": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "title": "Competing Sense Ids",
+          "type": "array"
+        },
+        "conflict_id": {
+          "minLength": 1,
+          "title": "Conflict Id",
+          "type": "string"
+        },
+        "evidence": {
+          "items": {
+            "$ref": "#/$defs/EvidenceLocatorV1"
+          },
+          "title": "Evidence",
+          "type": "array"
+        },
+        "identifier_label": {
+          "minLength": 1,
+          "title": "Identifier Label",
+          "type": "string"
+        },
+        "resolution_evidence": {
+          "items": {
+            "$ref": "#/$defs/EvidenceLocatorV1"
+          },
+          "title": "Resolution Evidence",
+          "type": "array"
+        },
+        "resolution_status": {
+          "enum": [
+            "unresolved",
+            "resolved"
+          ],
+          "title": "Resolution Status",
+          "type": "string"
+        }
+      },
+      "required": [
+        "conflict_id",
+        "identifier_label",
+        "competing_sense_ids",
+        "evidence",
+        "resolution_status",
+        "resolution_evidence"
+      ],
+      "title": "ConflictRecordV1",
+      "type": "object"
+    },
+    "DerivationMethod": {
+      "enum": [
+        "source_quote",
+        "source_structure",
+        "deterministic_pattern",
+        "model_interpretation",
+        "human_review",
+        "external_authority",
+        "none"
+      ],
+      "title": "DerivationMethod",
+      "type": "string"
+    },
+    "DiscoveryProductV1": {
+      "additionalProperties": false,
+      "description": "Document-level discovery fields; no field implies source authority.",
+      "properties": {
+        "abstract": {
+          "$ref": "#/$defs/EvidenceValue_Annotated_str__Strict_strict_True___"
+        },
+        "applicability": {
+          "$ref": "#/$defs/EvidenceInventory_EvidenceValue_ApplicabilityV1__"
+        },
+        "descriptive_title": {
+          "$ref": "#/$defs/EvidenceValue_Annotated_str__Strict_strict_True___"
+        },
+        "document_number": {
+          "$ref": "#/$defs/EvidenceValue_Annotated_str__Strict_strict_True___"
+        },
+        "document_type": {
+          "$ref": "#/$defs/EvidenceValue_Annotated_str__Strict_strict_True___"
+        },
+        "information_types": {
+          "$ref": "#/$defs/EvidenceInventory_EvidenceValue_Annotated_str__Strict_strict_True____"
+        },
+        "language": {
+          "$ref": "#/$defs/EvidenceValue_Annotated_str__Strict_strict_True___"
+        },
+        "limitations": {
+          "$ref": "#/$defs/EvidenceInventory_EvidenceValue_Annotated_str__Strict_strict_True____"
+        },
+        "major_topics": {
+          "$ref": "#/$defs/EvidenceInventory_EvidenceValue_TopicDescriptionV1__"
+        },
+        "navigation_ref": {
+          "minLength": 1,
+          "title": "Navigation Ref",
+          "type": "string"
+        },
+        "original_title": {
+          "$ref": "#/$defs/EvidenceValue_Annotated_str__Strict_strict_True___"
+        },
+        "primary_domain": {
+          "$ref": "#/$defs/EvidenceValue_Annotated_str__Strict_strict_True___"
+        },
+        "primary_subjects": {
+          "$ref": "#/$defs/EvidenceInventory_EvidenceValue_Annotated_str__Strict_strict_True____"
+        },
+        "publisher_or_manufacturer": {
+          "$ref": "#/$defs/EvidenceValue_Annotated_str__Strict_strict_True___"
+        },
+        "quality_ref": {
+          "minLength": 1,
+          "title": "Quality Ref",
+          "type": "string"
+        },
+        "revision": {
+          "$ref": "#/$defs/EvidenceValue_Annotated_str__Strict_strict_True___"
+        },
+        "secondary_domains": {
+          "$ref": "#/$defs/EvidenceInventory_EvidenceValue_Annotated_str__Strict_strict_True____"
+        },
+        "secondary_subjects": {
+          "$ref": "#/$defs/EvidenceInventory_EvidenceValue_Annotated_str__Strict_strict_True____"
+        },
+        "terminology_ref": {
+          "minLength": 1,
+          "title": "Terminology Ref",
+          "type": "string"
+        }
+      },
+      "required": [
+        "original_title",
+        "descriptive_title",
+        "document_type",
+        "publisher_or_manufacturer",
+        "document_number",
+        "revision",
+        "language",
+        "primary_domain",
+        "secondary_domains",
+        "primary_subjects",
+        "secondary_subjects",
+        "abstract",
+        "major_topics",
+        "applicability",
+        "information_types",
+        "limitations",
+        "navigation_ref",
+        "terminology_ref",
+        "quality_ref"
+      ],
+      "title": "DiscoveryProductV1",
+      "type": "object"
+    },
+    "EvidenceInventory_ConceptRecordV1_": {
+      "additionalProperties": false,
+      "properties": {
+        "inspected_source_block_ids": {
+          "items": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "title": "Inspected Source Block Ids",
+          "type": "array"
+        },
+        "items": {
+          "items": {
+            "$ref": "#/$defs/ConceptRecordV1"
+          },
+          "title": "Items",
+          "type": "array"
+        },
+        "omissions": {
+          "items": {
+            "$ref": "#/$defs/InventoryOmissionV1"
+          },
+          "title": "Omissions",
+          "type": "array"
+        },
+        "status": {
+          "$ref": "#/$defs/InventoryStatus"
+        }
+      },
+      "required": [
+        "status",
+        "items",
+        "inspected_source_block_ids",
+        "omissions"
+      ],
+      "title": "EvidenceInventory[ConceptRecordV1]",
+      "type": "object"
+    },
+    "EvidenceInventory_ConflictRecordV1_": {
+      "additionalProperties": false,
+      "properties": {
+        "inspected_source_block_ids": {
+          "items": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "title": "Inspected Source Block Ids",
+          "type": "array"
+        },
+        "items": {
+          "items": {
+            "$ref": "#/$defs/ConflictRecordV1"
+          },
+          "title": "Items",
+          "type": "array"
+        },
+        "omissions": {
+          "items": {
+            "$ref": "#/$defs/InventoryOmissionV1"
+          },
+          "title": "Omissions",
+          "type": "array"
+        },
+        "status": {
+          "$ref": "#/$defs/InventoryStatus"
+        }
+      },
+      "required": [
+        "status",
+        "items",
+        "inspected_source_block_ids",
+        "omissions"
+      ],
+      "title": "EvidenceInventory[ConflictRecordV1]",
+      "type": "object"
+    },
+    "EvidenceInventory_EvidenceValue_Annotated_str__Strict_strict_True____": {
+      "additionalProperties": false,
+      "properties": {
+        "inspected_source_block_ids": {
+          "items": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "title": "Inspected Source Block Ids",
+          "type": "array"
+        },
+        "items": {
+          "items": {
+            "$ref": "#/$defs/EvidenceValue_Annotated_str__Strict_strict_True___"
+          },
+          "title": "Items",
+          "type": "array"
+        },
+        "omissions": {
+          "items": {
+            "$ref": "#/$defs/InventoryOmissionV1"
+          },
+          "title": "Omissions",
+          "type": "array"
+        },
+        "status": {
+          "$ref": "#/$defs/InventoryStatus"
+        }
+      },
+      "required": [
+        "status",
+        "items",
+        "inspected_source_block_ids",
+        "omissions"
+      ],
+      "title": "EvidenceInventory[EvidenceValue[Annotated[str, Strict(strict=True)]]]",
+      "type": "object"
+    },
+    "EvidenceInventory_EvidenceValue_ApplicabilityV1__": {
+      "additionalProperties": false,
+      "properties": {
+        "inspected_source_block_ids": {
+          "items": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "title": "Inspected Source Block Ids",
+          "type": "array"
+        },
+        "items": {
+          "items": {
+            "$ref": "#/$defs/EvidenceValue_ApplicabilityV1_"
+          },
+          "title": "Items",
+          "type": "array"
+        },
+        "omissions": {
+          "items": {
+            "$ref": "#/$defs/InventoryOmissionV1"
+          },
+          "title": "Omissions",
+          "type": "array"
+        },
+        "status": {
+          "$ref": "#/$defs/InventoryStatus"
+        }
+      },
+      "required": [
+        "status",
+        "items",
+        "inspected_source_block_ids",
+        "omissions"
+      ],
+      "title": "EvidenceInventory[EvidenceValue[ApplicabilityV1]]",
+      "type": "object"
+    },
+    "EvidenceInventory_EvidenceValue_RelatedConceptV1__": {
+      "additionalProperties": false,
+      "properties": {
+        "inspected_source_block_ids": {
+          "items": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "title": "Inspected Source Block Ids",
+          "type": "array"
+        },
+        "items": {
+          "items": {
+            "$ref": "#/$defs/EvidenceValue_RelatedConceptV1_"
+          },
+          "title": "Items",
+          "type": "array"
+        },
+        "omissions": {
+          "items": {
+            "$ref": "#/$defs/InventoryOmissionV1"
+          },
+          "title": "Omissions",
+          "type": "array"
+        },
+        "status": {
+          "$ref": "#/$defs/InventoryStatus"
+        }
+      },
+      "required": [
+        "status",
+        "items",
+        "inspected_source_block_ids",
+        "omissions"
+      ],
+      "title": "EvidenceInventory[EvidenceValue[RelatedConceptV1]]",
+      "type": "object"
+    },
+    "EvidenceInventory_EvidenceValue_TopicDescriptionV1__": {
+      "additionalProperties": false,
+      "properties": {
+        "inspected_source_block_ids": {
+          "items": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "title": "Inspected Source Block Ids",
+          "type": "array"
+        },
+        "items": {
+          "items": {
+            "$ref": "#/$defs/EvidenceValue_TopicDescriptionV1_"
+          },
+          "title": "Items",
+          "type": "array"
+        },
+        "omissions": {
+          "items": {
+            "$ref": "#/$defs/InventoryOmissionV1"
+          },
+          "title": "Omissions",
+          "type": "array"
+        },
+        "status": {
+          "$ref": "#/$defs/InventoryStatus"
+        }
+      },
+      "required": [
+        "status",
+        "items",
+        "inspected_source_block_ids",
+        "omissions"
+      ],
+      "title": "EvidenceInventory[EvidenceValue[TopicDescriptionV1]]",
+      "type": "object"
+    },
+    "EvidenceInventory_GlossaryRecordV1_": {
+      "additionalProperties": false,
+      "properties": {
+        "inspected_source_block_ids": {
+          "items": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "title": "Inspected Source Block Ids",
+          "type": "array"
+        },
+        "items": {
+          "items": {
+            "$ref": "#/$defs/GlossaryRecordV1"
+          },
+          "title": "Items",
+          "type": "array"
+        },
+        "omissions": {
+          "items": {
+            "$ref": "#/$defs/InventoryOmissionV1"
+          },
+          "title": "Omissions",
+          "type": "array"
+        },
+        "status": {
+          "$ref": "#/$defs/InventoryStatus"
+        }
+      },
+      "required": [
+        "status",
+        "items",
+        "inspected_source_block_ids",
+        "omissions"
+      ],
+      "title": "EvidenceInventory[GlossaryRecordV1]",
+      "type": "object"
+    },
+    "EvidenceInventory_IdentifierSenseV1_": {
+      "additionalProperties": false,
+      "properties": {
+        "inspected_source_block_ids": {
+          "items": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "title": "Inspected Source Block Ids",
+          "type": "array"
+        },
+        "items": {
+          "items": {
+            "$ref": "#/$defs/IdentifierSenseV1"
+          },
+          "title": "Items",
+          "type": "array"
+        },
+        "omissions": {
+          "items": {
+            "$ref": "#/$defs/InventoryOmissionV1"
+          },
+          "title": "Omissions",
+          "type": "array"
+        },
+        "status": {
+          "$ref": "#/$defs/InventoryStatus"
+        }
+      },
+      "required": [
+        "status",
+        "items",
+        "inspected_source_block_ids",
+        "omissions"
+      ],
+      "title": "EvidenceInventory[IdentifierSenseV1]",
+      "type": "object"
+    },
+    "EvidenceInventory_IndexRecordV1_": {
+      "additionalProperties": false,
+      "properties": {
+        "inspected_source_block_ids": {
+          "items": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "title": "Inspected Source Block Ids",
+          "type": "array"
+        },
+        "items": {
+          "items": {
+            "$ref": "#/$defs/IndexRecordV1"
+          },
+          "title": "Items",
+          "type": "array"
+        },
+        "omissions": {
+          "items": {
+            "$ref": "#/$defs/InventoryOmissionV1"
+          },
+          "title": "Omissions",
+          "type": "array"
+        },
+        "status": {
+          "$ref": "#/$defs/InventoryStatus"
+        }
+      },
+      "required": [
+        "status",
+        "items",
+        "inspected_source_block_ids",
+        "omissions"
+      ],
+      "title": "EvidenceInventory[IndexRecordV1]",
+      "type": "object"
+    },
+    "EvidenceInventory_NavigationEntryV1_": {
+      "additionalProperties": false,
+      "properties": {
+        "inspected_source_block_ids": {
+          "items": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "title": "Inspected Source Block Ids",
+          "type": "array"
+        },
+        "items": {
+          "items": {
+            "$ref": "#/$defs/NavigationEntryV1"
+          },
+          "title": "Items",
+          "type": "array"
+        },
+        "omissions": {
+          "items": {
+            "$ref": "#/$defs/InventoryOmissionV1"
+          },
+          "title": "Omissions",
+          "type": "array"
+        },
+        "status": {
+          "$ref": "#/$defs/InventoryStatus"
+        }
+      },
+      "required": [
+        "status",
+        "items",
+        "inspected_source_block_ids",
+        "omissions"
+      ],
+      "title": "EvidenceInventory[NavigationEntryV1]",
+      "type": "object"
+    },
+    "EvidenceInventory_SectionRecordV1_": {
+      "additionalProperties": false,
+      "properties": {
+        "inspected_source_block_ids": {
+          "items": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "title": "Inspected Source Block Ids",
+          "type": "array"
+        },
+        "items": {
+          "items": {
+            "$ref": "#/$defs/SectionRecordV1"
+          },
+          "title": "Items",
+          "type": "array"
+        },
+        "omissions": {
+          "items": {
+            "$ref": "#/$defs/InventoryOmissionV1"
+          },
+          "title": "Omissions",
+          "type": "array"
+        },
+        "status": {
+          "$ref": "#/$defs/InventoryStatus"
+        }
+      },
+      "required": [
+        "status",
+        "items",
+        "inspected_source_block_ids",
+        "omissions"
+      ],
+      "title": "EvidenceInventory[SectionRecordV1]",
+      "type": "object"
+    },
+    "EvidenceInventory_TermOccurrenceV1_": {
+      "additionalProperties": false,
+      "properties": {
+        "inspected_source_block_ids": {
+          "items": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "title": "Inspected Source Block Ids",
+          "type": "array"
+        },
+        "items": {
+          "items": {
+            "$ref": "#/$defs/TermOccurrenceV1"
+          },
+          "title": "Items",
+          "type": "array"
+        },
+        "omissions": {
+          "items": {
+            "$ref": "#/$defs/InventoryOmissionV1"
+          },
+          "title": "Omissions",
+          "type": "array"
+        },
+        "status": {
+          "$ref": "#/$defs/InventoryStatus"
+        }
+      },
+      "required": [
+        "status",
+        "items",
+        "inspected_source_block_ids",
+        "omissions"
+      ],
+      "title": "EvidenceInventory[TermOccurrenceV1]",
+      "type": "object"
+    },
+    "EvidenceLocatorV1": {
+      "additionalProperties": false,
+      "description": "A source block and optional exact character span within that block.",
+      "properties": {
+        "block_id": {
+          "minLength": 1,
+          "title": "Block Id",
+          "type": "string"
+        },
+        "char_end": {
+          "anyOf": [
+            {
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Char End"
+        },
+        "char_start": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Char Start"
+        },
+        "page_number": {
+          "anyOf": [
+            {
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Page Number"
+        }
+      },
+      "required": [
+        "block_id",
+        "page_number",
+        "char_start",
+        "char_end"
+      ],
+      "title": "EvidenceLocatorV1",
+      "type": "object"
+    },
+    "EvidenceValue_Annotated_int__Strict_strict_True___": {
+      "additionalProperties": false,
+      "properties": {
+        "derivation_method": {
+          "$ref": "#/$defs/DerivationMethod"
+        },
+        "evidence": {
+          "items": {
+            "$ref": "#/$defs/EvidenceLocatorV1"
+          },
+          "title": "Evidence",
+          "type": "array"
+        },
+        "review_state": {
+          "$ref": "#/$defs/ReviewState"
+        },
+        "status": {
+          "$ref": "#/$defs/ValueStatus"
+        },
+        "value": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Value"
+        }
+      },
+      "required": [
+        "value",
+        "status",
+        "evidence",
+        "derivation_method",
+        "review_state"
+      ],
+      "title": "EvidenceValue[Annotated[int, Strict(strict=True)]]",
+      "type": "object"
+    },
+    "EvidenceValue_Annotated_str__Strict_strict_True___": {
+      "additionalProperties": false,
+      "properties": {
+        "derivation_method": {
+          "$ref": "#/$defs/DerivationMethod"
+        },
+        "evidence": {
+          "items": {
+            "$ref": "#/$defs/EvidenceLocatorV1"
+          },
+          "title": "Evidence",
+          "type": "array"
+        },
+        "review_state": {
+          "$ref": "#/$defs/ReviewState"
+        },
+        "status": {
+          "$ref": "#/$defs/ValueStatus"
+        },
+        "value": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Value"
+        }
+      },
+      "required": [
+        "value",
+        "status",
+        "evidence",
+        "derivation_method",
+        "review_state"
+      ],
+      "title": "EvidenceValue[Annotated[str, Strict(strict=True)]]",
+      "type": "object"
+    },
+    "EvidenceValue_ApplicabilityV1_": {
+      "additionalProperties": false,
+      "properties": {
+        "derivation_method": {
+          "$ref": "#/$defs/DerivationMethod"
+        },
+        "evidence": {
+          "items": {
+            "$ref": "#/$defs/EvidenceLocatorV1"
+          },
+          "title": "Evidence",
+          "type": "array"
+        },
+        "review_state": {
+          "$ref": "#/$defs/ReviewState"
+        },
+        "status": {
+          "$ref": "#/$defs/ValueStatus"
+        },
+        "value": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ApplicabilityV1"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "value",
+        "status",
+        "evidence",
+        "derivation_method",
+        "review_state"
+      ],
+      "title": "EvidenceValue[ApplicabilityV1]",
+      "type": "object"
+    },
+    "EvidenceValue_IdentifierKind_": {
+      "additionalProperties": false,
+      "properties": {
+        "derivation_method": {
+          "$ref": "#/$defs/DerivationMethod"
+        },
+        "evidence": {
+          "items": {
+            "$ref": "#/$defs/EvidenceLocatorV1"
+          },
+          "title": "Evidence",
+          "type": "array"
+        },
+        "review_state": {
+          "$ref": "#/$defs/ReviewState"
+        },
+        "status": {
+          "$ref": "#/$defs/ValueStatus"
+        },
+        "value": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/IdentifierKind"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "value",
+        "status",
+        "evidence",
+        "derivation_method",
+        "review_state"
+      ],
+      "title": "EvidenceValue[IdentifierKind]",
+      "type": "object"
+    },
+    "EvidenceValue_RelatedConceptV1_": {
+      "additionalProperties": false,
+      "properties": {
+        "derivation_method": {
+          "$ref": "#/$defs/DerivationMethod"
+        },
+        "evidence": {
+          "items": {
+            "$ref": "#/$defs/EvidenceLocatorV1"
+          },
+          "title": "Evidence",
+          "type": "array"
+        },
+        "review_state": {
+          "$ref": "#/$defs/ReviewState"
+        },
+        "status": {
+          "$ref": "#/$defs/ValueStatus"
+        },
+        "value": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RelatedConceptV1"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "value",
+        "status",
+        "evidence",
+        "derivation_method",
+        "review_state"
+      ],
+      "title": "EvidenceValue[RelatedConceptV1]",
+      "type": "object"
+    },
+    "EvidenceValue_TopicDescriptionV1_": {
+      "additionalProperties": false,
+      "properties": {
+        "derivation_method": {
+          "$ref": "#/$defs/DerivationMethod"
+        },
+        "evidence": {
+          "items": {
+            "$ref": "#/$defs/EvidenceLocatorV1"
+          },
+          "title": "Evidence",
+          "type": "array"
+        },
+        "review_state": {
+          "$ref": "#/$defs/ReviewState"
+        },
+        "status": {
+          "$ref": "#/$defs/ValueStatus"
+        },
+        "value": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TopicDescriptionV1"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "value",
+        "status",
+        "evidence",
+        "derivation_method",
+        "review_state"
+      ],
+      "title": "EvidenceValue[TopicDescriptionV1]",
+      "type": "object"
+    },
+    "EvidenceValue_list_Annotated_str__Strict_strict_True___FieldInfo_annotation_NoneType__required_True__metadata__MinLen_min_length_1______": {
+      "additionalProperties": false,
+      "properties": {
+        "derivation_method": {
+          "$ref": "#/$defs/DerivationMethod"
+        },
+        "evidence": {
+          "items": {
+            "$ref": "#/$defs/EvidenceLocatorV1"
+          },
+          "title": "Evidence",
+          "type": "array"
+        },
+        "review_state": {
+          "$ref": "#/$defs/ReviewState"
+        },
+        "status": {
+          "$ref": "#/$defs/ValueStatus"
+        },
+        "value": {
+          "anyOf": [
+            {
+              "items": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Value"
+        }
+      },
+      "required": [
+        "value",
+        "status",
+        "evidence",
+        "derivation_method",
+        "review_state"
+      ],
+      "title": "EvidenceValue[list[Annotated[str, Strict(strict=True), FieldInfo(annotation=NoneType, required=True, metadata=[MinLen(min_length=1)])]]]",
+      "type": "object"
+    },
+    "EvidenceValue_list_Annotated_str__Strict_strict_True____": {
+      "additionalProperties": false,
+      "properties": {
+        "derivation_method": {
+          "$ref": "#/$defs/DerivationMethod"
+        },
+        "evidence": {
+          "items": {
+            "$ref": "#/$defs/EvidenceLocatorV1"
+          },
+          "title": "Evidence",
+          "type": "array"
+        },
+        "review_state": {
+          "$ref": "#/$defs/ReviewState"
+        },
+        "status": {
+          "$ref": "#/$defs/ValueStatus"
+        },
+        "value": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Value"
+        }
+      },
+      "required": [
+        "value",
+        "status",
+        "evidence",
+        "derivation_method",
+        "review_state"
+      ],
+      "title": "EvidenceValue[list[Annotated[str, Strict(strict=True)]]]",
+      "type": "object"
+    },
+    "ExternalMappingV1": {
+      "additionalProperties": false,
+      "properties": {
+        "authority": {
+          "$ref": "#/$defs/EvidenceValue_Annotated_str__Strict_strict_True___"
+        },
+        "external_identifier": {
+          "$ref": "#/$defs/EvidenceValue_Annotated_str__Strict_strict_True___"
+        },
+        "version": {
+          "$ref": "#/$defs/EvidenceValue_Annotated_str__Strict_strict_True___"
+        }
+      },
+      "required": [
+        "authority",
+        "version",
+        "external_identifier"
+      ],
+      "title": "ExternalMappingV1",
+      "type": "object"
+    },
+    "FieldStatusV1": {
+      "additionalProperties": false,
+      "properties": {
+        "evidence": {
+          "items": {
+            "$ref": "#/$defs/EvidenceLocatorV1"
+          },
+          "title": "Evidence",
+          "type": "array"
+        },
+        "field_path": {
+          "minLength": 1,
+          "title": "Field Path",
+          "type": "string"
+        },
+        "status": {
+          "$ref": "#/$defs/ValueStatus"
+        }
+      },
+      "required": [
+        "field_path",
+        "status",
+        "evidence"
+      ],
+      "title": "FieldStatusV1",
+      "type": "object"
+    },
+    "GlossaryRecordV1": {
+      "additionalProperties": false,
+      "properties": {
+        "definition": {
+          "$ref": "#/$defs/EvidenceValue_Annotated_str__Strict_strict_True___"
+        },
+        "label": {
+          "$ref": "#/$defs/EvidenceValue_Annotated_str__Strict_strict_True___"
+        }
+      },
+      "required": [
+        "label",
+        "definition"
+      ],
+      "title": "GlossaryRecordV1",
+      "type": "object"
+    },
+    "IdentifierKind": {
+      "enum": [
+        "acronym",
+        "curve_mnemonic",
+        "acquisition_parameter",
+        "software_parameter",
+        "diagnostic_code",
+        "product_identifier",
+        "part_number",
+        "unit",
+        "chemical_formula",
+        "measurement_name",
+        "other",
+        "unclassified_candidate"
+      ],
+      "title": "IdentifierKind",
+      "type": "string"
+    },
+    "IdentifierSenseV1": {
+      "additionalProperties": false,
+      "properties": {
+        "applicability": {
+          "$ref": "#/$defs/ApplicabilityV1"
+        },
+        "concept_id": {
+          "minLength": 1,
+          "title": "Concept Id",
+          "type": "string"
+        },
+        "definition": {
+          "$ref": "#/$defs/EvidenceValue_Annotated_str__Strict_strict_True___"
+        },
+        "definition_evidence": {
+          "items": {
+            "$ref": "#/$defs/EvidenceLocatorV1"
+          },
+          "title": "Definition Evidence",
+          "type": "array"
+        },
+        "exact_source_expansion": {
+          "$ref": "#/$defs/EvidenceValue_Annotated_str__Strict_strict_True___"
+        },
+        "external_mapping": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ExternalMappingV1"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "identifier_kind": {
+          "$ref": "#/$defs/EvidenceValue_IdentifierKind_"
+        },
+        "normalized_lookup_label": {
+          "$ref": "#/$defs/EvidenceValue_Annotated_str__Strict_strict_True___"
+        },
+        "observed_label": {
+          "$ref": "#/$defs/EvidenceValue_Annotated_str__Strict_strict_True___"
+        },
+        "occurrence_ids": {
+          "items": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "minItems": 1,
+          "title": "Occurrence Ids",
+          "type": "array"
+        },
+        "preferred_concept_or_measurement": {
+          "$ref": "#/$defs/EvidenceValue_Annotated_str__Strict_strict_True___"
+        },
+        "quantity_or_property_kind": {
+          "$ref": "#/$defs/EvidenceValue_Annotated_str__Strict_strict_True___"
+        },
+        "related_concepts": {
+          "$ref": "#/$defs/EvidenceInventory_EvidenceValue_RelatedConceptV1__"
+        },
+        "sense_id": {
+          "minLength": 1,
+          "title": "Sense Id",
+          "type": "string"
+        },
+        "source_unit": {
+          "$ref": "#/$defs/EvidenceValue_Annotated_str__Strict_strict_True___"
+        },
+        "verified_aliases": {
+          "$ref": "#/$defs/EvidenceInventory_EvidenceValue_Annotated_str__Strict_strict_True____"
+        }
+      },
+      "required": [
+        "sense_id",
+        "concept_id",
+        "observed_label",
+        "normalized_lookup_label",
+        "identifier_kind",
+        "exact_source_expansion",
+        "preferred_concept_or_measurement",
+        "definition",
+        "quantity_or_property_kind",
+        "source_unit",
+        "applicability",
+        "verified_aliases",
+        "related_concepts",
+        "external_mapping",
+        "occurrence_ids",
+        "definition_evidence"
+      ],
+      "title": "IdentifierSenseV1",
+      "type": "object"
+    },
+    "IndexRecordV1": {
+      "additionalProperties": false,
+      "properties": {
+        "locations": {
+          "$ref": "#/$defs/EvidenceInventory_NavigationEntryV1_"
+        },
+        "term": {
+          "$ref": "#/$defs/EvidenceValue_Annotated_str__Strict_strict_True___"
+        }
+      },
+      "required": [
+        "term",
+        "locations"
+      ],
+      "title": "IndexRecordV1",
+      "type": "object"
+    },
+    "InventoryOmissionV1": {
+      "additionalProperties": false,
+      "description": "An explicitly recorded gap in an inventory or processed source span.",
+      "properties": {
+        "evidence": {
+          "items": {
+            "$ref": "#/$defs/EvidenceLocatorV1"
+          },
+          "title": "Evidence",
+          "type": "array"
+        },
+        "reason": {
+          "minLength": 1,
+          "title": "Reason",
+          "type": "string"
+        }
+      },
+      "required": [
+        "reason",
+        "evidence"
+      ],
+      "title": "InventoryOmissionV1",
+      "type": "object"
+    },
+    "InventoryStatus": {
+      "enum": [
+        "complete",
+        "partial",
+        "unavailable",
+        "inspected_not_found"
+      ],
+      "title": "InventoryStatus",
+      "type": "string"
+    },
+    "NavigationEntryV1": {
+      "additionalProperties": false,
+      "properties": {
+        "destination": {
+          "$ref": "#/$defs/EvidenceLocatorV1"
+        },
+        "printed_page": {
+          "$ref": "#/$defs/EvidenceValue_Annotated_str__Strict_strict_True___"
+        },
+        "text": {
+          "$ref": "#/$defs/EvidenceValue_Annotated_str__Strict_strict_True___"
+        }
+      },
+      "required": [
+        "text",
+        "printed_page",
+        "destination"
+      ],
+      "title": "NavigationEntryV1",
+      "type": "object"
+    },
+    "NavigationProductV1": {
+      "additionalProperties": false,
+      "properties": {
+        "navigation_id": {
+          "minLength": 1,
+          "title": "Navigation Id",
+          "type": "string"
+        },
+        "sections": {
+          "$ref": "#/$defs/EvidenceInventory_SectionRecordV1_"
+        },
+        "source_glossary": {
+          "$ref": "#/$defs/EvidenceInventory_GlossaryRecordV1_"
+        },
+        "source_index": {
+          "$ref": "#/$defs/EvidenceInventory_IndexRecordV1_"
+        },
+        "table_of_contents": {
+          "$ref": "#/$defs/EvidenceInventory_NavigationEntryV1_"
+        }
+      },
+      "required": [
+        "navigation_id",
+        "table_of_contents",
+        "sections",
+        "source_glossary",
+        "source_index"
+      ],
+      "title": "NavigationProductV1",
+      "type": "object"
+    },
+    "ProductCoverageV1": {
+      "additionalProperties": false,
+      "properties": {
+        "expected_source_block_count": {
+          "minimum": 0,
+          "title": "Expected Source Block Count",
+          "type": "integer"
+        },
+        "omissions": {
+          "items": {
+            "$ref": "#/$defs/InventoryOmissionV1"
+          },
+          "title": "Omissions",
+          "type": "array"
+        },
+        "omitted_source_block_ids": {
+          "items": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "title": "Omitted Source Block Ids",
+          "type": "array"
+        },
+        "processed_source_block_ids": {
+          "items": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "title": "Processed Source Block Ids",
+          "type": "array"
+        },
+        "product": {
+          "enum": [
+            "discovery",
+            "navigation",
+            "terminology",
+            "quality"
+          ],
+          "title": "Product",
+          "type": "string"
+        },
+        "status": {
+          "$ref": "#/$defs/InventoryStatus"
+        }
+      },
+      "required": [
+        "product",
+        "status",
+        "expected_source_block_count",
+        "processed_source_block_ids",
+        "omitted_source_block_ids",
+        "omissions"
+      ],
+      "title": "ProductCoverageV1",
+      "type": "object"
+    },
+    "ProfileExecutionProvenanceV1": {
+      "additionalProperties": false,
+      "properties": {
+        "deterministic_seed_contract": {
+          "minLength": 1,
+          "title": "Deterministic Seed Contract",
+          "type": "string"
+        },
+        "extraction_contract": {
+          "minLength": 1,
+          "title": "Extraction Contract",
+          "type": "string"
+        },
+        "model_configuration_sha256": {
+          "anyOf": [
+            {
+              "pattern": "^[a-f0-9]{64}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Model Configuration Sha256"
+        },
+        "model_identity": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Model Identity"
+        },
+        "normalization_contract": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Normalization Contract"
+        },
+        "prompt_contract": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Prompt Contract"
+        },
+        "prompt_sha256": {
+          "anyOf": [
+            {
+              "pattern": "^[a-f0-9]{64}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Prompt Sha256"
+        },
+        "provider_identity": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Provider Identity"
+        },
+        "response_schema_sha256": {
+          "pattern": "^[a-f0-9]{64}$",
+          "title": "Response Schema Sha256",
+          "type": "string"
+        }
+      },
+      "required": [
+        "extraction_contract",
+        "prompt_contract",
+        "prompt_sha256",
+        "response_schema_sha256",
+        "deterministic_seed_contract",
+        "provider_identity",
+        "model_identity",
+        "model_configuration_sha256",
+        "normalization_contract"
+      ],
+      "title": "ProfileExecutionProvenanceV1",
+      "type": "object"
+    },
+    "QualityProductV1": {
+      "additionalProperties": false,
+      "properties": {
+        "coverage": {
+          "items": {
+            "$ref": "#/$defs/ProductCoverageV1"
+          },
+          "title": "Coverage",
+          "type": "array"
+        },
+        "field_status": {
+          "items": {
+            "$ref": "#/$defs/FieldStatusV1"
+          },
+          "title": "Field Status",
+          "type": "array"
+        },
+        "quality_id": {
+          "minLength": 1,
+          "title": "Quality Id",
+          "type": "string"
+        },
+        "source_support_review": {
+          "enum": [
+            "unreviewed",
+            "in_review",
+            "reviewed"
+          ],
+          "title": "Source Support Review",
+          "type": "string"
+        },
+        "validation": {
+          "enum": [
+            "unreviewed",
+            "schema_validated",
+            "source_bound",
+            "failed"
+          ],
+          "title": "Validation",
+          "type": "string"
+        }
+      },
+      "required": [
+        "quality_id",
+        "coverage",
+        "field_status",
+        "validation",
+        "source_support_review"
+      ],
+      "title": "QualityProductV1",
+      "type": "object"
+    },
+    "RelatedConceptV1": {
+      "additionalProperties": false,
+      "properties": {
+        "label": {
+          "$ref": "#/$defs/EvidenceValue_Annotated_str__Strict_strict_True___"
+        },
+        "relationship": {
+          "$ref": "#/$defs/EvidenceValue_Annotated_str__Strict_strict_True___"
+        }
+      },
+      "required": [
+        "label",
+        "relationship"
+      ],
+      "title": "RelatedConceptV1",
+      "type": "object"
+    },
+    "ReviewState": {
+      "enum": [
+        "unreviewed",
+        "accepted",
+        "rejected",
+        "corrected"
+      ],
+      "title": "ReviewState",
+      "type": "string"
+    },
+    "SectionRecordV1": {
+      "additionalProperties": false,
+      "properties": {
+        "description": {
+          "$ref": "#/$defs/EvidenceValue_Annotated_str__Strict_strict_True___"
+        },
+        "heading_path": {
+          "$ref": "#/$defs/EvidenceValue_list_Annotated_str__Strict_strict_True____"
+        },
+        "page_end": {
+          "$ref": "#/$defs/EvidenceValue_Annotated_int__Strict_strict_True___"
+        },
+        "page_start": {
+          "$ref": "#/$defs/EvidenceValue_Annotated_int__Strict_strict_True___"
+        },
+        "section_id": {
+          "minLength": 1,
+          "title": "Section Id",
+          "type": "string"
+        },
+        "source_block_ids": {
+          "$ref": "#/$defs/EvidenceValue_list_Annotated_str__Strict_strict_True___FieldInfo_annotation_NoneType__required_True__metadata__MinLen_min_length_1______"
+        }
+      },
+      "required": [
+        "section_id",
+        "heading_path",
+        "description",
+        "page_start",
+        "page_end",
+        "source_block_ids"
+      ],
+      "title": "SectionRecordV1",
+      "type": "object"
+    },
+    "SourceIdentityV1": {
+      "additionalProperties": false,
+      "description": "Immutable source and parser identity shared by all profile products.",
+      "properties": {
+        "document_id": {
+          "minLength": 1,
+          "title": "Document Id",
+          "type": "string"
+        },
+        "parse_config_hash": {
+          "minLength": 1,
+          "title": "Parse Config Hash",
+          "type": "string"
+        },
+        "parsed_artifact_id": {
+          "minLength": 1,
+          "title": "Parsed Artifact Id",
+          "type": "string"
+        },
+        "parsed_sha256": {
+          "pattern": "^[a-f0-9]{64}$",
+          "title": "Parsed Sha256",
+          "type": "string"
+        },
+        "parser_name": {
+          "minLength": 1,
+          "title": "Parser Name",
+          "type": "string"
+        },
+        "parser_version": {
+          "minLength": 1,
+          "title": "Parser Version",
+          "type": "string"
+        },
+        "source_sha256": {
+          "pattern": "^[a-f0-9]{64}$",
+          "title": "Source Sha256",
+          "type": "string"
+        }
+      },
+      "required": [
+        "document_id",
+        "source_sha256",
+        "parsed_artifact_id",
+        "parsed_sha256",
+        "parse_config_hash",
+        "parser_name",
+        "parser_version"
+      ],
+      "title": "SourceIdentityV1",
+      "type": "object"
+    },
+    "TermOccurrenceV1": {
+      "additionalProperties": false,
+      "properties": {
+        "concept_id": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Concept Id"
+        },
+        "identifier_kind": {
+          "$ref": "#/$defs/IdentifierKind"
+        },
+        "locator": {
+          "$ref": "#/$defs/EvidenceLocatorV1"
+        },
+        "normalized_lookup_label": {
+          "minLength": 1,
+          "title": "Normalized Lookup Label",
+          "type": "string"
+        },
+        "observed_spelling": {
+          "minLength": 1,
+          "title": "Observed Spelling",
+          "type": "string"
+        },
+        "occurrence_id": {
+          "minLength": 1,
+          "title": "Occurrence Id",
+          "type": "string"
+        },
+        "sense_id": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Sense Id"
+        }
+      },
+      "required": [
+        "occurrence_id",
+        "observed_spelling",
+        "normalized_lookup_label",
+        "concept_id",
+        "sense_id",
+        "identifier_kind",
+        "locator"
+      ],
+      "title": "TermOccurrenceV1",
+      "type": "object"
+    },
+    "TerminologyProductV1": {
+      "additionalProperties": false,
+      "properties": {
+        "acronyms": {
+          "$ref": "#/$defs/EvidenceInventory_IdentifierSenseV1_"
+        },
+        "concepts": {
+          "$ref": "#/$defs/EvidenceInventory_ConceptRecordV1_"
+        },
+        "conflicts": {
+          "$ref": "#/$defs/EvidenceInventory_ConflictRecordV1_"
+        },
+        "mnemonics": {
+          "$ref": "#/$defs/EvidenceInventory_IdentifierSenseV1_"
+        },
+        "occurrences": {
+          "$ref": "#/$defs/EvidenceInventory_TermOccurrenceV1_"
+        },
+        "other_identifiers": {
+          "$ref": "#/$defs/EvidenceInventory_IdentifierSenseV1_"
+        },
+        "terminology_id": {
+          "minLength": 1,
+          "title": "Terminology Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "terminology_id",
+        "concepts",
+        "acronyms",
+        "mnemonics",
+        "other_identifiers",
+        "occurrences",
+        "conflicts"
+      ],
+      "title": "TerminologyProductV1",
+      "type": "object"
+    },
+    "TopicDescriptionV1": {
+      "additionalProperties": false,
+      "properties": {
+        "description": {
+          "minLength": 1,
+          "title": "Description",
+          "type": "string"
+        },
+        "topic": {
+          "minLength": 1,
+          "title": "Topic",
+          "type": "string"
+        }
+      },
+      "required": [
+        "topic",
+        "description"
+      ],
+      "title": "TopicDescriptionV1",
+      "type": "object"
+    },
+    "ValueStatus": {
+      "enum": [
+        "explicit_source",
+        "derived_supported",
+        "unknown",
+        "conflicting",
+        "unavailable",
+        "inspected_not_found",
+        "omitted"
+      ],
+      "title": "ValueStatus",
+      "type": "string"
+    }
+  },
+  "$id": "urn:seneca:semantic-source-profile-discovery-v1",
+  "additionalProperties": false,
+  "description": "Canonical immutable envelope for discovery-first semantic profiles.",
+  "properties": {
+    "discovery": {
+      "$ref": "#/$defs/DiscoveryProductV1"
+    },
+    "navigation": {
+      "$ref": "#/$defs/NavigationProductV1"
+    },
+    "profile_id": {
+      "pattern": "^semprofdisc_[a-f0-9]{64}$",
+      "title": "Profile Id",
+      "type": "string"
+    },
+    "provenance": {
+      "$ref": "#/$defs/ProfileExecutionProvenanceV1"
+    },
+    "quality": {
+      "$ref": "#/$defs/QualityProductV1"
+    },
+    "schema_version": {
+      "const": "semantic-source-profile-discovery-v1",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "source_identity": {
+      "$ref": "#/$defs/SourceIdentityV1"
+    },
+    "terminology": {
+      "$ref": "#/$defs/TerminologyProductV1"
+    }
+  },
+  "required": [
+    "schema_version",
+    "profile_id",
+    "source_identity",
+    "discovery",
+    "navigation",
+    "terminology",
+    "quality",
+    "provenance"
+  ],
+  "title": "SemanticDiscoveryProfileV1",
+  "type": "object"
+}

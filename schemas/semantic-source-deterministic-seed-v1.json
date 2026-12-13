@@ -1,0 +1,390 @@
+{
+  "$defs": {
+    "CandidateOccurrenceV1": {
+      "additionalProperties": false,
+      "description": "Literal deterministic match; classification is deliberately unverified.",
+      "properties": {
+        "candidate_kind": {
+          "const": "unclassified_identifier_candidate",
+          "title": "Candidate Kind",
+          "type": "string"
+        },
+        "locator": {
+          "$ref": "#/$defs/EvidenceLocatorV1"
+        },
+        "normalized_lookup_label": {
+          "minLength": 1,
+          "title": "Normalized Lookup Label",
+          "type": "string"
+        },
+        "observed_spelling": {
+          "minLength": 1,
+          "title": "Observed Spelling",
+          "type": "string"
+        },
+        "occurrence_id": {
+          "pattern": "^spcand_[a-f0-9]{64}$",
+          "title": "Occurrence Id",
+          "type": "string"
+        },
+        "recognition_rule": {
+          "enum": [
+            "uppercase_identifier",
+            "uppercase_phrase",
+            "parenthetical_label",
+            "unit_after_measurement",
+            "formula_shape"
+          ],
+          "title": "Recognition Rule",
+          "type": "string"
+        }
+      },
+      "required": [
+        "occurrence_id",
+        "observed_spelling",
+        "normalized_lookup_label",
+        "candidate_kind",
+        "recognition_rule",
+        "locator"
+      ],
+      "title": "CandidateOccurrenceV1",
+      "type": "object"
+    },
+    "EvidenceLocatorV1": {
+      "additionalProperties": false,
+      "description": "A source block and optional exact character span within that block.",
+      "properties": {
+        "block_id": {
+          "minLength": 1,
+          "title": "Block Id",
+          "type": "string"
+        },
+        "char_end": {
+          "anyOf": [
+            {
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Char End"
+        },
+        "char_start": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Char Start"
+        },
+        "page_number": {
+          "anyOf": [
+            {
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Page Number"
+        }
+      },
+      "required": [
+        "block_id",
+        "page_number",
+        "char_start",
+        "char_end"
+      ],
+      "title": "EvidenceLocatorV1",
+      "type": "object"
+    },
+    "LiteralAssociationV1": {
+      "additionalProperties": false,
+      "description": "Parenthetical textual association, not an accepted term definition.",
+      "properties": {
+        "associated_text": {
+          "minLength": 1,
+          "title": "Associated Text",
+          "type": "string"
+        },
+        "association_kind": {
+          "const": "parenthetical_pattern_only",
+          "title": "Association Kind",
+          "type": "string"
+        },
+        "label_text": {
+          "minLength": 1,
+          "title": "Label Text",
+          "type": "string"
+        },
+        "locator": {
+          "$ref": "#/$defs/EvidenceLocatorV1"
+        }
+      },
+      "required": [
+        "label_text",
+        "associated_text",
+        "locator",
+        "association_kind"
+      ],
+      "title": "LiteralAssociationV1",
+      "type": "object"
+    },
+    "SourceIdentityV1": {
+      "additionalProperties": false,
+      "description": "Immutable source and parser identity shared by all profile products.",
+      "properties": {
+        "document_id": {
+          "minLength": 1,
+          "title": "Document Id",
+          "type": "string"
+        },
+        "parse_config_hash": {
+          "minLength": 1,
+          "title": "Parse Config Hash",
+          "type": "string"
+        },
+        "parsed_artifact_id": {
+          "minLength": 1,
+          "title": "Parsed Artifact Id",
+          "type": "string"
+        },
+        "parsed_sha256": {
+          "pattern": "^[a-f0-9]{64}$",
+          "title": "Parsed Sha256",
+          "type": "string"
+        },
+        "parser_name": {
+          "minLength": 1,
+          "title": "Parser Name",
+          "type": "string"
+        },
+        "parser_version": {
+          "minLength": 1,
+          "title": "Parser Version",
+          "type": "string"
+        },
+        "source_sha256": {
+          "pattern": "^[a-f0-9]{64}$",
+          "title": "Source Sha256",
+          "type": "string"
+        }
+      },
+      "required": [
+        "document_id",
+        "source_sha256",
+        "parsed_artifact_id",
+        "parsed_sha256",
+        "parse_config_hash",
+        "parser_name",
+        "parser_version"
+      ],
+      "title": "SourceIdentityV1",
+      "type": "object"
+    },
+    "StructuralListCandidateV1": {
+      "additionalProperties": false,
+      "properties": {
+        "content_block_ids": {
+          "items": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "title": "Content Block Ids",
+          "type": "array"
+        },
+        "heading_block_id": {
+          "minLength": 1,
+          "title": "Heading Block Id",
+          "type": "string"
+        },
+        "kind": {
+          "enum": [
+            "table_of_contents",
+            "back_of_book_index",
+            "glossary"
+          ],
+          "title": "Kind",
+          "type": "string"
+        },
+        "status": {
+          "enum": [
+            "candidate",
+            "heading_without_entries"
+          ],
+          "title": "Status",
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "heading_block_id",
+        "content_block_ids",
+        "status"
+      ],
+      "title": "StructuralListCandidateV1",
+      "type": "object"
+    },
+    "StructuralSectionCandidateV1": {
+      "additionalProperties": false,
+      "properties": {
+        "heading_evidence": {
+          "items": {
+            "$ref": "#/$defs/EvidenceLocatorV1"
+          },
+          "title": "Heading Evidence",
+          "type": "array"
+        },
+        "heading_path": {
+          "items": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "title": "Heading Path",
+          "type": "array"
+        },
+        "page_end": {
+          "anyOf": [
+            {
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Page End"
+        },
+        "page_start": {
+          "anyOf": [
+            {
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Page Start"
+        },
+        "source_block_ids": {
+          "items": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "title": "Source Block Ids",
+          "type": "array"
+        }
+      },
+      "required": [
+        "heading_path",
+        "source_block_ids",
+        "page_start",
+        "page_end",
+        "heading_evidence"
+      ],
+      "title": "StructuralSectionCandidateV1",
+      "type": "object"
+    }
+  },
+  "$id": "urn:seneca:semantic-source-deterministic-seed-v1",
+  "additionalProperties": false,
+  "description": "Provider-free navigation and candidate extraction for one parsed source.",
+  "properties": {
+    "candidate_occurrences": {
+      "items": {
+        "$ref": "#/$defs/CandidateOccurrenceV1"
+      },
+      "title": "Candidate Occurrences",
+      "type": "array"
+    },
+    "candidate_scan_status": {
+      "const": "partial_semantic_classification",
+      "title": "Candidate Scan Status",
+      "type": "string"
+    },
+    "expected_source_block_count": {
+      "minimum": 0,
+      "title": "Expected Source Block Count",
+      "type": "integer"
+    },
+    "explicit_structure_candidates": {
+      "items": {
+        "$ref": "#/$defs/StructuralListCandidateV1"
+      },
+      "title": "Explicit Structure Candidates",
+      "type": "array"
+    },
+    "extractor_contract": {
+      "const": "semantic-source-deterministic-seed-1",
+      "title": "Extractor Contract",
+      "type": "string"
+    },
+    "omitted_source_block_ids": {
+      "items": {
+        "minLength": 1,
+        "type": "string"
+      },
+      "title": "Omitted Source Block Ids",
+      "type": "array"
+    },
+    "parenthetical_associations": {
+      "items": {
+        "$ref": "#/$defs/LiteralAssociationV1"
+      },
+      "title": "Parenthetical Associations",
+      "type": "array"
+    },
+    "processed_source_block_ids": {
+      "items": {
+        "minLength": 1,
+        "type": "string"
+      },
+      "title": "Processed Source Block Ids",
+      "type": "array"
+    },
+    "schema_version": {
+      "const": "semantic-source-deterministic-seed-v1",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "sections": {
+      "items": {
+        "$ref": "#/$defs/StructuralSectionCandidateV1"
+      },
+      "title": "Sections",
+      "type": "array"
+    },
+    "seed_id": {
+      "pattern": "^spseed_[a-f0-9]{64}$",
+      "title": "Seed Id",
+      "type": "string"
+    },
+    "source_identity": {
+      "$ref": "#/$defs/SourceIdentityV1"
+    }
+  },
+  "required": [
+    "schema_version",
+    "seed_id",
+    "source_identity",
+    "extractor_contract",
+    "expected_source_block_count",
+    "processed_source_block_ids",
+    "omitted_source_block_ids",
+    "sections",
+    "explicit_structure_candidates",
+    "candidate_occurrences",
+    "parenthetical_associations",
+    "candidate_scan_status"
+  ],
+  "title": "DeterministicDiscoverySeedV1",
+  "type": "object"
+}
