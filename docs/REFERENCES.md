@@ -1,6 +1,6 @@
 # Seneca — research and design references
 
-**Updated:** 2026-12-07
+**Updated:** 2026-12-13
 
 **Repository baseline examined:** `2746f1376cebaa356f57f0c61b98b0735a257361`
 
@@ -95,3 +95,34 @@ Use canonical task/ledger/seal state to derive UI progress. Do not add an indepe
 ## 6. Maintenance convention
 
 Use stable IDs above in design proposals and qualification reports. Prefer primary standards, original publications and first-party product documentation. Add access date for living documents, DOI or stable publication identifier where available, and a concise note distinguishing documented evidence from proposed adaptation. Keep superseded links with their historical context if necessary; do not silently rewrite accepted design authority. Add future research here when it materially informs a Seneca decision, rather than indiscriminately collecting papers.
+
+## 7. Semantic profile redesign — technical document discovery and terminology (2026-12-13)
+
+Research informing the discovery-first profile redesign. These are annotated references, not a systematic review, production authority, or proof of Seneca efficacy. External benchmark results remain study-specific. Living documentation is linked at its public source; this bibliography does not imply a new full-text audit of all publications.
+
+| ID | Reference | Relevance and limits |
+| --- | --- | --- |
+| SSC-REF-01 | DCMI, [Application Profile Guidelines](https://www.dublincore.org/specifications/dublin-core/application-profile-guidelines/) and [Metadata Terms](https://www.dublincore.org/specifications/dublin-core/dcmi-terms/). | Functional resource description and metadata usage rules. |
+| SSC-REF-02 | NASA, [NASA Thesaurus](https://sti.nasa.gov/nasa-thesaurus/) and NTRS examples [19930008045](https://ntrs.nasa.gov/citations/19930008045), [20000056724](https://ntrs.nasa.gov/citations/20000056724). | Separate scientific resource descriptions and controlled vocabulary. |
+| SSC-REF-03 | W3C, [SKOS Reference](https://www.w3.org/TR/skos-reference/) (2009). | Concept identities, preferred/alternative labels and typed semantic relations. |
+| SSC-REF-04 | ISO, [ISO 25964-1:2011](https://www.iso.org/standard/53657.html). | Thesauri for information retrieval; published standard description, not a compliance assessment. |
+| SSC-REF-05 | NLM, [MeSH](https://www.nlm.nih.gov/mesh/meshhome.html), [MEDLINE indexing](https://www.nlm.nih.gov/bsd/indexing/index.html). | Controlled subject descriptors and indexing; medical analogy, not an oilfield vocabulary. |
+| SSC-REF-06 | OASIS, [DITA 1.3 short description](https://docs.oasis-open.org/dita/dita/v1.3/csprd01/part1-base/langRef/base/shortdesc.html). | Concise topic purpose; 50-word guidance is specific to the DITA element. |
+| SSC-REF-07 | [S1000D](https://s1000d.org/?page_id=101). | Technical content separated from identification, status and applicability. |
+| SSC-REF-08 | Energistics, [PWLS](https://curves.energistics.org/pwls/), [Curve Catalog](https://curves.energistics.org/), [Baker Hughes curves](https://curves.energistics.org/catalog/Baker_Hughes/curves/) and [curves within tools](https://curves.energistics.org/catalog/Baker_Hughes/curves_within_tools/). | Vendor-neutral property kinds and vendor/tool-specific mnemonic mappings; do not assume every legacy mnemonic or acquisition parameter is covered. |
+| SSC-REF-09 | Elastic, [GenAI for Customer Support — Part 2: Building a Knowledge Library](https://www.elastic.co/search-labs/blog/genai-customer-support-building-a-knowledge-library) (2024). | Semantic title/summary retrieval plus lexical source content; deployed architecture, not controlled Seneca evidence. |
+| SSC-REF-10 | Anthropic, [Contextual Retrieval](https://www.anthropic.com/research/contextual-retrieval) (2024). | Short chunk-specific contextualization, distinct from shared section concatenation. |
+| SSC-REF-11 | [DAPR](https://aclanthology.org/2024.acl-long.236/) (ACL 2024). | Document-aware passage retrieval and missing document context. |
+| SSC-REF-12 | [MC-indexing](https://aclanthology.org/2024.findings-emnlp.150/) (EMNLP Findings 2024). | Independent text, keyword and summary views. |
+| SSC-REF-13 | [When do Generative Query and Document Expansions Fail?](https://aclanthology.org/2024.findings-eacl.134/) (EACL Findings 2024). | Expansion may degrade strong retrievers; assess discriminative utility. |
+| SSC-REF-14 | [KPEval](https://aclanthology.org/2024.findings-acl.117/) (ACL Findings 2024). | Reference agreement, faithfulness, diversity and utility of keyphrases. |
+| SSC-REF-15 | [Structural Information Representation for Retrieval over Hierarchical Technical Documents](https://doi.org/10.3390/electronics15184190) (Electronics 2026). | Technical standards: document, section and passage representation tradeoffs. |
+| SSC-REF-16 | [TechDocRAG](https://doi.org/10.3390/ai7050161) (AI 2026). | Preserve technical-document element relations and evidence. |
+| SSC-REF-17 | [RAPTOR](https://arxiv.org/abs/2401.18059) (2024). | Hierarchical abstraction; optional future comparison. |
+| SSC-REF-18 | [Late Chunking](https://arxiv.org/abs/2409.04701) (2024). | Contextual embeddings without generated descriptions. |
+| SSC-REF-19 | Microsoft, [GraphRAG indexing](https://microsoft.github.io/graphrag/index/overview/). | Entity and relationship indexing; deferred for Seneca. |
+| SSC-REF-20 | Elastic, [Combined fields query](https://www.elastic.co/docs/reference/query-languages/query-dsl/query-dsl-combined-fields-query). | Explicit field-aware lexical scoring; avoid altering original BM25 indiscriminately. |
+| SSC-REF-21 | DLF, [Metadata Assessment Framework](https://dlfmetadataassessment.github.io/projects/framework/). | Evaluate accuracy, consistency, completeness and discovery fitness. |
+| SSC-REF-22 | Liu et al., [Lost in the Middle](https://arxiv.org/abs/2307.03172) (TACL 2024). | Context capacity is not equivalent to effective information use. |
+
+Retain IR-01–07 as existing retrieval foundations. External vocabulary mapping is a distinct, versioned activity; source-only metadata comparisons must not silently introduce external definitions. No source-specific proprietary text or model output belongs in this bibliography.
