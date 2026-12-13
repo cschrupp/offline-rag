@@ -1,0 +1,88 @@
+{
+  "$defs": {
+    "TaskSourceContextV2": {
+      "additionalProperties": false,
+      "description": "Model-facing source block with a compact, host-issued context ID.",
+      "properties": {
+        "content_type": {
+          "enum": [
+            "heading",
+            "text",
+            "list",
+            "table",
+            "code"
+          ],
+          "title": "Content Type",
+          "type": "string"
+        },
+        "context_id": {
+          "pattern": "^ctx_[0-9]+$",
+          "title": "Context Id",
+          "type": "string"
+        },
+        "physical_page": {
+          "anyOf": [
+            {
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Physical Page"
+        },
+        "section_path": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Section Path",
+          "type": "array"
+        },
+        "source_text": {
+          "minLength": 1,
+          "title": "Source Text",
+          "type": "string"
+        }
+      },
+      "required": [
+        "context_id",
+        "physical_page",
+        "section_path",
+        "content_type",
+        "source_text"
+      ],
+      "title": "TaskSourceContextV2",
+      "type": "object"
+    }
+  },
+  "$id": "urn:seneca:semantic-source-document-discovery-whole-task-input-v2",
+  "additionalProperties": false,
+  "description": "Complete parsed source for a single discovery task when it fits.",
+  "properties": {
+    "coverage_scope": {
+      "const": "complete_parsed_document",
+      "title": "Coverage Scope",
+      "type": "string"
+    },
+    "schema_version": {
+      "const": "semantic-source-document-discovery-whole-task-input-v2",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "source_contexts": {
+      "items": {
+        "$ref": "#/$defs/TaskSourceContextV2"
+      },
+      "title": "Source Contexts",
+      "type": "array"
+    }
+  },
+  "required": [
+    "schema_version",
+    "coverage_scope",
+    "source_contexts"
+  ],
+  "title": "DocumentDiscoveryWholeTaskInputV2",
+  "type": "object"
+}

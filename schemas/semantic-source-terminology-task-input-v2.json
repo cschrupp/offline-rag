@@ -1,0 +1,141 @@
+{
+  "$defs": {
+    "TaskSourceContextV2": {
+      "additionalProperties": false,
+      "description": "Model-facing source block with a compact, host-issued context ID.",
+      "properties": {
+        "content_type": {
+          "enum": [
+            "heading",
+            "text",
+            "list",
+            "table",
+            "code"
+          ],
+          "title": "Content Type",
+          "type": "string"
+        },
+        "context_id": {
+          "pattern": "^ctx_[0-9]+$",
+          "title": "Context Id",
+          "type": "string"
+        },
+        "physical_page": {
+          "anyOf": [
+            {
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Physical Page"
+        },
+        "section_path": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Section Path",
+          "type": "array"
+        },
+        "source_text": {
+          "minLength": 1,
+          "title": "Source Text",
+          "type": "string"
+        }
+      },
+      "required": [
+        "context_id",
+        "physical_page",
+        "section_path",
+        "content_type",
+        "source_text"
+      ],
+      "title": "TaskSourceContextV2",
+      "type": "object"
+    },
+    "TermCandidateCueV2": {
+      "additionalProperties": false,
+      "description": "Compact candidate handle; it intentionally contains no source offsets.",
+      "properties": {
+        "candidate_id": {
+          "pattern": "^cand_[0-9]+$",
+          "title": "Candidate Id",
+          "type": "string"
+        },
+        "context_id": {
+          "pattern": "^ctx_[0-9]+$",
+          "title": "Context Id",
+          "type": "string"
+        },
+        "observed_spelling": {
+          "minLength": 1,
+          "title": "Observed Spelling",
+          "type": "string"
+        },
+        "occurrence_ordinal_in_context": {
+          "minimum": 1,
+          "title": "Occurrence Ordinal In Context",
+          "type": "integer"
+        },
+        "recognition_rule": {
+          "enum": [
+            "uppercase_identifier",
+            "uppercase_phrase",
+            "parenthetical_label",
+            "unit_after_measurement",
+            "formula_shape"
+          ],
+          "title": "Recognition Rule",
+          "type": "string"
+        }
+      },
+      "required": [
+        "candidate_id",
+        "context_id",
+        "observed_spelling",
+        "recognition_rule",
+        "occurrence_ordinal_in_context"
+      ],
+      "title": "TermCandidateCueV2",
+      "type": "object"
+    }
+  },
+  "$id": "urn:seneca:semantic-source-terminology-task-input-v2",
+  "additionalProperties": false,
+  "properties": {
+    "candidates": {
+      "items": {
+        "$ref": "#/$defs/TermCandidateCueV2"
+      },
+      "title": "Candidates",
+      "type": "array"
+    },
+    "partition_id": {
+      "pattern": "^part_[0-9]+$",
+      "title": "Partition Id",
+      "type": "string"
+    },
+    "schema_version": {
+      "const": "semantic-source-terminology-task-input-v2",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "source_contexts": {
+      "items": {
+        "$ref": "#/$defs/TaskSourceContextV2"
+      },
+      "title": "Source Contexts",
+      "type": "array"
+    }
+  },
+  "required": [
+    "schema_version",
+    "partition_id",
+    "source_contexts",
+    "candidates"
+  ],
+  "title": "TerminologyTaskInputV2",
+  "type": "object"
+}

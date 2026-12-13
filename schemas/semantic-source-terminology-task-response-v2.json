@@ -1,0 +1,478 @@
+{
+  "$defs": {
+    "ContextualClaimV2_Annotated_str__Strict_strict_True___": {
+      "additionalProperties": false,
+      "properties": {
+        "derivation_method": {
+          "$ref": "#/$defs/DerivationMethod"
+        },
+        "evidence_context_ids": {
+          "items": {
+            "pattern": "^ctx_[0-9]+$",
+            "type": "string"
+          },
+          "title": "Evidence Context Ids",
+          "type": "array"
+        },
+        "status": {
+          "$ref": "#/$defs/ValueStatus"
+        },
+        "value": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Value"
+        }
+      },
+      "required": [
+        "value",
+        "status",
+        "evidence_context_ids",
+        "derivation_method"
+      ],
+      "title": "ContextualClaimV2[Annotated[str, Strict(strict=True)]]",
+      "type": "object"
+    },
+    "ContextualClaimV2_IdentifierKind_": {
+      "additionalProperties": false,
+      "properties": {
+        "derivation_method": {
+          "$ref": "#/$defs/DerivationMethod"
+        },
+        "evidence_context_ids": {
+          "items": {
+            "pattern": "^ctx_[0-9]+$",
+            "type": "string"
+          },
+          "title": "Evidence Context Ids",
+          "type": "array"
+        },
+        "status": {
+          "$ref": "#/$defs/ValueStatus"
+        },
+        "value": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/IdentifierKind"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "value",
+        "status",
+        "evidence_context_ids",
+        "derivation_method"
+      ],
+      "title": "ContextualClaimV2[IdentifierKind]",
+      "type": "object"
+    },
+    "DerivationMethod": {
+      "enum": [
+        "source_quote",
+        "source_structure",
+        "deterministic_pattern",
+        "model_interpretation",
+        "human_review",
+        "external_authority",
+        "none"
+      ],
+      "title": "DerivationMethod",
+      "type": "string"
+    },
+    "IdentifierKind": {
+      "enum": [
+        "acronym",
+        "curve_mnemonic",
+        "acquisition_parameter",
+        "software_parameter",
+        "diagnostic_code",
+        "product_identifier",
+        "part_number",
+        "unit",
+        "chemical_formula",
+        "measurement_name",
+        "other",
+        "unclassified_candidate"
+      ],
+      "title": "IdentifierKind",
+      "type": "string"
+    },
+    "InventoryStatus": {
+      "enum": [
+        "complete",
+        "partial",
+        "unavailable",
+        "inspected_not_found"
+      ],
+      "title": "InventoryStatus",
+      "type": "string"
+    },
+    "NewLiteralOccurrenceV2": {
+      "additionalProperties": false,
+      "description": "New discovery anchored by a literal quote, never a generated offset.",
+      "properties": {
+        "context_id": {
+          "pattern": "^ctx_[0-9]+$",
+          "title": "Context Id",
+          "type": "string"
+        },
+        "exact_source_quote": {
+          "minLength": 1,
+          "title": "Exact Source Quote",
+          "type": "string"
+        },
+        "observed_spelling": {
+          "minLength": 1,
+          "title": "Observed Spelling",
+          "type": "string"
+        }
+      },
+      "required": [
+        "context_id",
+        "observed_spelling",
+        "exact_source_quote"
+      ],
+      "title": "NewLiteralOccurrenceV2",
+      "type": "object"
+    },
+    "NewTermObservationV2": {
+      "additionalProperties": false,
+      "properties": {
+        "applicability": {
+          "$ref": "#/$defs/TermApplicabilityV2"
+        },
+        "definition": {
+          "$ref": "#/$defs/ContextualClaimV2_Annotated_str__Strict_strict_True___"
+        },
+        "exact_source_expansion": {
+          "$ref": "#/$defs/ContextualClaimV2_Annotated_str__Strict_strict_True___"
+        },
+        "identifier_kind": {
+          "$ref": "#/$defs/ContextualClaimV2_IdentifierKind_"
+        },
+        "observed_label": {
+          "minLength": 1,
+          "title": "Observed Label",
+          "type": "string"
+        },
+        "occurrences": {
+          "items": {
+            "$ref": "#/$defs/NewLiteralOccurrenceV2"
+          },
+          "title": "Occurrences",
+          "type": "array"
+        },
+        "preferred_concept_or_measurement": {
+          "$ref": "#/$defs/ContextualClaimV2_Annotated_str__Strict_strict_True___"
+        },
+        "quantity_or_property_kind": {
+          "$ref": "#/$defs/ContextualClaimV2_Annotated_str__Strict_strict_True___"
+        },
+        "source_unit": {
+          "$ref": "#/$defs/ContextualClaimV2_Annotated_str__Strict_strict_True___"
+        }
+      },
+      "required": [
+        "observed_label",
+        "identifier_kind",
+        "exact_source_expansion",
+        "preferred_concept_or_measurement",
+        "definition",
+        "quantity_or_property_kind",
+        "source_unit",
+        "applicability",
+        "occurrences"
+      ],
+      "title": "NewTermObservationV2",
+      "type": "object"
+    },
+    "TaskInventoryV2_NewTermObservationV2_": {
+      "additionalProperties": false,
+      "properties": {
+        "items": {
+          "items": {
+            "$ref": "#/$defs/NewTermObservationV2"
+          },
+          "title": "Items",
+          "type": "array"
+        },
+        "omissions": {
+          "items": {
+            "$ref": "#/$defs/TaskOmissionV2"
+          },
+          "title": "Omissions",
+          "type": "array"
+        },
+        "status": {
+          "$ref": "#/$defs/InventoryStatus"
+        }
+      },
+      "required": [
+        "status",
+        "items",
+        "omissions"
+      ],
+      "title": "TaskInventoryV2[NewTermObservationV2]",
+      "type": "object"
+    },
+    "TaskOmissionV2": {
+      "additionalProperties": false,
+      "description": "One explicitly retained task-scope omission.",
+      "properties": {
+        "reason": {
+          "minLength": 1,
+          "title": "Reason",
+          "type": "string"
+        },
+        "source_context_ids": {
+          "items": {
+            "pattern": "^ctx_[0-9]+$",
+            "type": "string"
+          },
+          "minItems": 1,
+          "title": "Source Context Ids",
+          "type": "array"
+        }
+      },
+      "required": [
+        "reason",
+        "source_context_ids"
+      ],
+      "title": "TaskOmissionV2",
+      "type": "object"
+    },
+    "TermApplicabilityV2": {
+      "additionalProperties": false,
+      "properties": {
+        "acquisition_mode": {
+          "$ref": "#/$defs/ContextualClaimV2_Annotated_str__Strict_strict_True___"
+        },
+        "manufacturer": {
+          "$ref": "#/$defs/ContextualClaimV2_Annotated_str__Strict_strict_True___"
+        },
+        "revision": {
+          "$ref": "#/$defs/ContextualClaimV2_Annotated_str__Strict_strict_True___"
+        },
+        "software_or_firmware": {
+          "$ref": "#/$defs/ContextualClaimV2_Annotated_str__Strict_strict_True___"
+        },
+        "tool_or_instrument": {
+          "$ref": "#/$defs/ContextualClaimV2_Annotated_str__Strict_strict_True___"
+        },
+        "use_context": {
+          "$ref": "#/$defs/ContextualClaimV2_Annotated_str__Strict_strict_True___"
+        }
+      },
+      "required": [
+        "manufacturer",
+        "tool_or_instrument",
+        "revision",
+        "software_or_firmware",
+        "acquisition_mode",
+        "use_context"
+      ],
+      "title": "TermApplicabilityV2",
+      "type": "object"
+    },
+    "TermConflictObservationV2": {
+      "additionalProperties": false,
+      "properties": {
+        "candidate_ids": {
+          "items": {
+            "pattern": "^cand_[0-9]+$",
+            "type": "string"
+          },
+          "title": "Candidate Ids",
+          "type": "array"
+        },
+        "evidence_context_ids": {
+          "items": {
+            "pattern": "^ctx_[0-9]+$",
+            "type": "string"
+          },
+          "title": "Evidence Context Ids",
+          "type": "array"
+        },
+        "interpretations": {
+          "items": {
+            "$ref": "#/$defs/TermSenseObservationV2"
+          },
+          "title": "Interpretations",
+          "type": "array"
+        }
+      },
+      "required": [
+        "candidate_ids",
+        "interpretations",
+        "evidence_context_ids"
+      ],
+      "title": "TermConflictObservationV2",
+      "type": "object"
+    },
+    "TermRelatedConceptV2": {
+      "additionalProperties": false,
+      "properties": {
+        "label": {
+          "$ref": "#/$defs/ContextualClaimV2_Annotated_str__Strict_strict_True___"
+        },
+        "relationship": {
+          "$ref": "#/$defs/ContextualClaimV2_Annotated_str__Strict_strict_True___"
+        }
+      },
+      "required": [
+        "label",
+        "relationship"
+      ],
+      "title": "TermRelatedConceptV2",
+      "type": "object"
+    },
+    "TermSenseObservationV2": {
+      "additionalProperties": false,
+      "properties": {
+        "applicability": {
+          "$ref": "#/$defs/TermApplicabilityV2"
+        },
+        "candidate_ids": {
+          "items": {
+            "pattern": "^cand_[0-9]+$",
+            "type": "string"
+          },
+          "title": "Candidate Ids",
+          "type": "array"
+        },
+        "definition": {
+          "$ref": "#/$defs/ContextualClaimV2_Annotated_str__Strict_strict_True___"
+        },
+        "exact_source_expansion": {
+          "$ref": "#/$defs/ContextualClaimV2_Annotated_str__Strict_strict_True___"
+        },
+        "identifier_kind": {
+          "$ref": "#/$defs/ContextualClaimV2_IdentifierKind_"
+        },
+        "observed_label": {
+          "minLength": 1,
+          "title": "Observed Label",
+          "type": "string"
+        },
+        "preferred_concept_or_measurement": {
+          "$ref": "#/$defs/ContextualClaimV2_Annotated_str__Strict_strict_True___"
+        },
+        "quantity_or_property_kind": {
+          "$ref": "#/$defs/ContextualClaimV2_Annotated_str__Strict_strict_True___"
+        },
+        "related_concepts": {
+          "items": {
+            "$ref": "#/$defs/TermRelatedConceptV2"
+          },
+          "title": "Related Concepts",
+          "type": "array"
+        },
+        "source_unit": {
+          "$ref": "#/$defs/ContextualClaimV2_Annotated_str__Strict_strict_True___"
+        },
+        "verified_aliases": {
+          "items": {
+            "$ref": "#/$defs/ContextualClaimV2_Annotated_str__Strict_strict_True___"
+          },
+          "title": "Verified Aliases",
+          "type": "array"
+        }
+      },
+      "required": [
+        "observed_label",
+        "candidate_ids",
+        "identifier_kind",
+        "exact_source_expansion",
+        "preferred_concept_or_measurement",
+        "definition",
+        "quantity_or_property_kind",
+        "source_unit",
+        "applicability",
+        "verified_aliases",
+        "related_concepts"
+      ],
+      "title": "TermSenseObservationV2",
+      "type": "object"
+    },
+    "ValueStatus": {
+      "enum": [
+        "explicit_source",
+        "derived_supported",
+        "unknown",
+        "conflicting",
+        "unavailable",
+        "inspected_not_found",
+        "omitted"
+      ],
+      "title": "ValueStatus",
+      "type": "string"
+    }
+  },
+  "$id": "urn:seneca:semantic-source-terminology-task-response-v2",
+  "additionalProperties": false,
+  "properties": {
+    "conflicts": {
+      "items": {
+        "$ref": "#/$defs/TermConflictObservationV2"
+      },
+      "title": "Conflicts",
+      "type": "array"
+    },
+    "newly_discovered_terms": {
+      "$ref": "#/$defs/TaskInventoryV2_NewTermObservationV2_"
+    },
+    "non_identifier_candidate_ids": {
+      "items": {
+        "pattern": "^cand_[0-9]+$",
+        "type": "string"
+      },
+      "title": "Non Identifier Candidate Ids",
+      "type": "array"
+    },
+    "partition_id": {
+      "pattern": "^part_[0-9]+$",
+      "title": "Partition Id",
+      "type": "string"
+    },
+    "schema_version": {
+      "const": "semantic-source-terminology-task-response-v2",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "senses": {
+      "items": {
+        "$ref": "#/$defs/TermSenseObservationV2"
+      },
+      "title": "Senses",
+      "type": "array"
+    },
+    "unresolved_candidate_ids": {
+      "items": {
+        "pattern": "^cand_[0-9]+$",
+        "type": "string"
+      },
+      "title": "Unresolved Candidate Ids",
+      "type": "array"
+    }
+  },
+  "required": [
+    "schema_version",
+    "partition_id",
+    "senses",
+    "non_identifier_candidate_ids",
+    "unresolved_candidate_ids",
+    "newly_discovered_terms",
+    "conflicts"
+  ],
+  "title": "TerminologyTaskResponseV2",
+  "type": "object"
+}

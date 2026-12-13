@@ -1,0 +1,211 @@
+{
+  "$defs": {
+    "ContextualClaimV2_Annotated_str__Strict_strict_True___": {
+      "additionalProperties": false,
+      "properties": {
+        "derivation_method": {
+          "$ref": "#/$defs/DerivationMethod"
+        },
+        "evidence_context_ids": {
+          "items": {
+            "pattern": "^ctx_[0-9]+$",
+            "type": "string"
+          },
+          "title": "Evidence Context Ids",
+          "type": "array"
+        },
+        "status": {
+          "$ref": "#/$defs/ValueStatus"
+        },
+        "value": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Value"
+        }
+      },
+      "required": [
+        "value",
+        "status",
+        "evidence_context_ids",
+        "derivation_method"
+      ],
+      "title": "ContextualClaimV2[Annotated[str, Strict(strict=True)]]",
+      "type": "object"
+    },
+    "DerivationMethod": {
+      "enum": [
+        "source_quote",
+        "source_structure",
+        "deterministic_pattern",
+        "model_interpretation",
+        "human_review",
+        "external_authority",
+        "none"
+      ],
+      "title": "DerivationMethod",
+      "type": "string"
+    },
+    "TaskOmissionV2": {
+      "additionalProperties": false,
+      "description": "One explicitly retained task-scope omission.",
+      "properties": {
+        "reason": {
+          "minLength": 1,
+          "title": "Reason",
+          "type": "string"
+        },
+        "source_context_ids": {
+          "items": {
+            "pattern": "^ctx_[0-9]+$",
+            "type": "string"
+          },
+          "minItems": 1,
+          "title": "Source Context Ids",
+          "type": "array"
+        }
+      },
+      "required": [
+        "reason",
+        "source_context_ids"
+      ],
+      "title": "TaskOmissionV2",
+      "type": "object"
+    },
+    "TaskSourceContextV2": {
+      "additionalProperties": false,
+      "description": "Model-facing source block with a compact, host-issued context ID.",
+      "properties": {
+        "content_type": {
+          "enum": [
+            "heading",
+            "text",
+            "list",
+            "table",
+            "code"
+          ],
+          "title": "Content Type",
+          "type": "string"
+        },
+        "context_id": {
+          "pattern": "^ctx_[0-9]+$",
+          "title": "Context Id",
+          "type": "string"
+        },
+        "physical_page": {
+          "anyOf": [
+            {
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Physical Page"
+        },
+        "section_path": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Section Path",
+          "type": "array"
+        },
+        "source_text": {
+          "minLength": 1,
+          "title": "Source Text",
+          "type": "string"
+        }
+      },
+      "required": [
+        "context_id",
+        "physical_page",
+        "section_path",
+        "content_type",
+        "source_text"
+      ],
+      "title": "TaskSourceContextV2",
+      "type": "object"
+    },
+    "TopicObservationCueV2": {
+      "additionalProperties": false,
+      "description": "Compact host identity for one source-grounded topic observation.",
+      "properties": {
+        "description": {
+          "$ref": "#/$defs/ContextualClaimV2_Annotated_str__Strict_strict_True___"
+        },
+        "observation_id": {
+          "pattern": "^obs_[0-9]+$",
+          "title": "Observation Id",
+          "type": "string"
+        },
+        "topic": {
+          "$ref": "#/$defs/ContextualClaimV2_Annotated_str__Strict_strict_True___"
+        }
+      },
+      "required": [
+        "observation_id",
+        "topic",
+        "description"
+      ],
+      "title": "TopicObservationCueV2",
+      "type": "object"
+    },
+    "ValueStatus": {
+      "enum": [
+        "explicit_source",
+        "derived_supported",
+        "unknown",
+        "conflicting",
+        "unavailable",
+        "inspected_not_found",
+        "omitted"
+      ],
+      "title": "ValueStatus",
+      "type": "string"
+    }
+  },
+  "$id": "urn:seneca:semantic-source-document-discovery-synthesis-task-input-v2",
+  "additionalProperties": false,
+  "properties": {
+    "omissions": {
+      "items": {
+        "$ref": "#/$defs/TaskOmissionV2"
+      },
+      "title": "Omissions",
+      "type": "array"
+    },
+    "schema_version": {
+      "const": "semantic-source-document-discovery-synthesis-task-input-v2",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "source_identity_contexts": {
+      "items": {
+        "$ref": "#/$defs/TaskSourceContextV2"
+      },
+      "title": "Source Identity Contexts",
+      "type": "array"
+    },
+    "topic_observations": {
+      "items": {
+        "$ref": "#/$defs/TopicObservationCueV2"
+      },
+      "title": "Topic Observations",
+      "type": "array"
+    }
+  },
+  "required": [
+    "schema_version",
+    "topic_observations",
+    "source_identity_contexts",
+    "omissions"
+  ],
+  "title": "DocumentDiscoverySynthesisTaskInputV2",
+  "type": "object"
+}

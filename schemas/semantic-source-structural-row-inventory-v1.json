@@ -1,0 +1,131 @@
+{
+  "$defs": {
+    "StructuralRowV1": {
+      "additionalProperties": false,
+      "description": "Literal newline-delimited row with block provenance, not inferred cells.",
+      "properties": {
+        "cell_boundaries_available": {
+          "const": false,
+          "title": "Cell Boundaries Available",
+          "type": "boolean"
+        },
+        "char_end": {
+          "minimum": 1,
+          "title": "Char End",
+          "type": "integer"
+        },
+        "char_start": {
+          "minimum": 0,
+          "title": "Char Start",
+          "type": "integer"
+        },
+        "physical_page": {
+          "anyOf": [
+            {
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Physical Page"
+        },
+        "roles": {
+          "items": {
+            "enum": [
+              "table",
+              "table_of_contents",
+              "glossary",
+              "source_index"
+            ],
+            "type": "string"
+          },
+          "title": "Roles",
+          "type": "array"
+        },
+        "row_id": {
+          "pattern": "^sprow_[a-f0-9]{64}$",
+          "title": "Row Id",
+          "type": "string"
+        },
+        "row_index": {
+          "minimum": 0,
+          "title": "Row Index",
+          "type": "integer"
+        },
+        "row_text": {
+          "minLength": 1,
+          "title": "Row Text",
+          "type": "string"
+        },
+        "section_path": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Section Path",
+          "type": "array"
+        },
+        "source_block_id": {
+          "minLength": 1,
+          "title": "Source Block Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "row_id",
+        "source_block_id",
+        "physical_page",
+        "section_path",
+        "row_index",
+        "char_start",
+        "char_end",
+        "row_text",
+        "roles",
+        "cell_boundaries_available"
+      ],
+      "title": "StructuralRowV1",
+      "type": "object"
+    }
+  },
+  "$id": "urn:seneca:semantic-source-structural-row-inventory-v1",
+  "additionalProperties": false,
+  "properties": {
+    "parsed_artifact_id": {
+      "minLength": 1,
+      "title": "Parsed Artifact Id",
+      "type": "string"
+    },
+    "row_level_only": {
+      "const": true,
+      "title": "Row Level Only",
+      "type": "boolean"
+    },
+    "rows": {
+      "items": {
+        "$ref": "#/$defs/StructuralRowV1"
+      },
+      "title": "Rows",
+      "type": "array"
+    },
+    "schema_version": {
+      "const": "semantic-source-structural-row-inventory-v1",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "table_block_count": {
+      "minimum": 0,
+      "title": "Table Block Count",
+      "type": "integer"
+    }
+  },
+  "required": [
+    "schema_version",
+    "parsed_artifact_id",
+    "rows",
+    "table_block_count",
+    "row_level_only"
+  ],
+  "title": "StructuralRowInventoryV1",
+  "type": "object"
+}

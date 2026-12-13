@@ -1,0 +1,120 @@
+{
+  "$defs": {
+    "ContextualClaimV2_Annotated_str__Strict_strict_True___": {
+      "additionalProperties": false,
+      "properties": {
+        "derivation_method": {
+          "$ref": "#/$defs/DerivationMethod"
+        },
+        "evidence_context_ids": {
+          "items": {
+            "pattern": "^ctx_[0-9]+$",
+            "type": "string"
+          },
+          "title": "Evidence Context Ids",
+          "type": "array"
+        },
+        "status": {
+          "$ref": "#/$defs/ValueStatus"
+        },
+        "value": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Value"
+        }
+      },
+      "required": [
+        "value",
+        "status",
+        "evidence_context_ids",
+        "derivation_method"
+      ],
+      "title": "ContextualClaimV2[Annotated[str, Strict(strict=True)]]",
+      "type": "object"
+    },
+    "DerivationMethod": {
+      "enum": [
+        "source_quote",
+        "source_structure",
+        "deterministic_pattern",
+        "model_interpretation",
+        "human_review",
+        "external_authority",
+        "none"
+      ],
+      "title": "DerivationMethod",
+      "type": "string"
+    },
+    "TopicObservationCueV2": {
+      "additionalProperties": false,
+      "description": "Compact host identity for one source-grounded topic observation.",
+      "properties": {
+        "description": {
+          "$ref": "#/$defs/ContextualClaimV2_Annotated_str__Strict_strict_True___"
+        },
+        "observation_id": {
+          "pattern": "^obs_[0-9]+$",
+          "title": "Observation Id",
+          "type": "string"
+        },
+        "topic": {
+          "$ref": "#/$defs/ContextualClaimV2_Annotated_str__Strict_strict_True___"
+        }
+      },
+      "required": [
+        "observation_id",
+        "topic",
+        "description"
+      ],
+      "title": "TopicObservationCueV2",
+      "type": "object"
+    },
+    "ValueStatus": {
+      "enum": [
+        "explicit_source",
+        "derived_supported",
+        "unknown",
+        "conflicting",
+        "unavailable",
+        "inspected_not_found",
+        "omitted"
+      ],
+      "title": "ValueStatus",
+      "type": "string"
+    }
+  },
+  "$id": "urn:seneca:semantic-source-document-topic-rollup-task-input-v2",
+  "additionalProperties": false,
+  "properties": {
+    "rollup_id": {
+      "pattern": "^rollup_[0-9]+$",
+      "title": "Rollup Id",
+      "type": "string"
+    },
+    "schema_version": {
+      "const": "semantic-source-document-topic-rollup-task-input-v2",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "topic_observations": {
+      "items": {
+        "$ref": "#/$defs/TopicObservationCueV2"
+      },
+      "title": "Topic Observations",
+      "type": "array"
+    }
+  },
+  "required": [
+    "schema_version",
+    "rollup_id",
+    "topic_observations"
+  ],
+  "title": "DocumentTopicRollupTaskInputV2",
+  "type": "object"
+}

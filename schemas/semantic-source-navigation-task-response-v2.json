@@ -1,0 +1,186 @@
+{
+  "$defs": {
+    "ContextualClaimV2_Annotated_str__Strict_strict_True___": {
+      "additionalProperties": false,
+      "properties": {
+        "derivation_method": {
+          "$ref": "#/$defs/DerivationMethod"
+        },
+        "evidence_context_ids": {
+          "items": {
+            "pattern": "^ctx_[0-9]+$",
+            "type": "string"
+          },
+          "title": "Evidence Context Ids",
+          "type": "array"
+        },
+        "status": {
+          "$ref": "#/$defs/ValueStatus"
+        },
+        "value": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Value"
+        }
+      },
+      "required": [
+        "value",
+        "status",
+        "evidence_context_ids",
+        "derivation_method"
+      ],
+      "title": "ContextualClaimV2[Annotated[str, Strict(strict=True)]]",
+      "type": "object"
+    },
+    "DerivationMethod": {
+      "enum": [
+        "source_quote",
+        "source_structure",
+        "deterministic_pattern",
+        "model_interpretation",
+        "human_review",
+        "external_authority",
+        "none"
+      ],
+      "title": "DerivationMethod",
+      "type": "string"
+    },
+    "OmittedSectionDescriptionV2": {
+      "additionalProperties": false,
+      "description": "A section retained in navigation without generated prose.",
+      "properties": {
+        "reason": {
+          "enum": [
+            "heading_sufficient",
+            "duplicate_or_redundant",
+            "insufficient_source_context",
+            "outside_selective_navigation_scope"
+          ],
+          "title": "Reason",
+          "type": "string"
+        },
+        "section_candidate_id": {
+          "pattern": "^sec_[0-9]+$",
+          "title": "Section Candidate Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "section_candidate_id",
+        "reason"
+      ],
+      "title": "OmittedSectionDescriptionV2",
+      "type": "object"
+    },
+    "SectionDescriptionResponseV2": {
+      "additionalProperties": false,
+      "properties": {
+        "description": {
+          "$ref": "#/$defs/ContextualClaimV2_Annotated_str__Strict_strict_True___"
+        },
+        "section_candidate_id": {
+          "pattern": "^sec_[0-9]+$",
+          "title": "Section Candidate Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "section_candidate_id",
+        "description"
+      ],
+      "title": "SectionDescriptionResponseV2",
+      "type": "object"
+    },
+    "SourceNavigationReferenceV2": {
+      "additionalProperties": false,
+      "description": "Model-facing source-authored entry using a compact row candidate ID.",
+      "properties": {
+        "label": {
+          "minLength": 1,
+          "title": "Label",
+          "type": "string"
+        },
+        "printed_page_label": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Printed Page Label"
+        },
+        "source_row_candidate_id": {
+          "pattern": "^row_[0-9]+$",
+          "title": "Source Row Candidate Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "source_row_candidate_id",
+        "label",
+        "printed_page_label"
+      ],
+      "title": "SourceNavigationReferenceV2",
+      "type": "object"
+    },
+    "ValueStatus": {
+      "enum": [
+        "explicit_source",
+        "derived_supported",
+        "unknown",
+        "conflicting",
+        "unavailable",
+        "inspected_not_found",
+        "omitted"
+      ],
+      "title": "ValueStatus",
+      "type": "string"
+    }
+  },
+  "$id": "urn:seneca:semantic-source-navigation-task-response-v2",
+  "additionalProperties": false,
+  "properties": {
+    "omitted_section_descriptions": {
+      "items": {
+        "$ref": "#/$defs/OmittedSectionDescriptionV2"
+      },
+      "title": "Omitted Section Descriptions",
+      "type": "array"
+    },
+    "schema_version": {
+      "const": "semantic-source-navigation-task-response-v2",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "section_descriptions": {
+      "items": {
+        "$ref": "#/$defs/SectionDescriptionResponseV2"
+      },
+      "title": "Section Descriptions",
+      "type": "array"
+    },
+    "source_navigation_references": {
+      "items": {
+        "$ref": "#/$defs/SourceNavigationReferenceV2"
+      },
+      "title": "Source Navigation References",
+      "type": "array"
+    }
+  },
+  "required": [
+    "schema_version",
+    "section_descriptions",
+    "omitted_section_descriptions",
+    "source_navigation_references"
+  ],
+  "title": "NavigationTaskResponseV2",
+  "type": "object"
+}

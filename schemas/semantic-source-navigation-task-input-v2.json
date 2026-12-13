@@ -1,0 +1,282 @@
+{
+  "$defs": {
+    "ContextualClaimV2_Annotated_str__Strict_strict_True___": {
+      "additionalProperties": false,
+      "properties": {
+        "derivation_method": {
+          "$ref": "#/$defs/DerivationMethod"
+        },
+        "evidence_context_ids": {
+          "items": {
+            "pattern": "^ctx_[0-9]+$",
+            "type": "string"
+          },
+          "title": "Evidence Context Ids",
+          "type": "array"
+        },
+        "status": {
+          "$ref": "#/$defs/ValueStatus"
+        },
+        "value": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Value"
+        }
+      },
+      "required": [
+        "value",
+        "status",
+        "evidence_context_ids",
+        "derivation_method"
+      ],
+      "title": "ContextualClaimV2[Annotated[str, Strict(strict=True)]]",
+      "type": "object"
+    },
+    "DerivationMethod": {
+      "enum": [
+        "source_quote",
+        "source_structure",
+        "deterministic_pattern",
+        "model_interpretation",
+        "human_review",
+        "external_authority",
+        "none"
+      ],
+      "title": "DerivationMethod",
+      "type": "string"
+    },
+    "NavigationRowCueV2": {
+      "additionalProperties": false,
+      "properties": {
+        "context_id": {
+          "pattern": "^ctx_[0-9]+$",
+          "title": "Context Id",
+          "type": "string"
+        },
+        "raw_row": {
+          "minLength": 1,
+          "title": "Raw Row",
+          "type": "string"
+        },
+        "roles": {
+          "items": {
+            "enum": [
+              "table",
+              "table_of_contents",
+              "glossary",
+              "source_index"
+            ],
+            "type": "string"
+          },
+          "title": "Roles",
+          "type": "array"
+        },
+        "row_candidate_id": {
+          "pattern": "^row_[0-9]+$",
+          "title": "Row Candidate Id",
+          "type": "string"
+        },
+        "row_index": {
+          "minimum": 0,
+          "title": "Row Index",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "row_candidate_id",
+        "context_id",
+        "row_index",
+        "roles",
+        "raw_row"
+      ],
+      "title": "NavigationRowCueV2",
+      "type": "object"
+    },
+    "SectionDescriptionRequestV2": {
+      "additionalProperties": false,
+      "properties": {
+        "heading_path": {
+          "items": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "title": "Heading Path",
+          "type": "array"
+        },
+        "section_candidate_id": {
+          "pattern": "^sec_[0-9]+$",
+          "title": "Section Candidate Id",
+          "type": "string"
+        },
+        "source_context_ids": {
+          "items": {
+            "pattern": "^ctx_[0-9]+$",
+            "type": "string"
+          },
+          "title": "Source Context Ids",
+          "type": "array"
+        },
+        "topic_observation_ids": {
+          "items": {
+            "pattern": "^obs_[0-9]+$",
+            "type": "string"
+          },
+          "title": "Topic Observation Ids",
+          "type": "array"
+        }
+      },
+      "required": [
+        "section_candidate_id",
+        "heading_path",
+        "source_context_ids",
+        "topic_observation_ids"
+      ],
+      "title": "SectionDescriptionRequestV2",
+      "type": "object"
+    },
+    "TaskSourceContextV2": {
+      "additionalProperties": false,
+      "description": "Model-facing source block with a compact, host-issued context ID.",
+      "properties": {
+        "content_type": {
+          "enum": [
+            "heading",
+            "text",
+            "list",
+            "table",
+            "code"
+          ],
+          "title": "Content Type",
+          "type": "string"
+        },
+        "context_id": {
+          "pattern": "^ctx_[0-9]+$",
+          "title": "Context Id",
+          "type": "string"
+        },
+        "physical_page": {
+          "anyOf": [
+            {
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Physical Page"
+        },
+        "section_path": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Section Path",
+          "type": "array"
+        },
+        "source_text": {
+          "minLength": 1,
+          "title": "Source Text",
+          "type": "string"
+        }
+      },
+      "required": [
+        "context_id",
+        "physical_page",
+        "section_path",
+        "content_type",
+        "source_text"
+      ],
+      "title": "TaskSourceContextV2",
+      "type": "object"
+    },
+    "TopicObservationCueV2": {
+      "additionalProperties": false,
+      "description": "Compact host identity for one source-grounded topic observation.",
+      "properties": {
+        "description": {
+          "$ref": "#/$defs/ContextualClaimV2_Annotated_str__Strict_strict_True___"
+        },
+        "observation_id": {
+          "pattern": "^obs_[0-9]+$",
+          "title": "Observation Id",
+          "type": "string"
+        },
+        "topic": {
+          "$ref": "#/$defs/ContextualClaimV2_Annotated_str__Strict_strict_True___"
+        }
+      },
+      "required": [
+        "observation_id",
+        "topic",
+        "description"
+      ],
+      "title": "TopicObservationCueV2",
+      "type": "object"
+    },
+    "ValueStatus": {
+      "enum": [
+        "explicit_source",
+        "derived_supported",
+        "unknown",
+        "conflicting",
+        "unavailable",
+        "inspected_not_found",
+        "omitted"
+      ],
+      "title": "ValueStatus",
+      "type": "string"
+    }
+  },
+  "$id": "urn:seneca:semantic-source-navigation-task-input-v2",
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": {
+      "const": "semantic-source-navigation-task-input-v2",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "section_candidates": {
+      "items": {
+        "$ref": "#/$defs/SectionDescriptionRequestV2"
+      },
+      "title": "Section Candidates",
+      "type": "array"
+    },
+    "source_contexts": {
+      "items": {
+        "$ref": "#/$defs/TaskSourceContextV2"
+      },
+      "title": "Source Contexts",
+      "type": "array"
+    },
+    "source_rows": {
+      "items": {
+        "$ref": "#/$defs/NavigationRowCueV2"
+      },
+      "title": "Source Rows",
+      "type": "array"
+    },
+    "topic_observations": {
+      "items": {
+        "$ref": "#/$defs/TopicObservationCueV2"
+      },
+      "title": "Topic Observations",
+      "type": "array"
+    }
+  },
+  "required": [
+    "schema_version",
+    "topic_observations",
+    "source_contexts",
+    "section_candidates",
+    "source_rows"
+  ],
+  "title": "NavigationTaskInputV2",
+  "type": "object"
+}

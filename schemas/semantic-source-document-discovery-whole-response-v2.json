@@ -1,0 +1,319 @@
+{
+  "$defs": {
+    "ApplicabilityClaimsV2": {
+      "additionalProperties": false,
+      "properties": {
+        "acquisition_mode": {
+          "$ref": "#/$defs/ContextualClaimV2_Annotated_str__Strict_strict_True___"
+        },
+        "manufacturer": {
+          "$ref": "#/$defs/ContextualClaimV2_Annotated_str__Strict_strict_True___"
+        },
+        "revision": {
+          "$ref": "#/$defs/ContextualClaimV2_Annotated_str__Strict_strict_True___"
+        },
+        "software_or_firmware": {
+          "$ref": "#/$defs/ContextualClaimV2_Annotated_str__Strict_strict_True___"
+        },
+        "tool_or_instrument": {
+          "$ref": "#/$defs/ContextualClaimV2_Annotated_str__Strict_strict_True___"
+        },
+        "use_context": {
+          "$ref": "#/$defs/ContextualClaimV2_Annotated_str__Strict_strict_True___"
+        }
+      },
+      "required": [
+        "manufacturer",
+        "tool_or_instrument",
+        "revision",
+        "software_or_firmware",
+        "acquisition_mode",
+        "use_context"
+      ],
+      "title": "ApplicabilityClaimsV2",
+      "type": "object"
+    },
+    "ContextualClaimV2_Annotated_str__Strict_strict_True___": {
+      "additionalProperties": false,
+      "properties": {
+        "derivation_method": {
+          "$ref": "#/$defs/DerivationMethod"
+        },
+        "evidence_context_ids": {
+          "items": {
+            "pattern": "^ctx_[0-9]+$",
+            "type": "string"
+          },
+          "title": "Evidence Context Ids",
+          "type": "array"
+        },
+        "status": {
+          "$ref": "#/$defs/ValueStatus"
+        },
+        "value": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Value"
+        }
+      },
+      "required": [
+        "value",
+        "status",
+        "evidence_context_ids",
+        "derivation_method"
+      ],
+      "title": "ContextualClaimV2[Annotated[str, Strict(strict=True)]]",
+      "type": "object"
+    },
+    "DerivationMethod": {
+      "enum": [
+        "source_quote",
+        "source_structure",
+        "deterministic_pattern",
+        "model_interpretation",
+        "human_review",
+        "external_authority",
+        "none"
+      ],
+      "title": "DerivationMethod",
+      "type": "string"
+    },
+    "InventoryStatus": {
+      "enum": [
+        "complete",
+        "partial",
+        "unavailable",
+        "inspected_not_found"
+      ],
+      "title": "InventoryStatus",
+      "type": "string"
+    },
+    "SynthesisTopicV2": {
+      "additionalProperties": false,
+      "properties": {
+        "description": {
+          "$ref": "#/$defs/ContextualClaimV2_Annotated_str__Strict_strict_True___"
+        },
+        "topic": {
+          "$ref": "#/$defs/ContextualClaimV2_Annotated_str__Strict_strict_True___"
+        }
+      },
+      "required": [
+        "topic",
+        "description"
+      ],
+      "title": "SynthesisTopicV2",
+      "type": "object"
+    },
+    "TaskInventoryV2_ApplicabilityClaimsV2_": {
+      "additionalProperties": false,
+      "properties": {
+        "items": {
+          "items": {
+            "$ref": "#/$defs/ApplicabilityClaimsV2"
+          },
+          "title": "Items",
+          "type": "array"
+        },
+        "omissions": {
+          "items": {
+            "$ref": "#/$defs/TaskOmissionV2"
+          },
+          "title": "Omissions",
+          "type": "array"
+        },
+        "status": {
+          "$ref": "#/$defs/InventoryStatus"
+        }
+      },
+      "required": [
+        "status",
+        "items",
+        "omissions"
+      ],
+      "title": "TaskInventoryV2[ApplicabilityClaimsV2]",
+      "type": "object"
+    },
+    "TaskInventoryV2_ContextualClaimV2_Annotated_str__Strict_strict_True____": {
+      "additionalProperties": false,
+      "properties": {
+        "items": {
+          "items": {
+            "$ref": "#/$defs/ContextualClaimV2_Annotated_str__Strict_strict_True___"
+          },
+          "title": "Items",
+          "type": "array"
+        },
+        "omissions": {
+          "items": {
+            "$ref": "#/$defs/TaskOmissionV2"
+          },
+          "title": "Omissions",
+          "type": "array"
+        },
+        "status": {
+          "$ref": "#/$defs/InventoryStatus"
+        }
+      },
+      "required": [
+        "status",
+        "items",
+        "omissions"
+      ],
+      "title": "TaskInventoryV2[ContextualClaimV2[Annotated[str, Strict(strict=True)]]]",
+      "type": "object"
+    },
+    "TaskInventoryV2_SynthesisTopicV2_": {
+      "additionalProperties": false,
+      "properties": {
+        "items": {
+          "items": {
+            "$ref": "#/$defs/SynthesisTopicV2"
+          },
+          "title": "Items",
+          "type": "array"
+        },
+        "omissions": {
+          "items": {
+            "$ref": "#/$defs/TaskOmissionV2"
+          },
+          "title": "Omissions",
+          "type": "array"
+        },
+        "status": {
+          "$ref": "#/$defs/InventoryStatus"
+        }
+      },
+      "required": [
+        "status",
+        "items",
+        "omissions"
+      ],
+      "title": "TaskInventoryV2[SynthesisTopicV2]",
+      "type": "object"
+    },
+    "TaskOmissionV2": {
+      "additionalProperties": false,
+      "description": "One explicitly retained task-scope omission.",
+      "properties": {
+        "reason": {
+          "minLength": 1,
+          "title": "Reason",
+          "type": "string"
+        },
+        "source_context_ids": {
+          "items": {
+            "pattern": "^ctx_[0-9]+$",
+            "type": "string"
+          },
+          "minItems": 1,
+          "title": "Source Context Ids",
+          "type": "array"
+        }
+      },
+      "required": [
+        "reason",
+        "source_context_ids"
+      ],
+      "title": "TaskOmissionV2",
+      "type": "object"
+    },
+    "ValueStatus": {
+      "enum": [
+        "explicit_source",
+        "derived_supported",
+        "unknown",
+        "conflicting",
+        "unavailable",
+        "inspected_not_found",
+        "omitted"
+      ],
+      "title": "ValueStatus",
+      "type": "string"
+    }
+  },
+  "$id": "urn:seneca:semantic-source-document-discovery-whole-response-v2",
+  "additionalProperties": false,
+  "properties": {
+    "abstract": {
+      "$ref": "#/$defs/ContextualClaimV2_Annotated_str__Strict_strict_True___"
+    },
+    "applicability": {
+      "$ref": "#/$defs/TaskInventoryV2_ApplicabilityClaimsV2_"
+    },
+    "descriptive_title": {
+      "$ref": "#/$defs/ContextualClaimV2_Annotated_str__Strict_strict_True___"
+    },
+    "document_number": {
+      "$ref": "#/$defs/ContextualClaimV2_Annotated_str__Strict_strict_True___"
+    },
+    "document_type": {
+      "$ref": "#/$defs/ContextualClaimV2_Annotated_str__Strict_strict_True___"
+    },
+    "information_types": {
+      "$ref": "#/$defs/TaskInventoryV2_ContextualClaimV2_Annotated_str__Strict_strict_True____"
+    },
+    "language": {
+      "$ref": "#/$defs/ContextualClaimV2_Annotated_str__Strict_strict_True___"
+    },
+    "limitations": {
+      "$ref": "#/$defs/TaskInventoryV2_ContextualClaimV2_Annotated_str__Strict_strict_True____"
+    },
+    "major_topics": {
+      "$ref": "#/$defs/TaskInventoryV2_SynthesisTopicV2_"
+    },
+    "original_title": {
+      "$ref": "#/$defs/ContextualClaimV2_Annotated_str__Strict_strict_True___"
+    },
+    "primary_domain": {
+      "$ref": "#/$defs/ContextualClaimV2_Annotated_str__Strict_strict_True___"
+    },
+    "primary_subjects": {
+      "$ref": "#/$defs/TaskInventoryV2_ContextualClaimV2_Annotated_str__Strict_strict_True____"
+    },
+    "publisher_or_manufacturer": {
+      "$ref": "#/$defs/ContextualClaimV2_Annotated_str__Strict_strict_True___"
+    },
+    "revision": {
+      "$ref": "#/$defs/ContextualClaimV2_Annotated_str__Strict_strict_True___"
+    },
+    "schema_version": {
+      "const": "semantic-source-document-discovery-whole-response-v2",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "secondary_domains": {
+      "$ref": "#/$defs/TaskInventoryV2_ContextualClaimV2_Annotated_str__Strict_strict_True____"
+    },
+    "secondary_subjects": {
+      "$ref": "#/$defs/TaskInventoryV2_ContextualClaimV2_Annotated_str__Strict_strict_True____"
+    }
+  },
+  "required": [
+    "original_title",
+    "descriptive_title",
+    "document_type",
+    "publisher_or_manufacturer",
+    "document_number",
+    "revision",
+    "language",
+    "primary_domain",
+    "secondary_domains",
+    "primary_subjects",
+    "secondary_subjects",
+    "abstract",
+    "major_topics",
+    "applicability",
+    "information_types",
+    "limitations",
+    "schema_version"
+  ],
+  "title": "DocumentDiscoveryWholeResponseV2",
+  "type": "object"
+}
