@@ -22,6 +22,7 @@ from offline_rag.recovery.catalog_token_counting import (
     Qwen4ChatTokenCounter,
     create_catalog_token_counter,
     measure_catalog_prompt,
+    resolve_catalog_tokenizer_artifacts_path,
     structured_output_overhead_tokens,
 )
 from offline_rag.recovery.rewrite_contracts import (
@@ -50,7 +51,11 @@ def effective_catalog_input_budget(settings: AppSettings) -> int:
     try:
         counter = create_catalog_token_counter(
             encoding=rewriter.catalog_tokenizer_encoding,
-            artifacts_path=settings.paths.tokenizer_artifacts,
+            artifacts_path=resolve_catalog_tokenizer_artifacts_path(
+                encoding=rewriter.catalog_tokenizer_encoding,
+                shared_artifacts_path=settings.paths.tokenizer_artifacts,
+                catalog_artifacts_path=rewriter.catalog_tokenizer_artifacts_path,
+            ),
         )
         structured_overhead = structured_output_overhead_tokens(counter)
     except Exception as exc:
@@ -280,7 +285,13 @@ class OpenAICompatibleRecoveryRewriter:
             )
             counter = create_catalog_token_counter(
                 encoding=rewriter_settings.catalog_tokenizer_encoding,
-                artifacts_path=self.settings.paths.tokenizer_artifacts,
+                artifacts_path=resolve_catalog_tokenizer_artifacts_path(
+                    encoding=rewriter_settings.catalog_tokenizer_encoding,
+                    shared_artifacts_path=self.settings.paths.tokenizer_artifacts,
+                    catalog_artifacts_path=(
+                        rewriter_settings.catalog_tokenizer_artifacts_path
+                    ),
+                ),
             )
             try:
                 measurement = measure_catalog_prompt(

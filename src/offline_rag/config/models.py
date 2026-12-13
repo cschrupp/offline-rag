@@ -702,6 +702,9 @@ class RecoveryRewriterSettings(BaseModel):
     catalog_input_token_budget: PositiveInt | None = None
     catalog_model_context_tokens: PositiveInt = 8192
     catalog_tokenizer_encoding: NonEmptyStr = "cl100k_base"
+    # The recovery catalog may use a model-specific tokenizer distinct from
+    # the shared chunk/context tokenizer configured under AppSettings.paths.
+    catalog_tokenizer_artifacts_path: Path | None = None
     catalog_message_overhead_tokens: NonNegativeInt = 8
     catalog_context_safety_margin_tokens: NonNegativeInt = 256
     output_contract: Literal["recovery-rewrite-output-v1"] = (
@@ -743,7 +746,8 @@ class RecoveryRewriterSettings(BaseModel):
             f"output_contract={self.output_contract!r}, "
             f"network_policy={self.network_policy!r}, "
             f"catalog_aware_query_rewrite={self.catalog_aware_query_rewrite!r}, "
-            f"catalog_input_token_budget={self.catalog_input_token_budget!r})"
+            f"catalog_input_token_budget={self.catalog_input_token_budget!r}, "
+            f"catalog_tokenizer_artifacts_path={self.catalog_tokenizer_artifacts_path!r})"
         )
 
 

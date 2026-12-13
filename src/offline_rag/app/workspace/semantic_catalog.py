@@ -30,6 +30,7 @@ from offline_rag.recovery.catalog_token_counting import (
     Qwen4ChatTokenCounter,
     create_catalog_token_counter,
     measure_catalog_prompt,
+    resolve_catalog_tokenizer_artifacts_path,
 )
 
 
@@ -391,7 +392,13 @@ def build_scoped_rewrite_catalog_metadata(
 
     counter = create_catalog_token_counter(
         encoding=settings.retrieval_recovery.rewriter.catalog_tokenizer_encoding,
-        artifacts_path=settings.paths.tokenizer_artifacts,
+        artifacts_path=resolve_catalog_tokenizer_artifacts_path(
+            encoding=settings.retrieval_recovery.rewriter.catalog_tokenizer_encoding,
+            shared_artifacts_path=settings.paths.tokenizer_artifacts,
+            catalog_artifacts_path=(
+                settings.retrieval_recovery.rewriter.catalog_tokenizer_artifacts_path
+            ),
+        ),
     )
     candidates_by_source: dict[int, list[tuple[float, int, dict[str, Any]]]] = {}
     normalized_candidates: list[tuple[int, str, str, Any]] = []

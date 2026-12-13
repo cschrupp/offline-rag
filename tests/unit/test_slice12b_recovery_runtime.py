@@ -213,6 +213,59 @@ def test_recovery_disabled_by_default() -> None:
     assert settings.retrieval_recovery.max_retries == 1
 
 
+def test_qwen4_catalog_tokenizer_does_not_replace_context_tokenizer_path(
+    tmp_path,
+):
+    from offline_rag.recovery.catalog_token_counting import (
+        QWEN4_ENCODING,
+        CatalogTokenizerUnavailableError,
+        resolve_catalog_tokenizer_artifacts_path,
+    )
+
+    context_artifacts = tmp_path / "context-tiktoken"
+    qwen4_artifacts = tmp_path / "qwen4-catalog"
+    settings = _settings(
+        catalog_tokenizer_encoding=QWEN4_ENCODING,
+        catalog_tokenizer_artifacts_path=qwen4_artifacts,
+    )
+
+    resolved = resolve_catalog_tokenizer_artifacts_path(
+        encoding=settings.retrieval_recovery.rewriter.catalog_tokenizer_encoding,
+        shared_artifacts_path=context_artifacts,
+        catalog_artifacts_path=(
+            settings.retrieval_recovery.rewriter.catalog_tokenizer_artifacts_path
+        ),
+    )
+    assert resolved == qwen4_artifacts
+    assert resolved != context_artifacts
+
+    with pytest.raises(CatalogTokenizerUnavailableError):
+        resolve_catalog_tokenizer_artifacts_path(
+            encoding=QWEN4_ENCODING,
+            shared_artifacts_path=context_artifacts,
+            catalog_artifacts_path=None,
+        )
+
+    assert (
+        resolve_catalog_tokenizer_artifacts_path(
+            encoding="cl100k_base",
+            shared_artifacts_path=context_artifacts,
+            catalog_artifacts_path=qwen4_artifacts,
+        )
+        == context_artifacts
+    )
+
+
+def test_qwen4_catalog_tokenizer_missing_path_fails_closed():
+    from offline_rag.recovery.catalog_token_counting import QWEN4_ENCODING
+    from offline_rag.recovery.rewrite_provider import effective_catalog_input_budget
+
+    settings = _settings(catalog_tokenizer_encoding=QWEN4_ENCODING)
+    with pytest.raises(RecoveryRewriteError) as exc_info:
+        effective_catalog_input_budget(settings)
+    assert exc_info.value.failure_reason == "catalog_tokenizer_unavailable"
+
+
 def test_max_retries_must_be_one() -> None:
     with pytest.raises(ValidationError):
         from offline_rag.config.models import RetrievalRecoverySettings
@@ -353,12 +406,14 @@ def test_catalog_qwen_counter_is_shared_and_rejects_oversized_before_post(
     from offline_rag.recovery.rewrite_provider import OpenAICompatibleRecoveryRewriter
 
     counter = _ExactQwenCounterFixture()
+    resolved_artifact_paths = []
     settings = _settings(
         recovery_enabled=True,
         catalog_aware_query_rewrite=True,
         catalog_model_context_tokens=65_536,
         catalog_input_token_budget=16_384,
         catalog_tokenizer_encoding=QWEN4_ENCODING,
+        catalog_tokenizer_artifacts_path=Path("/tmp/verified-qwen4-tokenizer"),
         max_output_tokens=1_200,
         catalog_context_safety_margin_tokens=256,
     )
@@ -368,7 +423,9 @@ def test_catalog_qwen_counter_is_shared_and_rejects_oversized_before_post(
     )
     monkeypatch.setattr(
         "offline_rag.recovery.rewrite_provider.create_catalog_token_counter",
-        lambda **kwargs: counter,
+        lambda **kwargs: (
+            resolved_artifact_paths.append(kwargs["artifacts_path"]) or counter
+        ),
     )
     posted = []
     client = httpx.Client(
@@ -416,6 +473,8 @@ def test_catalog_qwen_counter_is_shared_and_rejects_oversized_before_post(
             )
         assert mismatched.value.failure_reason == "configuration_error"
         assert not posted
+        assert resolved_artifact_paths
+        assert set(resolved_artifact_paths) == {Path("/tmp/verified-qwen4-tokenizer")}
     finally:
         client.close()
 
@@ -439,6 +498,7 @@ def test_catalog_qwen_prompt_identity_and_provider_telemetry_survive_rewrite(
         catalog_model_context_tokens=65_536,
         catalog_input_token_budget=16_384,
         catalog_tokenizer_encoding=QWEN4_ENCODING,
+        catalog_tokenizer_artifacts_path=Path("/tmp/verified-qwen4-tokenizer"),
         max_output_tokens=1_200,
         catalog_context_safety_margin_tokens=256,
     )

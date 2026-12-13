@@ -232,6 +232,22 @@ def create_catalog_token_counter(*, encoding: str, artifacts_path: Path):
     return TiktokenTokenCounter(encoding=encoding, artifacts_path=artifacts_path)
 
 
+def resolve_catalog_tokenizer_artifacts_path(
+    *,
+    encoding: str,
+    shared_artifacts_path: Path,
+    catalog_artifacts_path: Path | None,
+) -> Path:
+    """Resolve model-specific catalog assets without repointing shared tokenizers."""
+    if encoding == QWEN4_ENCODING:
+        if catalog_artifacts_path is None:
+            raise CatalogTokenizerUnavailableError(
+                "Qwen4 catalog tokenizer artifacts require an explicit path"
+            )
+        return Path(catalog_artifacts_path)
+    return Path(shared_artifacts_path)
+
+
 def measure_catalog_prompt(
     counter: Any,
     messages: list[dict[str, str]],
