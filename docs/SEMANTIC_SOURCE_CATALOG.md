@@ -5,6 +5,8 @@
 **Related work:** `seneca-4ip` (SSC01–SSC05; discovered from `seneca-cw2` candidate recall and `seneca-8yh` observability). SSC01–SSC05 are workstream identifiers, not separate Beads issue IDs.
 **Inspected research revision:** `5a43e68474115e4ae29ba691a28bce54209bfe1c` on `research/conditional-retrieval-recovery`.
 
+> **2026-12-13 redesign:** Preserve the historical SSC implementation and results below. See the [discovery-first semantic profile design](SEMANTIC_PROFILE_V2_DESIGN.md) and [SP01–SP10 implementation plan](SEMANTIC_PROFILE_IMPLEMENTATION_PLAN.md). Acronym and mnemonic metadata remain mandatory. The proposed Gold Lab retrieval study is held pending source-profile quality and matched model-comparison qualification. This documentation is planning only, not implementation or live execution authority.
+
 ## 1. Motivation and priority
 
 The December 2026 Well Logging incident showed that an indexed, eligible MReX passage discussing conductive borehole fluids and NMR signal-to-noise ratio was missed before RRF. A manually selected terminology expansion recovered the target lexically in the prior diagnostic; this is target-informed engineering evidence, not a general efficacy result. Repeated conversational queries also improved some answers while drifting toward MR Scanner terminology.
