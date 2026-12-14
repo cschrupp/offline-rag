@@ -65,7 +65,6 @@ from offline_rag.ingestion.semantic_profile_tasks import (
     extract_structural_rows,
     navigation_allowed_context_ids,
     plan_discovery_aggregation,
-    plan_matched_source_partitions,
     plan_navigation_batches,
     plan_source_partitions,
     resolve_navigation_destination,
@@ -652,18 +651,19 @@ def test_structural_partition_planner_prefers_whole_document_then_packs_units() 
     all_ids = [block.id for block in parsed.blocks]
     whole = plan_source_partitions(
         parsed,
-        input_budget_tokens=20,
-        measure_input_tokens=lambda ids: sum(
+        arm_input_budgets={"qwen4": 20},
+        measure_input_tokens=lambda _arm, ids: sum(
             len(block.text) for block in parsed.blocks if block.id in ids
         ),
     )
     assert whole.strategy == "complete_document"
+    assert whole.arm_names == ("qwen4",)
     assert whole.partitions == (tuple(all_ids),)
 
     split = plan_source_partitions(
         parsed,
-        input_budget_tokens=7,
-        measure_input_tokens=lambda ids: sum(
+        arm_input_budgets={"qwen4": 7},
+        measure_input_tokens=lambda _arm, ids: sum(
             len(block.text) for block in parsed.blocks if block.id in ids
         ),
     )
@@ -671,7 +671,7 @@ def test_structural_partition_planner_prefers_whole_document_then_packs_units() 
     observed = [block_id for part in split.partitions for block_id in part]
     observed.extend(split.unfit_block_ids)
     assert observed == all_ids
-    assert all(size <= 7 for size in split.measured_input_tokens)
+    assert all(size <= 7 for size in dict(split.measured_input_tokens_by_arm)["qwen4"])
     assert split.partitions[0] == ("block_0", "block_1")
 
 
@@ -681,14 +681,14 @@ def test_structural_partition_planner_preserves_unfit_block_without_truncation()
     parsed = _parsed([(ContentType.TEXT, "too-large", ["Manual", "Section"], 1)])
     plan = plan_source_partitions(
         parsed,
-        input_budget_tokens=3,
-        measure_input_tokens=lambda ids: 20 * len(ids),
+        arm_input_budgets={"qwen4": 3},
+        measure_input_tokens=lambda _arm, ids: 20 * len(ids),
     )
     assert plan.partitions == ()
     assert plan.unfit_block_ids == ("block_0",)
 
 
-def test_matched_partitions_fit_every_model_arm_without_diverging_inputs() -> None:
+def test_source_partitions_fit_single_and_multiple_model_arms() -> None:
     parsed = _parsed(
         [
             (ContentType.TEXT, "aa", ["Manual", "A"], 1),
@@ -698,13 +698,13 @@ def test_matched_partitions_fit_every_model_arm_without_diverging_inputs() -> No
             (ContentType.TEXT, "e", ["Manual", "C"], 3),
         ]
     )
+    by_id = {block.id: block for block in parsed.blocks}
 
     def measure(arm_name: str, block_ids: list[str]) -> int:
-        by_id = {block.id: block for block in parsed.blocks}
         source_size = sum(len(by_id[block_id].text) for block_id in block_ids)
         return source_size + (2 if arm_name == "frontier" else 0)
 
-    plan = plan_matched_source_partitions(
+    plan = plan_source_partitions(
         parsed,
         arm_input_budgets={"qwen4": 5, "frontier": 8},
         measure_input_tokens=measure,
@@ -720,7 +720,17 @@ def test_matched_partitions_fit_every_model_arm_without_diverging_inputs() -> No
         assert len(per_arm[arm_name]) == len(plan.partitions)
         assert all(tokens <= budget for tokens in per_arm[arm_name])
 
-    impossible = plan_matched_source_partitions(
+    single_arm_plan = plan_source_partitions(
+        parsed,
+        arm_input_budgets={"qwen4": 5},
+        measure_input_tokens=lambda _arm_name, block_ids: sum(
+            len(by_id[block_id].text) for block_id in block_ids
+        ),
+    )
+    assert single_arm_plan.arm_names == ("qwen4",)
+    assert single_arm_plan.partitions == plan.partitions
+
+    impossible = plan_source_partitions(
         _parsed([(ContentType.TEXT, "too large", ["Manual", "A"], 1)]),
         arm_input_budgets={"qwen4": 3, "frontier": 5},
         measure_input_tokens=lambda _arm, ids: 20 * len(ids),
@@ -927,17 +937,38 @@ def test_task_budget_fails_closed_when_reservations_exhaust_context() -> None:
     budget = StageTokenBudgetV2(
         effective_context_tokens=65_536,
         output_reservation_tokens=8_192,
-        schema_overhead_tokens=2_048,
         safety_margin_tokens=2_048,
     )
-    assert budget.input_budget_tokens == 53_248
+    assert budget.input_budget_tokens == 55_296
     with pytest.raises(ValueError, match="no input budget"):
         _ = StageTokenBudgetV2(
             effective_context_tokens=10,
             output_reservation_tokens=8,
-            schema_overhead_tokens=1,
-            safety_margin_tokens=1,
+            safety_margin_tokens=2,
         ).input_budget_tokens
+
+
+def test_partition_budget_counts_schema_and_message_framing_exactly_once() -> None:
+    parsed = _parsed([(ContentType.TEXT, "source", ["Manual", "A"], 1)])
+    budget = StageTokenBudgetV2(
+        effective_context_tokens=100,
+        output_reservation_tokens=20,
+        safety_margin_tokens=10,
+    )
+
+    def measure_exact_input(_arm_name: str, block_ids: list[str]) -> int:
+        source_tokens = 6 * len(block_ids)
+        schema_and_framing_tokens = 18
+        return source_tokens + schema_and_framing_tokens
+
+    plan = plan_source_partitions(
+        parsed,
+        arm_input_budgets={"qwen4": budget.input_budget_tokens},
+        measure_input_tokens=measure_exact_input,
+    )
+
+    assert plan.partitions == (("block_0",),)
+    assert dict(plan.measured_input_tokens_by_arm)["qwen4"] == (24,)
 
 
 def test_whole_document_input_and_rollup_contracts_have_distinct_identities() -> None:
@@ -1150,7 +1181,8 @@ def test_discovery_aggregation_preflight_keeps_tail_for_later_level() -> None:
     cues, _ = build_topic_observation_cues(observations)
     plan = plan_discovery_aggregation(
         cues,
-        input_budget_tokens=30,
+        final_input_budget_tokens=55,
+        rollup_input_budget_tokens=29,
         measure_final_input_tokens=lambda items: 10 + 10 * len(items),
         measure_rollup_input_tokens=lambda items: 5 + 12 * len(items),
     )
@@ -1172,7 +1204,8 @@ def test_discovery_aggregation_reports_single_observation_that_cannot_fit() -> N
     cues, _ = build_topic_observation_cues(observations)
     plan = plan_discovery_aggregation(
         cues,
-        input_budget_tokens=4,
+        final_input_budget_tokens=4,
+        rollup_input_budget_tokens=30,
         measure_final_input_tokens=lambda items: 10 + 10 * len(items),
         measure_rollup_input_tokens=lambda items: 5 + 12 * len(items),
     )

@@ -587,11 +587,15 @@ class NavigationResolutionV2(StrictTaskModel):
 
 
 class StageTokenBudgetV2(StrictTaskModel):
-    """Context accounting used by task-specific preflight, not a call count."""
+    """Usable input allowance for one bounded model task.
+
+    The exact input token measurement includes rendered messages, model framing,
+    and response-schema framing. Those tokens are compared with
+    ``input_budget_tokens``; they are not subtracted a second time here.
+    """
 
     effective_context_tokens: PositiveStrictInt
     output_reservation_tokens: NonNegativeStrictInt
-    schema_overhead_tokens: NonNegativeStrictInt
     safety_margin_tokens: NonNegativeStrictInt
 
     @property
@@ -599,7 +603,6 @@ class StageTokenBudgetV2(StrictTaskModel):
         remainder = (
             self.effective_context_tokens
             - self.output_reservation_tokens
-            - self.schema_overhead_tokens
             - self.safety_margin_tokens
         )
         if remainder <= 0:
@@ -617,12 +620,13 @@ class StructuralUnitV2:
 
 @dataclass(frozen=True)
 class StructuralPartitionPlanV2:
-    """Deterministic complete-document or section-aware partition proposal."""
+    """Common structural partitions with exact input counts for every arm."""
 
     strategy: Literal["complete_document", "structural_partitions"]
+    arm_names: tuple[str, ...]
     partitions: tuple[tuple[str, ...], ...]
     unfit_block_ids: tuple[str, ...]
-    measured_input_tokens: tuple[int, ...]
+    measured_input_tokens_by_arm: tuple[tuple[str, tuple[int, ...]], ...]
 
 
 @dataclass(frozen=True)
@@ -636,17 +640,6 @@ class DiscoveryAggregationPlanV2:
     passthrough_observation_ids: tuple[str, ...]
     unfit_observation_ids: tuple[str, ...]
     maximum_rollup_calls: int
-
-
-@dataclass(frozen=True)
-class MatchedSourcePartitionPlanV2:
-    """Common source partitions measured independently for every model arm."""
-
-    strategy: Literal["complete_document", "structural_partitions"]
-    arm_names: tuple[str, ...]
-    partitions: tuple[tuple[str, ...], ...]
-    unfit_block_ids: tuple[str, ...]
-    measured_input_tokens_by_arm: tuple[tuple[str, tuple[int, ...]], ...]
 
 
 @dataclass(frozen=True)
@@ -1133,19 +1126,22 @@ def bind_topic_rollup_output_cues(
 def plan_discovery_aggregation(
     topic_observations: list[TopicObservationCueV2],
     *,
-    input_budget_tokens: int,
+    final_input_budget_tokens: int,
+    rollup_input_budget_tokens: int,
     measure_final_input_tokens: Callable[[list[TopicObservationCueV2]], int],
     measure_rollup_input_tokens: Callable[[list[TopicObservationCueV2]], int],
 ) -> DiscoveryAggregationPlanV2:
-    """Preflight exact final synthesis, then pack ordered rollup batches.
+    """Preflight final synthesis and pack rollups under independent budgets.
 
-    The measurement callbacks must count the complete stage-specific rendered
-    request and schema framing. A successful rollup is separately validated to
-    reduce its input-observation count, so subsequent hierarchy is finite. Its
-    exact next-level request must still be recounted after each model response.
+    Each budget is the stage's effective context less its output reservation
+    and safety margin. The measurement callbacks count the complete rendered
+    input, including messages, model framing, and response-schema framing. A
+    successful rollup is separately validated to reduce its input-observation
+    count, so subsequent hierarchy is finite. Recount every next-level request
+    after its model response.
     """
-    if input_budget_tokens <= 0:
-        raise ValueError("aggregation input budget must be positive")
+    if final_input_budget_tokens <= 0 or rollup_input_budget_tokens <= 0:
+        raise ValueError("final and rollup input budgets must be positive")
     observation_ids = [item.observation_id for item in topic_observations]
     if len(observation_ids) != len(set(observation_ids)):
         raise ValueError("topic observation IDs must be unique")
@@ -1163,7 +1159,7 @@ def plan_discovery_aggregation(
         return measured
 
     final_tokens = final_size(topic_observations)
-    if final_tokens <= input_budget_tokens:
+    if final_tokens <= final_input_budget_tokens:
         return DiscoveryAggregationPlanV2(
             strategy="direct_synthesis",
             synthesis_input_tokens=final_tokens,
@@ -1174,7 +1170,7 @@ def plan_discovery_aggregation(
             maximum_rollup_calls=0,
         )
 
-    if final_size([]) > input_budget_tokens:
+    if final_size([]) > final_input_budget_tokens:
         return DiscoveryAggregationPlanV2(
             strategy="blocked",
             synthesis_input_tokens=final_tokens,
@@ -1195,7 +1191,7 @@ def plan_discovery_aggregation(
     for cue in topic_observations:
         candidate = [*current, cue]
         measured = rollup_size(candidate)
-        if measured <= input_budget_tokens:
+        if measured <= rollup_input_budget_tokens:
             current = candidate
             continue
         if len(current) >= 2:
@@ -1205,7 +1201,7 @@ def plan_discovery_aggregation(
         elif current:
             passthrough.append(current[0].observation_id)
             current = []
-        if rollup_size([cue]) > input_budget_tokens:
+        if rollup_size([cue]) > rollup_input_budget_tokens:
             unfit.append(cue.observation_id)
         else:
             current = [cue]
@@ -1695,144 +1691,19 @@ def _contiguous_structural_units(
 def plan_source_partitions(
     parsed: ParsedDocument,
     *,
-    input_budget_tokens: int,
-    measure_input_tokens: Callable[[list[str]], int],
-) -> StructuralPartitionPlanV2:
-    """Prefer one complete-source request, then pack structural units exactly.
-
-    ``measure_input_tokens`` must count the full rendered model input for the
-    selected task, including its messages/template but excluding the separately
-    reserved output, schema and safety tokens. No source text is clipped.
-    """
-    if input_budget_tokens <= 0:
-        raise ValueError("input budget must be positive")
-    if not parsed.blocks:
-        return StructuralPartitionPlanV2(
-            strategy="complete_document",
-            partitions=(),
-            unfit_block_ids=(),
-            measured_input_tokens=(),
-        )
-    by_id = {block.id: block for block in parsed.blocks}
-    all_ids = [block.id for block in parsed.blocks]
-    if len(by_id) != len(all_ids):
-        raise ValueError("parsed source block identities must be unique")
-    whole_measure = measure_input_tokens(all_ids)
-    if whole_measure < 0:
-        raise ValueError("input token measurement cannot be negative")
-    if whole_measure <= input_budget_tokens:
-        return StructuralPartitionPlanV2(
-            strategy="complete_document",
-            partitions=(tuple(all_ids),),
-            unfit_block_ids=(),
-            measured_input_tokens=(whole_measure,),
-        )
-
-    # Split oversized chapter-level units at successively deeper structural
-    # boundaries, then at whole block boundaries. Never split block text.
-    pending = _contiguous_structural_units(parsed)
-    fit_units: list[tuple[str, ...]] = []
-    unfit: list[str] = []
-    while pending:
-        unit = pending.pop(0)
-        block_ids = list(unit.block_ids)
-        measure = measure_input_tokens(block_ids)
-        if measure < 0:
-            raise ValueError("input token measurement cannot be negative")
-        if measure <= input_budget_tokens:
-            fit_units.append(tuple(block_ids))
-            continue
-        blocks = [by_id[block_id] for block_id in block_ids]
-        paths = [tuple(block.section_path) for block in blocks]
-        max_depth = max((len(path) for path in paths), default=0)
-        split_depth = max_depth
-        child_groups: list[list[str]] = []
-        if max_depth > 2:
-            for block in blocks:
-                path = tuple(block.section_path)
-                child_key = path[:split_depth]
-                if not child_groups:
-                    child_groups.append([block.id])
-                else:
-                    previous = by_id[child_groups[-1][-1]]
-                    previous_key = tuple(previous.section_path)[:split_depth]
-                    if child_key == previous_key:
-                        child_groups[-1].append(block.id)
-                    else:
-                        child_groups.append([block.id])
-        if len(child_groups) <= 1:
-            child_groups = [[block.id] for block in blocks]
-        if len(child_groups) == 1 and child_groups[0] == block_ids:
-            child_groups = [[block_id] for block_id in block_ids]
-        for child in reversed(child_groups):
-            child_measure = measure_input_tokens(child)
-            if child_measure < 0:
-                raise ValueError("input token measurement cannot be negative")
-            if child_measure > input_budget_tokens and len(child) == 1:
-                unfit.append(child[0])
-            else:
-                pending.insert(
-                    0,
-                    StructuralUnitV2(tuple(by_id[child[0]].section_path), tuple(child)),
-                )
-
-    # Greedily combine adjacent structural units while the actual task-specific
-    # token counter confirms that their complete rendered input remains bounded.
-    partitions: list[tuple[str, ...]] = []
-    measured: list[int] = []
-    current: list[str] = []
-    for unit in fit_units:
-        candidate = current + list(unit)
-        candidate_measure = measure_input_tokens(candidate)
-        if candidate_measure < 0:
-            raise ValueError("input token measurement cannot be negative")
-        if candidate_measure <= input_budget_tokens:
-            current = candidate
-            continue
-        if current:
-            partitions.append(tuple(current))
-            measured.append(measure_input_tokens(current))
-        current = list(unit)
-        current_measure = measure_input_tokens(current)
-        if current_measure < 0:
-            raise ValueError("input token measurement cannot be negative")
-        if current_measure <= input_budget_tokens:
-            continue
-        # A section-level unit that only becomes oversized after recursion is
-        # represented as unfit rather than silently discarded or truncated.
-        unfit.extend(current)
-        current = []
-    if current:
-        partitions.append(tuple(current))
-        measured.append(measure_input_tokens(current))
-
-    observed_ids = [block_id for part in partitions for block_id in part] + unfit
-    if sorted(observed_ids) != sorted(all_ids):
-        raise ValueError("partition plan does not account for every source block")
-    unfit.sort(key=lambda block_id: by_id[block_id].order)
-    return StructuralPartitionPlanV2(
-        strategy="structural_partitions",
-        partitions=tuple(partitions),
-        unfit_block_ids=tuple(unfit),
-        measured_input_tokens=tuple(measured),
-    )
-
-
-def plan_matched_source_partitions(
-    parsed: ParsedDocument,
-    *,
     arm_input_budgets: dict[str, int],
     measure_input_tokens: Callable[[str, list[str]], int],
-) -> MatchedSourcePartitionPlanV2:
-    """Plan identical structural partitions that fit every model arm.
+) -> StructuralPartitionPlanV2:
+    """Plan source partitions that fit one or more model arms.
 
-    The measurement callback counts one task's fully rendered input, schema
-    framing and model-specific chat template for the named arm. Budgets are
-    each arm's usable input ceiling after context, output, schema and safety
-    reservations. The same block partitions are returned for all arms.
+    Each budget is the arm's effective context less its output reservation and
+    safety margin. The measurement callback must count the exact input-side
+    request for that arm, including rendered messages, model framing and the
+    response schema. Schema/framing tokens are measured once, not separately
+    subtracted from the budget. Source text is never clipped.
     """
     if not arm_input_budgets:
-        raise ValueError("matched partition planning requires model arms")
+        raise ValueError("partition planning requires at least one model arm")
     if any(not arm_name for arm_name in arm_input_budgets):
         raise ValueError("model arm names must be nonempty")
     if any(budget <= 0 for budget in arm_input_budgets.values()):
@@ -1855,7 +1726,7 @@ def plan_matched_source_partitions(
         )
 
     if not parsed.blocks:
-        return MatchedSourcePartitionPlanV2(
+        return StructuralPartitionPlanV2(
             strategy="complete_document",
             arm_names=arm_names,
             partitions=(),
@@ -1872,7 +1743,7 @@ def plan_matched_source_partitions(
         value <= arm_input_budgets[arm_name]
         for arm_name, value in whole_measurements.items()
     ):
-        return MatchedSourcePartitionPlanV2(
+        return StructuralPartitionPlanV2(
             strategy="complete_document",
             arm_names=arm_names,
             partitions=(tuple(all_ids),),
@@ -1936,7 +1807,7 @@ def plan_matched_source_partitions(
 
     observed_ids = [block_id for part in partitions for block_id in part] + unfit
     if sorted(observed_ids) != sorted(all_ids):
-        raise ValueError("matched partition plan does not cover every source block")
+        raise ValueError("partition plan does not cover every source block")
     order_by_id = {block.id: block.order for block in parsed.blocks}
     unfit.sort(key=order_by_id.__getitem__)
     measurements_by_arm = tuple(
@@ -1946,7 +1817,7 @@ def plan_matched_source_partitions(
         )
         for arm_name in arm_names
     )
-    return MatchedSourcePartitionPlanV2(
+    return StructuralPartitionPlanV2(
         strategy="structural_partitions",
         arm_names=arm_names,
         partitions=tuple(partitions),
@@ -1969,7 +1840,9 @@ def plan_navigation_batches(
     Sections and rows are batched independently. That keeps a large structural
     row inventory from multiplying heading/context payloads, while each section
     response still explicitly decides every candidate in its batch. The host
-    resolves references after all row batches complete.
+    resolves references after all row batches complete. Per-arm budgets are
+    usable input after output and safety reservations; the measurement callback
+    includes exact message, model, and response-schema framing.
     """
     if not arm_input_budgets or any(
         not name or value <= 0 for name, value in arm_input_budgets.items()
@@ -2188,7 +2061,6 @@ __all__ = [
     "DocumentTopicPartitionTaskInputV2",
     "DocumentTopicRollupResponseV2",
     "DocumentTopicRollupTaskInputV2",
-    "MatchedSourcePartitionPlanV2",
     "NavigationBatchPlanV2",
     "NavigationResolutionV2",
     "NavigationRowCueV2",
@@ -2226,7 +2098,6 @@ __all__ = [
     "extract_structural_rows",
     "navigation_allowed_context_ids",
     "plan_discovery_aggregation",
-    "plan_matched_source_partitions",
     "plan_navigation_batches",
     "plan_source_partitions",
     "resolve_navigation_destination",

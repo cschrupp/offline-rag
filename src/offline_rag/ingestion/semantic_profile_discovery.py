@@ -25,10 +25,6 @@ from pydantic import (
 from offline_rag.domain.blocks import ContentType, ParsedDocument
 
 DISCOVERY_PROFILE_CONTRACT = "semantic-source-profile-discovery-v1"
-EXTRACTION_RESPONSE_CONTRACT = "semantic-source-extraction-response-v1"
-DOCUMENT_AGGREGATION_RESPONSE_CONTRACT = (
-    "semantic-source-document-discovery-response-v1"
-)
 DETERMINISTIC_SEED_CONTRACT = "semantic-source-deterministic-seed-v1"
 DETERMINISTIC_SEED_IMPLEMENTATION = "semantic-source-deterministic-seed-1"
 
@@ -496,205 +492,6 @@ class SemanticDiscoveryProfileV1(StrictModel):
         return self
 
 
-# The model-facing response contains no host-generated concept, sense,
-# occurrence, product, profile, or execution identifiers.
-class ExtractionClaimV1[ValueT](StrictModel):
-    value: ValueT | None
-    status: ValueStatus
-    evidence: list[EvidenceLocatorV1]
-    derivation_method: DerivationMethod
-
-    @model_validator(mode="after")
-    def validate_claim(self) -> ExtractionClaimV1[ValueT]:
-        if self.status in {
-            ValueStatus.EXPLICIT_SOURCE,
-            ValueStatus.DERIVED_SUPPORTED,
-        } and (self.value is None or not self.evidence):
-            raise ValueError("supported extraction claims require source evidence")
-        if (
-            self.status
-            in {
-                ValueStatus.UNKNOWN,
-                ValueStatus.UNAVAILABLE,
-                ValueStatus.INSPECTED_NOT_FOUND,
-                ValueStatus.OMITTED,
-            }
-            and self.value is not None
-        ):
-            raise ValueError(f"{self.status.value} claims must be null")
-        if self.status is ValueStatus.CONFLICTING and not self.evidence:
-            raise ValueError("conflicting extraction claims require evidence")
-        return self
-
-
-class ExtractionInventoryV1[ItemT](StrictModel):
-    status: InventoryStatus
-    items: list[ItemT]
-    omissions: list[InventoryOmissionV1]
-
-    @model_validator(mode="after")
-    def validate_empty_items(self) -> ExtractionInventoryV1[ItemT]:
-        if not self.items and self.status is InventoryStatus.COMPLETE:
-            raise ValueError("empty inventories cannot claim complete coverage")
-        if self.items and self.status in {
-            InventoryStatus.UNAVAILABLE,
-            InventoryStatus.INSPECTED_NOT_FOUND,
-        }:
-            raise ValueError("non-empty inventories cannot claim unavailable/not found")
-        return self
-
-
-class ExtractionApplicabilityV1(StrictModel):
-    manufacturer: ExtractionClaimV1[StrictStr]
-    tool_or_instrument: ExtractionClaimV1[StrictStr]
-    revision: ExtractionClaimV1[StrictStr]
-    software_or_firmware: ExtractionClaimV1[StrictStr]
-    acquisition_mode: ExtractionClaimV1[StrictStr]
-    use_context: ExtractionClaimV1[StrictStr]
-
-
-class ExtractionTopicV1(StrictModel):
-    topic: ExtractionClaimV1[StrictStr]
-    description: ExtractionClaimV1[StrictStr]
-
-
-class ExtractionDiscoveryV1(StrictModel):
-    original_title: ExtractionClaimV1[StrictStr]
-    descriptive_title: ExtractionClaimV1[StrictStr]
-    document_type: ExtractionClaimV1[StrictStr]
-    publisher_or_manufacturer: ExtractionClaimV1[StrictStr]
-    document_number: ExtractionClaimV1[StrictStr]
-    revision: ExtractionClaimV1[StrictStr]
-    language: ExtractionClaimV1[StrictStr]
-    primary_domain: ExtractionClaimV1[StrictStr]
-    secondary_domains: ExtractionInventoryV1[ExtractionClaimV1[StrictStr]]
-    primary_subjects: ExtractionInventoryV1[ExtractionClaimV1[StrictStr]]
-    secondary_subjects: ExtractionInventoryV1[ExtractionClaimV1[StrictStr]]
-    abstract: ExtractionClaimV1[StrictStr]
-    major_topics: ExtractionInventoryV1[ExtractionTopicV1]
-    applicability: ExtractionInventoryV1[ExtractionApplicabilityV1]
-    information_types: ExtractionInventoryV1[ExtractionClaimV1[StrictStr]]
-    limitations: ExtractionInventoryV1[ExtractionClaimV1[StrictStr]]
-
-
-class ExtractionNavigationEntryV1(StrictModel):
-    text: ExtractionClaimV1[StrictStr]
-    printed_page: ExtractionClaimV1[StrictStr]
-    destination: EvidenceLocatorV1
-
-
-class ExtractionSectionV1(StrictModel):
-    heading_path: ExtractionClaimV1[list[StrictStr]]
-    description: ExtractionClaimV1[StrictStr]
-    page_start: ExtractionClaimV1[StrictInt]
-    page_end: ExtractionClaimV1[StrictInt]
-    source_blocks: list[NonEmptyStrictStr]
-
-
-class ExtractionGlossaryEntryV1(StrictModel):
-    label: ExtractionClaimV1[StrictStr]
-    definition: ExtractionClaimV1[StrictStr]
-
-
-class ExtractionIndexEntryV1(StrictModel):
-    term: ExtractionClaimV1[StrictStr]
-    locations: ExtractionInventoryV1[ExtractionNavigationEntryV1]
-
-
-class ExtractionNavigationV1(StrictModel):
-    table_of_contents: ExtractionInventoryV1[ExtractionNavigationEntryV1]
-    sections: ExtractionInventoryV1[ExtractionSectionV1]
-    source_glossary: ExtractionInventoryV1[ExtractionGlossaryEntryV1]
-    source_index: ExtractionInventoryV1[ExtractionIndexEntryV1]
-
-
-class ExtractionOccurrenceV1(StrictModel):
-    observed_spelling: NonEmptyStrictStr
-    normalized_lookup_label: NonEmptyStrictStr
-    locator: EvidenceLocatorV1
-
-
-class ExtractionRelatedConceptV1(StrictModel):
-    label: ExtractionClaimV1[StrictStr]
-    relationship: ExtractionClaimV1[StrictStr]
-
-
-class ExtractionExternalMappingV1(StrictModel):
-    authority: ExtractionClaimV1[StrictStr]
-    version: ExtractionClaimV1[StrictStr]
-    external_identifier: ExtractionClaimV1[StrictStr]
-
-
-class ExtractionIdentifierSenseV1(StrictModel):
-    observed_label: ExtractionClaimV1[StrictStr]
-    normalized_lookup_label: ExtractionClaimV1[StrictStr]
-    identifier_kind: ExtractionClaimV1[IdentifierKind]
-    exact_source_expansion: ExtractionClaimV1[StrictStr]
-    preferred_concept_or_measurement: ExtractionClaimV1[StrictStr]
-    definition: ExtractionClaimV1[StrictStr]
-    quantity_or_property_kind: ExtractionClaimV1[StrictStr]
-    source_unit: ExtractionClaimV1[StrictStr]
-    applicability: ExtractionApplicabilityV1
-    verified_aliases: ExtractionInventoryV1[ExtractionClaimV1[StrictStr]]
-    related_concepts: ExtractionInventoryV1[ExtractionRelatedConceptV1]
-    external_mapping: ExtractionExternalMappingV1 | None
-    occurrences: ExtractionInventoryV1[ExtractionOccurrenceV1]
-    definition_evidence: list[EvidenceLocatorV1]
-
-
-class ExtractionConflictV1(StrictModel):
-    identifier_label: NonEmptyStrictStr
-    candidate_interpretations: list[ExtractionClaimV1[StrictStr]]
-    evidence: list[EvidenceLocatorV1]
-
-    @model_validator(mode="after")
-    def validate_conflicting_candidates(self) -> ExtractionConflictV1:
-        if len(self.candidate_interpretations) < 2:
-            raise ValueError("a conflict needs at least two candidate interpretations")
-        if not self.evidence:
-            raise ValueError("conflicting candidates require evidence")
-        return self
-
-
-class ExtractionTerminologyV1(StrictModel):
-    # These two inventories are mandatory, unbounded arrays by contract.
-    acronyms: ExtractionInventoryV1[ExtractionIdentifierSenseV1]
-    mnemonics: ExtractionInventoryV1[ExtractionIdentifierSenseV1]
-    other_identifiers: ExtractionInventoryV1[ExtractionIdentifierSenseV1]
-    concepts: ExtractionInventoryV1[ExtractionClaimV1[StrictStr]]
-    conflicts: ExtractionInventoryV1[ExtractionConflictV1]
-
-
-class SourceExtractionResponseV1(StrictModel):
-    """Strict common model response for one source partition."""
-
-    schema_version: Literal[EXTRACTION_RESPONSE_CONTRACT]
-    discovery: ExtractionDiscoveryV1
-    navigation: ExtractionNavigationV1
-    terminology: ExtractionTerminologyV1
-
-
-class DocumentDiscoveryAggregationResponseV1(StrictModel):
-    """Document-level synthesis over partition summaries, never new terms."""
-
-    schema_version: Literal[DOCUMENT_AGGREGATION_RESPONSE_CONTRACT]
-    descriptive_title: ExtractionClaimV1[StrictStr]
-    document_type: ExtractionClaimV1[StrictStr]
-    publisher_or_manufacturer: ExtractionClaimV1[StrictStr]
-    document_number: ExtractionClaimV1[StrictStr]
-    revision: ExtractionClaimV1[StrictStr]
-    language: ExtractionClaimV1[StrictStr]
-    primary_domain: ExtractionClaimV1[StrictStr]
-    secondary_domains: ExtractionInventoryV1[ExtractionClaimV1[StrictStr]]
-    primary_subjects: ExtractionInventoryV1[ExtractionClaimV1[StrictStr]]
-    secondary_subjects: ExtractionInventoryV1[ExtractionClaimV1[StrictStr]]
-    abstract: ExtractionClaimV1[StrictStr]
-    major_topics: ExtractionInventoryV1[ExtractionTopicV1]
-    applicability: ExtractionInventoryV1[ExtractionApplicabilityV1]
-    information_types: ExtractionInventoryV1[ExtractionClaimV1[StrictStr]]
-    limitations: ExtractionInventoryV1[ExtractionClaimV1[StrictStr]]
-
-
 class CandidateOccurrenceV1(StrictModel):
     """Literal deterministic match; classification is deliberately unverified."""
 
@@ -846,55 +643,6 @@ def seal_profile_identity(
     return profile_with_placeholder.model_copy(
         update={"profile_id": profile_identity(profile_with_placeholder)}
     )
-
-
-def validate_extraction_response_source_binding(
-    response: SourceExtractionResponseV1,
-    parsed: ParsedDocument,
-    *,
-    permitted_block_ids: set[str] | None = None,
-) -> None:
-    """Validate model-returned locators against the supplied source partition."""
-    blocks = {block.id: block for block in parsed.blocks}
-    permitted = set(blocks) if permitted_block_ids is None else permitted_block_ids
-    if not permitted.issubset(blocks):
-        raise ValueError("permitted block scope contains an unknown source block")
-
-    for locator in iter_evidence_locators(response):
-        block = blocks.get(locator.block_id)
-        if block is None:
-            raise ValueError("extraction evidence references an unknown source block")
-        if locator.block_id not in permitted:
-            raise ValueError("extraction evidence escapes its permitted partition")
-        if locator.page_number != block.page_number:
-            raise ValueError("extraction evidence page does not match source block")
-        if locator.char_start is not None and locator.char_start < 0:
-            raise ValueError("extraction evidence span starts before the source block")
-        if locator.char_end is not None and locator.char_end > len(block.text):
-            raise ValueError("extraction evidence span exceeds source block text")
-
-    for section in response.navigation.sections.items:
-        if not set(section.source_blocks).issubset(permitted):
-            raise ValueError(
-                "extraction section references a block outside its partition"
-            )
-
-    for sense_inventory in (
-        response.terminology.acronyms,
-        response.terminology.mnemonics,
-        response.terminology.other_identifiers,
-    ):
-        for sense in sense_inventory.items:
-            for occurrence in sense.occurrences.items:
-                locator = occurrence.locator
-                if locator.char_start is None or locator.char_end is None:
-                    raise ValueError("extracted occurrences require an exact span")
-                block = blocks[locator.block_id]
-                if (
-                    block.text[locator.char_start : locator.char_end]
-                    != occurrence.observed_spelling
-                ):
-                    raise ValueError("extracted occurrence does not match source text")
 
 
 def validate_profile_source_binding(
@@ -1293,11 +1041,9 @@ def extract_deterministic_discovery_seed(
 
 
 def export_json_schemas() -> dict[str, dict[str, object]]:
-    """Return canonical JSON Schemas for the profile and matched extraction."""
+    """Return the canonical profile and deterministic-seed JSON Schemas."""
     schemas = {
         DISCOVERY_PROFILE_CONTRACT: SemanticDiscoveryProfileV1.model_json_schema(),
-        EXTRACTION_RESPONSE_CONTRACT: SourceExtractionResponseV1.model_json_schema(),
-        DOCUMENT_AGGREGATION_RESPONSE_CONTRACT: DocumentDiscoveryAggregationResponseV1.model_json_schema(),
         DETERMINISTIC_SEED_CONTRACT: DeterministicDiscoverySeedV1.model_json_schema(),
     }
     for contract, schema in schemas.items():

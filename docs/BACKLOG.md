@@ -804,8 +804,9 @@ authority. See
 
 ### SSC01–SSC05 — Semantic source catalog and corpus-aware retrieval
 
-**Status:** SSC01 bounded read-only metadata assessment complete; SSC02–SSC05
-planned / implementation not authorized
+**Status:** SSC01 complete; SSC02–SSC04 implementation authorized on the
+research branch; SP01 deterministic contract accepted; SP02 preparation in
+progress; G1 live execution withheld; SSC05 planned
 **Beads:** `seneca-4ip` (linked from `seneca-cw2` and `seneca-8yh`)
 **Scope:** [`SEMANTIC_SOURCE_CATALOG.md`](SEMANTIC_SOURCE_CATALOG.md)
 
@@ -814,6 +815,16 @@ No additional inference, query tuning, retrieval replay, reingestion, index
 mutation, production retrieval change, recovery activation, or GraphRAG is
 authorized. This work does not block the independent `seneca-mal` closeout or
 `seneca-7yk` model-free reviewer packaging gates.
+
+The current authorization permits bounded deterministic SSC02–SSC04 work on
+the research branch. G1 live execution and source transmission remain withheld.
+
+**Future integration milestone — replace legacy opt-in enrichment:** after the
+discovery-first Semantic Profile v2 replacement passes its separately
+authorized source-based qualification and integration review, retire the
+superseded operational enrichment workflow and settings. Retain the current
+opt-in implementation and persisted-artifact readers until then. No existing
+workspace migration is included in this milestone by default.
 
 ### POST-M7-01 — Answer-level user feedback / continuous evaluation
 

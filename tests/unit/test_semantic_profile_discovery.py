@@ -5,7 +5,6 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
-from pydantic import StrictStr, ValidationError
 
 from offline_rag.domain.blocks import ContentBlock, ContentType, ParsedDocument
 from offline_rag.domain.documents import Document
@@ -16,32 +15,14 @@ from offline_rag.ingestion.semantic_catalog import (
 from offline_rag.ingestion.semantic_profile_discovery import (
     DETERMINISTIC_SEED_CONTRACT,
     DISCOVERY_PROFILE_CONTRACT,
-    DOCUMENT_AGGREGATION_RESPONSE_CONTRACT,
-    EXTRACTION_RESPONSE_CONTRACT,
     ApplicabilityV1,
     ConceptRecordV1,
     ConflictRecordV1,
     DerivationMethod,
     DiscoveryProductV1,
-    DocumentDiscoveryAggregationResponseV1,
     EvidenceInventory,
     EvidenceLocatorV1,
     EvidenceValue,
-    ExtractionApplicabilityV1,
-    ExtractionClaimV1,
-    ExtractionConflictV1,
-    ExtractionDiscoveryV1,
-    ExtractionGlossaryEntryV1,
-    ExtractionIdentifierSenseV1,
-    ExtractionIndexEntryV1,
-    ExtractionInventoryV1,
-    ExtractionNavigationEntryV1,
-    ExtractionNavigationV1,
-    ExtractionOccurrenceV1,
-    ExtractionRelatedConceptV1,
-    ExtractionSectionV1,
-    ExtractionTerminologyV1,
-    ExtractionTopicV1,
     IdentifierKind,
     IdentifierSenseV1,
     InventoryStatus,
@@ -51,7 +32,6 @@ from offline_rag.ingestion.semantic_profile_discovery import (
     QualityProductV1,
     ReviewState,
     SemanticDiscoveryProfileV1,
-    SourceExtractionResponseV1,
     TerminologyProductV1,
     TermOccurrenceV1,
     ValueStatus,
@@ -61,7 +41,6 @@ from offline_rag.ingestion.semantic_profile_discovery import (
     profile_identity,
     seal_profile_identity,
     source_identity_for_parsed,
-    validate_extraction_response_source_binding,
     validate_profile_source_binding,
     validate_seed_source_binding,
 )
@@ -343,126 +322,10 @@ def _minimal_profile(parsed: ParsedDocument) -> SemanticDiscoveryProfileV1:
     return seal_profile_identity(profile)
 
 
-def _empty_extraction_claim():
-    return ExtractionClaimV1[StrictStr](
-        value=None,
-        status=ValueStatus.UNKNOWN,
-        evidence=[],
-        derivation_method=DerivationMethod.NONE,
-    )
-
-
-def _empty_extraction_inventory(item_type):
-    return ExtractionInventoryV1[item_type](
-        status=InventoryStatus.INSPECTED_NOT_FOUND,
-        items=[],
-        omissions=[],
-    )
-
-
-def _minimal_extraction_response(parsed: ParsedDocument) -> SourceExtractionResponseV1:
-    text = parsed.blocks[3].text
-    start = text.index("NMR")
-    locator = EvidenceLocatorV1(
-        block_id="b3", page_number=2, char_start=start, char_end=start + 3
-    )
-    explicit_label = ExtractionClaimV1[StrictStr](
-        value="NMR",
-        status=ValueStatus.EXPLICIT_SOURCE,
-        evidence=[locator],
-        derivation_method=DerivationMethod.SOURCE_QUOTE,
-    )
-    kind_claim = ExtractionClaimV1[IdentifierKind](
-        value=IdentifierKind.ACRONYM,
-        status=ValueStatus.DERIVED_SUPPORTED,
-        evidence=[locator],
-        derivation_method=DerivationMethod.DETERMINISTIC_PATTERN,
-    )
-    occurrence = ExtractionOccurrenceV1(
-        observed_spelling="NMR",
-        normalized_lookup_label="nmr",
-        locator=locator,
-    )
-    sense = ExtractionIdentifierSenseV1(
-        observed_label=explicit_label,
-        normalized_lookup_label=explicit_label,
-        identifier_kind=kind_claim,
-        exact_source_expansion=_empty_extraction_claim(),
-        preferred_concept_or_measurement=_empty_extraction_claim(),
-        definition=_empty_extraction_claim(),
-        quantity_or_property_kind=_empty_extraction_claim(),
-        source_unit=_empty_extraction_claim(),
-        applicability=ExtractionApplicabilityV1(
-            manufacturer=_empty_extraction_claim(),
-            tool_or_instrument=_empty_extraction_claim(),
-            revision=_empty_extraction_claim(),
-            software_or_firmware=_empty_extraction_claim(),
-            acquisition_mode=_empty_extraction_claim(),
-            use_context=_empty_extraction_claim(),
-        ),
-        verified_aliases=_empty_extraction_inventory(ExtractionClaimV1[StrictStr]),
-        related_concepts=_empty_extraction_inventory(ExtractionRelatedConceptV1),
-        external_mapping=None,
-        occurrences=ExtractionInventoryV1[ExtractionOccurrenceV1](
-            status=InventoryStatus.COMPLETE,
-            items=[occurrence],
-            omissions=[],
-        ),
-        definition_evidence=[],
-    )
-
-    def empty_claim_inventory():
-        return _empty_extraction_inventory(ExtractionClaimV1[StrictStr])
-
-    discovery = ExtractionDiscoveryV1(
-        original_title=_empty_extraction_claim(),
-        descriptive_title=_empty_extraction_claim(),
-        document_type=_empty_extraction_claim(),
-        publisher_or_manufacturer=_empty_extraction_claim(),
-        document_number=_empty_extraction_claim(),
-        revision=_empty_extraction_claim(),
-        language=_empty_extraction_claim(),
-        primary_domain=_empty_extraction_claim(),
-        secondary_domains=empty_claim_inventory(),
-        primary_subjects=empty_claim_inventory(),
-        secondary_subjects=empty_claim_inventory(),
-        abstract=_empty_extraction_claim(),
-        major_topics=_empty_extraction_inventory(ExtractionTopicV1),
-        applicability=_empty_extraction_inventory(ExtractionApplicabilityV1),
-        information_types=empty_claim_inventory(),
-        limitations=empty_claim_inventory(),
-    )
-    navigation = ExtractionNavigationV1(
-        table_of_contents=_empty_extraction_inventory(ExtractionNavigationEntryV1),
-        sections=_empty_extraction_inventory(ExtractionSectionV1),
-        source_glossary=_empty_extraction_inventory(ExtractionGlossaryEntryV1),
-        source_index=_empty_extraction_inventory(ExtractionIndexEntryV1),
-    )
-    terminology = ExtractionTerminologyV1(
-        acronyms=ExtractionInventoryV1[ExtractionIdentifierSenseV1](
-            status=InventoryStatus.COMPLETE,
-            items=[sense],
-            omissions=[],
-        ),
-        mnemonics=_empty_extraction_inventory(ExtractionIdentifierSenseV1),
-        other_identifiers=_empty_extraction_inventory(ExtractionIdentifierSenseV1),
-        concepts=empty_claim_inventory(),
-        conflicts=_empty_extraction_inventory(ExtractionConflictV1),
-    )
-    return SourceExtractionResponseV1(
-        schema_version=EXTRACTION_RESPONSE_CONTRACT,
-        discovery=discovery,
-        navigation=navigation,
-        terminology=terminology,
-    )
-
-
 def test_contract_schemas_are_distinct_strict_and_unbounded():
     schemas = export_json_schemas()
     expected = {
         DISCOVERY_PROFILE_CONTRACT,
-        EXTRACTION_RESPONSE_CONTRACT,
-        DOCUMENT_AGGREGATION_RESPONSE_CONTRACT,
         DETERMINISTIC_SEED_CONTRACT,
     }
     assert set(schemas) == expected
@@ -482,6 +345,11 @@ def test_contract_schemas_are_distinct_strict_and_unbounded():
     assert "max_items" not in serialized
 
     schema_root = Path(__file__).resolve().parents[2] / "schemas"
+    for retired_schema in (
+        "semantic-source-extraction-response-v1.json",
+        "semantic-source-document-discovery-response-v1.json",
+    ):
+        assert not (schema_root / retired_schema).exists()
     for contract, schema in schemas.items():
         checked_in = json.loads((schema_root / f"{contract}.json").read_text())
         assert checked_in == schema
@@ -498,60 +366,6 @@ def test_contract_schemas_are_distinct_strict_and_unbounded():
 
     for schema in schemas.values():
         require_closed_objects(schema)
-
-
-def test_model_responses_require_acronym_and_mnemonic_inventories():
-    with pytest.raises(ValidationError):
-        SourceExtractionResponseV1.model_validate(
-            {"schema_version": EXTRACTION_RESPONSE_CONTRACT}
-        )
-    with pytest.raises(ValidationError):
-        DocumentDiscoveryAggregationResponseV1.model_validate(
-            {"schema_version": DOCUMENT_AGGREGATION_RESPONSE_CONTRACT}
-        )
-    with pytest.raises(ValidationError):
-        ExtractionInventoryV1[dict].model_validate(
-            {"status": "complete", "items": [], "omissions": []}
-        )
-
-
-def test_extraction_response_requires_exact_in_scope_source_occurrences():
-    parsed = _parsed_document()
-    response = _minimal_extraction_response(parsed)
-    validate_extraction_response_source_binding(
-        response, parsed, permitted_block_ids={"b3"}
-    )
-
-    with pytest.raises(ValueError, match="escapes its permitted partition"):
-        validate_extraction_response_source_binding(
-            response, parsed, permitted_block_ids={"b4"}
-        )
-
-    occurrence = response.terminology.acronyms.items[0].occurrences.items[0]
-    invalid_occurrence = occurrence.model_copy(
-        update={
-            "locator": occurrence.locator.model_copy(
-                update={"char_start": occurrence.locator.char_start + 1}
-            )
-        }
-    )
-    invalid_occurrences = response.terminology.acronyms.items[0].occurrences.model_copy(
-        update={"items": [invalid_occurrence]}
-    )
-    invalid_sense = response.terminology.acronyms.items[0].model_copy(
-        update={"occurrences": invalid_occurrences}
-    )
-    invalid_acronyms = response.terminology.acronyms.model_copy(
-        update={"items": [invalid_sense]}
-    )
-    invalid_terminology = response.terminology.model_copy(
-        update={"acronyms": invalid_acronyms}
-    )
-    invalid_response = response.model_copy(update={"terminology": invalid_terminology})
-    with pytest.raises(ValueError, match="does not match source text"):
-        validate_extraction_response_source_binding(
-            invalid_response, parsed, permitted_block_ids={"b3"}
-        )
 
 
 def test_profile_keeps_ambiguous_senses_and_repeated_occurrences_distinct():

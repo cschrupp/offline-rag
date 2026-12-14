@@ -1,7 +1,7 @@
 # Exported schemas
 
-The original semantic profile discovery schemas are generated from their
-strict Pydantic v2 contracts in
+The canonical SP01 discovery-profile and deterministic-seed schemas are
+generated from their strict Pydantic v2 contracts in
 `offline_rag.ingestion.semantic_profile_discovery`. The SP02 task schemas are
 generated from `offline_rag.ingestion.semantic_profile_tasks`. Regenerate both
 sets with:
@@ -10,8 +10,10 @@ sets with:
 PYTHONPATH=src python scripts/export_semantic_profile_schemas.py
 ```
 
-SP01 and the newer SP02 preparation tasks use separate schema identities. SP02
-distinguishes a complete-document discovery response from structural topic
+SP01 exports only the final discovery profile and deterministic seed. The
+superseded single-response extraction and aggregation contracts are not part of
+the current task path. SP02 distinguishes a complete-document discovery
+response from structural topic
 partition observations, topic rollup, final discovery synthesis, selective
 navigation, terminology, and deterministic source-row inventories. If the
 complete source does not fit, partition observations are consolidated and

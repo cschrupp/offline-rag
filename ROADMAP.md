@@ -619,7 +619,7 @@ justifies conditional orchestration.
 
 ### SSC01–SSC05 — Semantic source catalog and corpus-aware retrieval
 
-**Status:** HUMAN PRIORITIZED / SSC01 READ-ONLY ASSESSMENT COMPLETE / SSC02–SSC05 PLANNED — IMPLEMENTATION NOT AUTHORIZED
+**Status:** SSC01 COMPLETE / SSC02–SSC04 IMPLEMENTATION AUTHORIZED ON THE RESEARCH BRANCH / SP01 DETERMINISTIC CONTRACT ACCEPTED / SP02 PREPARATION IN PROGRESS / G1 LIVE EXECUTION WITHHELD / SSC05 PLANNED
 **Beads:** `seneca-4ip`, discovered from `seneca-cw2` and `seneca-8yh`
 **Scope:** [`docs/SEMANTIC_SOURCE_CATALOG.md`](docs/SEMANTIC_SOURCE_CATALOG.md)
 
@@ -628,10 +628,18 @@ present in the parsed source and bound indexes; the incident is consistent
 with a terminology mismatch and pre-RRF candidate-recall deficiency. Existing
 diagnostic ranks were read from retained QDI artifacts, not recomputed. The
 separate live R2 engineering demonstration is a mixed outcome: it returned a
-grounded MR Scanner answer but did not admit the MReX target. No further
-inference, retrieval replay, corpus reingestion, index change, production
-setting change, recovery activation, or GraphRAG work is authorized here.
-SSC02–SSC05 remain planned pending their specified authority gates.
+grounded MR Scanner answer but did not admit the MReX target. Continue only the
+authorized deterministic research-branch work. G1 live model execution and
+source transmission, retrieval replay, corpus reingestion, index changes,
+production setting changes, recovery activation and GraphRAG remain gated or
+unauthorized.
+
+**Integration milestone — replace the legacy opt-in enrichment path:** after
+the discovery-first Semantic Profile v2 replacement has passed its separately
+authorized source-based qualification and integration review, retire the
+superseded operational enrichment workflow and its settings. Until that gate is
+met, retain the current opt-in enrichment implementation and persisted-artifact
+readers; do not migrate existing workspaces or profiles as part of this cleanup.
 
 ## Milestone 7 — Productization, Performance and Portfolio UI
 
