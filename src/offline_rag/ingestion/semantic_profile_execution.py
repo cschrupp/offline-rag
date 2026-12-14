@@ -301,6 +301,7 @@ def execute_semantic_profile_task(
     safety_margin_tokens: int,
     maximum_provider_calls: int,
     cancelled: Callable[[], bool] | None = None,
+    maximum_stage_calls: int | None = None,
 ) -> SemanticProfileTaskResult:
     """Run or resume one source-bound task under shared token and call budgets.
 
@@ -453,6 +454,7 @@ def execute_semantic_profile_task(
             },
             normalization_policy=None,
             record_job_state=False,
+            maximum_stage_attempts=maximum_stage_calls,
         )
     except SemanticEnrichmentCallBudgetExceeded as exc:
         raise SemanticProfileExecutionError(

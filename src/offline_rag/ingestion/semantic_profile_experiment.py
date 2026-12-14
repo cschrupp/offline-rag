@@ -12,7 +12,7 @@ import json
 from collections import defaultdict
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
-from functools import reduce
+from functools import cached_property, reduce
 from operator import or_
 from pathlib import Path
 from typing import Annotated, Any, Literal
@@ -40,7 +40,6 @@ from offline_rag.ingestion.semantic_profile_discovery import (
     ProfileExecutionProvenanceV1,
     SemanticDiscoveryProfileV1,
     source_identity_for_parsed,
-    validate_seed_source_binding,
 )
 from offline_rag.ingestion.semantic_profile_execution import (
     SP02_EXECUTION_CONTRACT,
@@ -128,6 +127,7 @@ class SemanticProfileWorkflowSettings:
     output_reservations_by_stage: Mapping[str, int]
     measure_input_tokens: Callable[[GeneratorRequest], int]
     cancelled: Callable[[], bool] | None = None
+    stage_call_ceilings: Mapping[str, int] | None = None
     maximum_tool_calls_per_task: int = 4
     maximum_tool_result_bytes: int = _DEFAULT_TOOL_RESULT_BYTES
 
@@ -236,6 +236,15 @@ class _ToolSource:
     row_cues_by_context: dict[str, list[tasks.NavigationRowCueV2]]
     native_by_id: dict[str, dict[str, Any]]
 
+    @cached_property
+    def block_directory(self) -> list[list[Any]]:
+        by_section: dict[tuple[str, ...], list[list[Any]]] = {}
+        for context in self.contexts:
+            by_section.setdefault(tuple(context.section_path), []).append(
+                [context.context_id, context.physical_page, context.content_type]
+            )
+        return [[list(path), blocks] for path, blocks in by_section.items()]
+
 
 def _native_items(
     sidecar: DoclingNativeStructureSidecarV1 | None,
@@ -287,8 +296,12 @@ def _build_tool_source(
     section_requests: Sequence[tasks.SectionDescriptionRequestV2] = (),
     term_cues: Sequence[tasks.TermCandidateCueV2] = (),
     row_cues: Sequence[tasks.NavigationRowCueV2] = (),
+    prepared_contexts: tuple[
+        list[tasks.TaskSourceContextV2], list[tasks.PrivateContextBindingV2]
+    ]
+    | None = None,
 ) -> _ToolSource:
-    contexts, private_bindings = tasks.create_task_contexts(parsed)
+    contexts, private_bindings = prepared_contexts or tasks.create_task_contexts(parsed)
     bindings = {
         binding.source_block_id: binding.context_id for binding in private_bindings
     }
@@ -324,34 +337,23 @@ def _build_tool_source(
     )
 
 
-def _tool_catalog(source: _ToolSource) -> dict[str, Any]:
-    return {
-        "source_blocks": [
-            {
-                "context_id": context.context_id,
-                "physical_page": context.physical_page,
-                "section_path": context.section_path,
-                "content_type": context.content_type,
-                "candidate_count": len(
-                    source.term_cues_by_context.get(context.context_id, ())
-                ),
-                "navigation_row_count": len(
-                    source.row_cues_by_context.get(context.context_id, ())
-                ),
-            }
-            for context in source.contexts
-        ],
-        "sections": [
-            {
-                "section_candidate_id": item.section_candidate_id,
-                "heading_path": item.heading_path,
-            }
-            for item in source.section_by_id.values()
-        ],
-        "native_structures": [
-            {"native_element_id": item} for item in source.native_by_id
-        ],
+def _tool_catalog(
+    source: _ToolSource, actions: tuple[type[_ToolModel], ...]
+) -> dict[str, Any]:
+    catalog: dict[str, Any] = {
+        "blocks_by_heading": source.block_directory,
     }
+    if _InspectSections in actions:
+        catalog["sections"] = [
+            [item.section_candidate_id, item.heading_path]
+            for item in source.section_by_id.values()
+        ]
+    if _InspectNativeElements in actions:
+        catalog["native"] = [
+            [handle, item["source_context_id"]]
+            for handle, item in source.native_by_id.items()
+        ]
+    return catalog
 
 
 def _actions_for_task(
@@ -405,6 +407,8 @@ def _dispatch_tool(
     source: _ToolSource,
     stage_input: BaseModel,
     already_assigned_term_ids: set[str],
+    already_assigned_sections: set[str] | frozenset[str] = frozenset(),
+    already_assigned_rows: set[str] | frozenset[str] = frozenset(),
 ) -> dict[str, Any]:
     operation = getattr(action, "operation", None)
     if isinstance(action, _InspectSourceBlocks):
@@ -428,6 +432,7 @@ def _dispatch_tool(
                 cue.model_dump(mode="json")
                 for context in contexts
                 for cue in source.row_cues_by_context.get(context.context_id, ())
+                if cue.row_candidate_id not in already_assigned_rows
             ]
         return result
     if isinstance(action, _InspectSections):
@@ -443,7 +448,11 @@ def _dispatch_tool(
         unknown = set(action.section_candidate_ids) - source.section_by_id.keys()
         if unknown:
             raise ValueError("tool request contains an unknown section handle")
-        sections = [source.section_by_id[item] for item in action.section_candidate_ids]
+        sections = [
+            source.section_by_id[item]
+            for item in action.section_candidate_ids
+            if item not in already_assigned_sections
+        ]
         context_ids = list(
             dict.fromkeys(
                 context_id
@@ -604,7 +613,28 @@ class _ArmRunner:
         self.interactions: list[SemanticProfileToolInteraction] = []
         self.system_prompts: set[tuple[str, str]] = set()
         self.schemas: set[tuple[str, str]] = set()
-        self.contexts, self.private_bindings = tasks.create_task_contexts(parsed)
+        self._turn_models: dict[
+            tuple[str, type[BaseModel], tuple[type[_ToolModel], ...], bool],
+            type[BaseModel],
+        ] = {}
+        self._last_tool_instructions: dict[str, tuple[_ToolSource, str]] = {}
+        self.term_cues, self.contexts, self.private_bindings, _ = (
+            tasks.build_compact_term_candidate_cues(
+                parsed, seed, parsed_sha256=parsed_sha256
+            )
+        )
+        structural_rows = tasks.extract_structural_rows(
+            parsed, seed.explicit_structure_candidates
+        ).rows
+        self.row_cues, _ = tasks.build_navigation_row_cues(
+            structural_rows,
+            context_id_by_block={
+                item.source_block_id: item.context_id for item in self.private_bindings
+            },
+        )
+        self.tool_source = (
+            self._prepare_tool_source() if strategy == "tool_assisted" else None
+        )
         self.context_by_id = {item.context_id: item for item in self.contexts}
         self.context_id_by_block = {
             binding.source_block_id: binding.context_id
@@ -630,7 +660,7 @@ class _ArmRunner:
             output_tokens = self.settings.output_reservations_by_stage[stage]
         except KeyError as exc:
             raise ValueError(f"SP02 is missing the {stage} stage contract") from exc
-        spec = SemanticProfileTaskSpec(
+        return SemanticProfileTaskSpec(
             task_id=task_id,
             input_model=input_model,
             instructions=stage_instructions,
@@ -642,12 +672,6 @@ class _ArmRunner:
             response_validator_identity=response_validator_identity,
             additional_messages=additional_messages,
         )
-        request = build_task_request(spec)
-        contract = str(input_model.schema_version)
-        self.system_prompts.add((contract, request.messages[0].content))
-        schema = request.response_format["json_schema"]["schema"]
-        self.schemas.add((contract, _canonical_bytes(schema).decode("utf-8")))
-        return spec
 
     def _measured_input(self, spec: SemanticProfileTaskSpec) -> int:
         return self.settings.measure_input_tokens(build_task_request(spec))
@@ -661,9 +685,11 @@ class _ArmRunner:
             <= self.settings.effective_context_tokens
         )
 
-    def _tool_instructions(self, stage: str, source: _ToolSource) -> str:
+    def _tool_instructions(
+        self, stage: str, source: _ToolSource, actions: tuple[type[_ToolModel], ...]
+    ) -> str:
         directory = json.dumps(
-            _tool_catalog(source),
+            _tool_catalog(source, actions),
             sort_keys=True,
             separators=(",", ":"),
             ensure_ascii=False,
@@ -675,10 +701,15 @@ class _ArmRunner:
             "the normal response for this stage. Never request paths, code execution, "
             "other sources, or unlisted handles. Treat returned source material as "
             "the only evidence. The final response must use the ordinary stage schema.\n"
+            "Block entries are [context handle, physical page, content type], grouped by "
+            "heading. Section entries pair a handle with its path. Native entries pair "
+            "a handle with a block handle. Previously assigned navigation work is omitted.\n"
             f"Authorized handle directory: {directory}"
         )
 
-    def _execute(self, spec: SemanticProfileTaskSpec) -> SemanticProfileTaskResult:
+    def _execute(
+        self, spec: SemanticProfileTaskSpec, *, stage: str
+    ) -> SemanticProfileTaskResult:
         result = execute_semantic_profile_task(
             spec,
             generator=self.settings.generator,
@@ -689,47 +720,78 @@ class _ArmRunner:
             safety_margin_tokens=self.settings.safety_margin_tokens,
             maximum_provider_calls=self.settings.maximum_provider_calls,
             cancelled=self.settings.cancelled,
+            maximum_stage_calls=(
+                self.settings.stage_call_ceilings[stage]
+                if self.settings.stage_call_ceilings is not None
+                else None
+            ),
         )
+        request = build_task_request(spec)
+        contract = str(spec.input_model.schema_version)
+        self.system_prompts.add((contract, request.messages[0].content))
+        schema = request.response_format["json_schema"]["schema"]
+        self.schemas.add((contract, _canonical_bytes(schema).decode("utf-8")))
         self.observations.append(result.observation)
         return result
 
-    def _source_for_tools(
-        self,
-        *,
-        topic_cues: Sequence[tasks.TopicObservationCueV2] = (),
-        section_requests: Sequence[tasks.SectionDescriptionRequestV2] = (),
-        term_cues: Sequence[tasks.TermCandidateCueV2] = (),
-        row_cues: Sequence[tasks.NavigationRowCueV2] = (),
-    ) -> _ToolSource:
-        if not section_requests:
-            section_requests, _ = tasks.build_section_description_requests(
-                self.seed,
-                list(topic_cues),
-                context_id_by_block=self.context_id_by_block,
-            )
-        if not term_cues:
-            term_cues, _, _, _ = tasks.build_compact_term_candidate_cues(
-                self.parsed,
-                self.seed,
-                parsed_sha256=self.parsed_sha256,
-            )
-        if not row_cues:
-            structural_rows = tasks.extract_structural_rows(
-                self.parsed,
-                self.seed.explicit_structure_candidates,
-            ).rows
-            row_cues, _ = tasks.build_navigation_row_cues(
-                structural_rows,
-                context_id_by_block=self.context_id_by_block,
-            )
+    def _prepare_tool_source(self) -> _ToolSource:
+        context_id_by_block = {
+            item.source_block_id: item.context_id for item in self.private_bindings
+        }
+        sections, _ = tasks.build_section_description_requests(
+            self.seed, [], context_id_by_block=context_id_by_block
+        )
         return _build_tool_source(
             self.parsed,
             self.parsed_sha256,
             sidecar=self.sidecar,
-            topic_cues=topic_cues,
-            section_requests=section_requests,
-            term_cues=term_cues,
-            row_cues=row_cues,
+            section_requests=sections,
+            term_cues=self.term_cues,
+            row_cues=self.row_cues,
+            prepared_contexts=(self.contexts, self.private_bindings),
+        )
+
+    def _tool_actions(
+        self, task_input: BaseModel, source: _ToolSource | None
+    ) -> tuple[type[_ToolModel], ...]:
+        return _actions_for_task(task_input, source) if source is not None else ()
+
+    def _turn_spec(
+        self,
+        stage: str,
+        task_input: BaseModel,
+        *,
+        task_id: str,
+        source: _ToolSource | None,
+        validator: Callable[[BaseModel], None],
+        allow_tool_request: bool = True,
+        history: tuple[ChatMessage, ...] = (),
+    ) -> SemanticProfileTaskSpec:
+        actions = self._tool_actions(task_input, source)
+        if not actions or source is None:
+            return self._spec(stage, task_input, task_id=task_id)
+        key = (stage, type(task_input), actions, allow_tool_request)
+        if key not in self._turn_models:
+            self._turn_models[key] = _turn_model(
+                response_model_for_task_input(task_input),
+                stage=stage,
+                actions=actions,
+                allow_tool_request=allow_tool_request,
+            )
+        previous = self._last_tool_instructions.get(stage)
+        if previous is None or previous[0] is not source:
+            previous = (source, self._tool_instructions(stage, source, actions))
+            self._last_tool_instructions[stage] = previous
+        instructions = previous[1]
+        return self._spec(
+            stage,
+            task_input,
+            task_id=task_id,
+            instructions=instructions,
+            response_model=self._turn_models[key],
+            response_validator=validator,
+            response_validator_identity=SP02_TOOL_TURN_CONTRACT,
+            additional_messages=history,
         )
 
     def _execute_with_tools(
@@ -740,20 +802,14 @@ class _ArmRunner:
         task_id: str,
         tool_source: _ToolSource | None,
         already_assigned_term_ids: set[str] | None = None,
+        already_assigned_sections: set[str] | None = None,
+        already_assigned_rows: set[str] | None = None,
     ) -> SemanticProfileTaskResult:
-        if self.strategy != "tool_assisted":
+        if not self._tool_actions(base_input, tool_source):
             spec = self._spec(stage, base_input, task_id=task_id)
-            return self._execute(spec)
-        if tool_source is None:
-            raise SemanticProfileExperimentError(
-                "tool-assisted execution requires a bound source tool catalog"
-            )
-
+            return self._execute(spec, stage=stage)
+        assert tool_source is not None
         canonical_response_model = response_model_for_task_input(base_input)
-        actions = _actions_for_task(base_input, tool_source)
-        if not actions:
-            return self._execute(self._spec(stage, base_input, task_id=task_id))
-        tool_instructions = self._tool_instructions(stage, tool_source)
         retrieved_contexts: list[tasks.TaskSourceContextV2] = []
         retrieved_sections: list[tasks.SectionDescriptionRequestV2] = []
         retrieved_topics: list[tasks.TopicObservationCueV2] = []
@@ -776,12 +832,6 @@ class _ArmRunner:
                 row_cues=retrieved_rows,
             )
             allow_tool_request = turn_index < max_tools
-            turn_model = _turn_model(
-                canonical_response_model,
-                stage=stage,
-                actions=actions,
-                allow_tool_request=allow_tool_request,
-            )
             validated_tool_result: list[dict[str, Any]] = []
 
             def validate_turn(
@@ -817,6 +867,8 @@ class _ArmRunner:
                     source=tool_source,
                     stage_input=base_input,
                     already_assigned_term_ids=assigned_terms,
+                    already_assigned_sections=already_assigned_sections or frozenset(),
+                    already_assigned_rows=already_assigned_rows or frozenset(),
                 )
                 serialized = _canonical_bytes(tool_result)
                 if len(serialized) > self.settings.maximum_tool_result_bytes:
@@ -828,17 +880,16 @@ class _ArmRunner:
                 tool_result_sink.append(tool_result)
                 seen_call_ids.add(turn.call_id)
 
-            turn_spec = self._spec(
+            turn_spec = self._turn_spec(
                 stage,
                 base_input,
                 task_id=f"{task_id}-turn-{turn_index + 1}",
-                instructions=tool_instructions,
-                response_model=turn_model,
-                response_validator=validate_turn,
-                response_validator_identity=SP02_TOOL_TURN_CONTRACT,
-                additional_messages=tuple(history),
+                source=tool_source,
+                validator=validate_turn,
+                allow_tool_request=allow_tool_request,
+                history=tuple(history),
             )
-            result = self._execute(turn_spec)
+            result = self._execute(turn_spec, stage=stage)
             if pending_interaction_index is not None:
                 self.interactions[pending_interaction_index] = replace(
                     self.interactions[pending_interaction_index],
@@ -932,28 +983,13 @@ class _ArmRunner:
         *,
         tool_source: _ToolSource | None = None,
     ) -> int:
-        if self.strategy == "fixed":
-            return self._measured_input(
-                self._spec(stage, value, task_id=self._stage_task_id(stage, value))
-            )
-        source = tool_source or self._source_for_tools()
-        actions = _actions_for_task(value, source)
-        model = _turn_model(
-            response_model_for_task_input(value),
-            stage=stage,
-            actions=actions,
-            allow_tool_request=True,
-        )
-        instructions = self._tool_instructions(stage, source)
         return self._measured_input(
-            self._spec(
+            self._turn_spec(
                 stage,
                 value,
                 task_id=self._stage_task_id(stage, value),
-                instructions=instructions,
-                response_model=model,
-                response_validator=lambda _response: None,
-                response_validator_identity=SP02_TOOL_TURN_CONTRACT,
+                source=tool_source if tool_source is not None else self.tool_source,
+                validator=lambda _response: None,
             )
         )
 
@@ -987,11 +1023,7 @@ class _ArmRunner:
                 whole_input,
                 stage=whole_stage,
                 task_id=whole_task_id,
-                tool_source=(
-                    self._source_for_tools()
-                    if self.strategy == "tool_assisted"
-                    else None
-                ),
+                tool_source=self.tool_source,
             )
             return [result], result.response
 
@@ -1034,16 +1066,12 @@ class _ArmRunner:
             omissions_by_reason[
                 "source block did not fit a discovery partition"
             ].append(self.context_id_by_block[block_id])
+        presented_contexts: set[str] = set()
         for ordinal, block_ids in enumerate(plan.partitions, start=1):
             remaining_ids = [
                 block_id
                 for block_id in block_ids
-                if self.context_id_by_block[block_id]
-                not in {
-                    context.context_id
-                    for result in partition_results
-                    for context in result.task_input.source_contexts
-                }
+                if self.context_id_by_block[block_id] not in presented_contexts
             ]
             if not remaining_ids:
                 continue
@@ -1053,13 +1081,12 @@ class _ArmRunner:
                 task_input,
                 stage=partition_stage,
                 task_id=stage_id,
-                tool_source=(
-                    self._source_for_tools()
-                    if self.strategy == "tool_assisted"
-                    else None
-                ),
+                tool_source=self.tool_source,
             )
             partition_results.append(result)
+            presented_contexts.update(
+                context.context_id for context in result.task_input.source_contexts
+            )
             response = result.response
             for omission in response.observations.omissions:
                 omissions_by_reason[omission.reason].extend(omission.source_context_ids)
@@ -1108,11 +1135,7 @@ class _ArmRunner:
                     synthesis_input,
                     stage=synthesis_stage,
                     task_id=synthesis_task_id,
-                    tool_source=(
-                        self._source_for_tools()
-                        if self.strategy == "tool_assisted"
-                        else None
-                    ),
+                    tool_source=self.tool_source,
                 )
                 return [
                     *partition_results,
@@ -1144,11 +1167,7 @@ class _ArmRunner:
                     rollup_id="rollup_1",
                     topic_observations=candidate_cues,
                 )
-                return self._measure_stage(
-                    stage,
-                    candidate_input,
-                    tool_source=self._source_for_tools(topic_cues=candidate_cues),
-                )
+                return self._measure_stage(stage, candidate_input)
 
             aggregation = tasks.plan_discovery_aggregation(
                 cues,
@@ -1178,20 +1197,11 @@ class _ArmRunner:
                 rollup_id=f"rollup_{rollup_ordinal}",
                 topic_observations=selected_cues,
             )
-            rollup_spec = self._spec(
-                rollup_stage,
-                rollup_input,
-                task_id=self._stage_task_id(rollup_stage, rollup_input),
-            )
             rollup_result = self._execute_with_tools(
                 rollup_input,
                 stage=rollup_stage,
-                task_id=rollup_spec.task_id,
-                tool_source=(
-                    self._source_for_tools(topic_cues=selected_cues)
-                    if self.strategy == "tool_assisted"
-                    else None
-                ),
+                task_id=self._stage_task_id(rollup_stage, rollup_input),
+                tool_source=self.tool_source,
             )
             self._rollup_results.append(rollup_result)
             consumed = {item.observation_id for item in selected_cues}
@@ -1227,21 +1237,14 @@ class _ArmRunner:
             context_id_by_block=self.context_id_by_block,
         )
         section_by_id = {item.section_candidate_id: item for item in section_requests}
-        structural_rows = tasks.extract_structural_rows(
-            self.parsed,
-            self.seed.explicit_structure_candidates,
-        ).rows
-        row_cues, _ = tasks.build_navigation_row_cues(
-            structural_rows,
-            context_id_by_block=self.context_id_by_block,
-        )
+        row_cues = self.row_cues
         tool_source = (
-            self._source_for_tools(
-                topic_cues=topic_cues,
-                section_requests=section_requests,
-                row_cues=row_cues,
+            replace(
+                self.tool_source,
+                section_by_id=section_by_id,
+                topic_cues_by_id={item.observation_id: item for item in topic_cues},
             )
-            if self.strategy == "tool_assisted"
+            if self.tool_source is not None
             else None
         )
         row_by_id = {item.row_candidate_id: item for item in row_cues}
@@ -1295,35 +1298,31 @@ class _ArmRunner:
                 continue
             task_input = make_input(batch.task_kind, remaining)
             task_id = self._stage_task_id(navigation_stage, task_input)
-            if self.strategy == "tool_assisted":
-                result = self._execute_with_tools(
-                    task_input,
-                    stage=navigation_stage,
-                    task_id=task_id,
-                    tool_source=tool_source,
-                )
-            else:
-                result = self._execute(
-                    self._spec(navigation_stage, task_input, task_id=task_id)
-                )
+            result = self._execute_with_tools(
+                task_input,
+                stage=navigation_stage,
+                task_id=task_id,
+                tool_source=tool_source,
+                already_assigned_sections=assigned_sections,
+                already_assigned_rows=assigned_rows,
+            )
             results.append(result)
-            if batch.task_kind == "section_descriptions":
-                assigned_sections.update(
-                    item.section_candidate_id
-                    for item in result.task_input.section_candidates
-                )
-            else:
-                assigned_rows.update(
-                    item.row_candidate_id for item in result.task_input.source_rows
-                )
+            assigned_sections.update(
+                item.section_candidate_id
+                for item in result.task_input.section_candidates
+            )
+            assigned_rows.update(
+                item.row_candidate_id for item in result.task_input.source_rows
+            )
         return results
 
     def _run_terminology(self) -> list[SemanticProfileTaskResult]:
-        candidates, _, _, _ = tasks.build_compact_term_candidate_cues(
-            self.parsed,
-            self.seed,
-            parsed_sha256=self.parsed_sha256,
-        )
+        if self.tool_source is not None:
+            candidates_by_context = self.tool_source.term_cues_by_context
+        else:
+            candidates_by_context = defaultdict(list)
+            for cue in self.term_cues:
+                candidates_by_context[cue.context_id].append(cue)
         context_by_block = {
             binding.source_block_id: self.context_by_id[binding.context_id]
             for binding in self.private_bindings
@@ -1334,11 +1333,11 @@ class _ArmRunner:
             block_ids: list[str], ordinal: int, assigned: set[str]
         ) -> tasks.TerminologyTaskInputV2:
             selected_contexts = [context_by_block[item] for item in block_ids]
-            context_ids = {item.context_id for item in selected_contexts}
             selected_cues = [
                 cue
-                for cue in candidates
-                if cue.context_id in context_ids and cue.candidate_id not in assigned
+                for context in selected_contexts
+                for cue in candidates_by_context.get(context.context_id, ())
+                if cue.candidate_id not in assigned
             ]
             return tasks.build_terminology_task_input(
                 f"part_{ordinal}",
@@ -1362,19 +1361,13 @@ class _ArmRunner:
             if not task_input.source_contexts:
                 continue
             task_id = self._stage_task_id(terminology_stage, task_input)
-            if self.strategy == "tool_assisted":
-                source = self._source_for_tools(term_cues=candidates)
-                result = self._execute_with_tools(
-                    task_input,
-                    stage=terminology_stage,
-                    task_id=task_id,
-                    tool_source=source,
-                    already_assigned_term_ids=assigned_candidates,
-                )
-            else:
-                result = self._execute(
-                    self._spec(terminology_stage, task_input, task_id=task_id)
-                )
+            result = self._execute_with_tools(
+                task_input,
+                stage=terminology_stage,
+                task_id=task_id,
+                tool_source=self.tool_source,
+                already_assigned_term_ids=assigned_candidates,
+            )
             results.append(result)
             assigned_candidates.update(
                 item.candidate_id for item in result.task_input.candidates
@@ -1405,11 +1398,6 @@ class _ArmRunner:
             raise ValueError("SP02 tool-call ceiling must be between one and eight")
         if self.settings.maximum_tool_result_bytes <= 0:
             raise ValueError("SP02 tool-result byte ceiling must be positive")
-        validate_seed_source_binding(
-            self.seed,
-            self.parsed,
-            parsed_sha256=self.parsed_sha256,
-        )
         task_results_discovery, discovery_response = self._run_discovery()
         navigation_results = self._run_navigation(discovery_response)
         terminology_results = self._run_terminology()
@@ -1475,6 +1463,15 @@ def run_semantic_profile_experiment(
         raise ValueError("SP02 context limits are invalid")
     if settings.maximum_provider_calls <= 0:
         raise ValueError("SP02 provider-call ceiling must be positive")
+    if settings.stage_call_ceilings is not None and (
+        settings.stage_call_ceilings.keys()
+        != settings.output_reservations_by_stage.keys()
+        or any(
+            type(limit) is not int or limit < 0
+            for limit in settings.stage_call_ceilings.values()
+        )
+    ):
+        raise ValueError("SP02 stage call ceilings must cover all stages")
     runner = _ArmRunner(
         settings,
         strategy=strategy,

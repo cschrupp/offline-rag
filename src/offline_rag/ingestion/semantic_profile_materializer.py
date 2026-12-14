@@ -1919,6 +1919,11 @@ def materialize_semantic_discovery_profile(
                             ),
                         )
                     )
+            validate_task_context_references(response, allowed_context_ids=available)
+            validated_topics.update(
+                _canonical(item.model_dump(mode="json"))
+                for item in response.major_topics.items
+            )
             discovery = DiscoveryTaskBinding(
                 response,
                 tuple(canonical[key] for key in canonical if key in available),

@@ -214,3 +214,111 @@ exact token counting, context overflow, provider failure, invalid structured
 output, cancellation, or the frozen call ceiling. The source transmission,
 live inference and G1 execution gates remain closed; the historical model
 candidate and these proposed budgets are not authorization.
+
+## SP02E corrective qualification
+
+SOL's disposition on `c2a9525161898f4ce9d8c8881004dc943c781e11` required
+E-C1–E-C5. This section supersedes the earlier pilot proposal and its
+complete-run call-count formula. SP02D remains accepted within its provider-free scope.
+
+- **E-C1.** Materialization checks the final discovery response against the
+  executed source scope before admitting its topics as navigation lineage.
+  Complete fixtures cover whole-document discovery and partitioned discovery
+  with a reducing rollup and a reformulated synthesis topic. Navigation consumes
+  the corresponding final topic in each workflow.
+- **E-C2.** Planning and execution select the stage contract through the same
+  request preparation. The hierarchical fixture verifies the measured and
+  submitted rollup request match, including the canonical non-tool response schema.
+- **E-C3.** The runner prepares source contexts, candidate cues, navigation
+  rows and optional native observations once. It reuses prepared lookups and
+  tool directories during planning. Navigation tracks sections and rows
+  assigned by either direct or expanded inputs across all batch types. A
+  scripted section batch acquires two rows and supersedes both planned row
+  batches. The independent materializer still verifies source bindings.
+- **E-C4.** Profile prompt and schema hashes are drawn from successfully
+  submitted or validated checkpoint-reused requests. The hierarchy fixture
+  reconstructs both hashes from recorded submissions, including cases where
+  measured whole discovery and direct synthesis were ineligible.
+- **E-C5.** The existing durable attempt store enforces optional stage caps
+  alongside the overall arm cap. All submissions, including tool-request
+  turns and failed attempts, count against both. Validated cache reuses cost
+  no new submissions. The stage-cap fixture exhausts one discovery submission
+  with a tool turn, then verifies a resumed run cannot submit another.
+
+Read-only sizing used the exact retained 1,537-block, 256-section MReX parsed
+artifact with SHA-256
+`fe121d271a1f4560316f9ad6a34f3decc9580cee50802299ce1e6638c9aabe1e`.
+This is the verified digest. The earlier SP02E table dropped the final character.
+With native observations disabled, the old directory used 322,345 UTF-8 bytes
+and 91,691 tokens under the locally available `cl100k_base` tokenizer. The
+compact block-and-section directory uses 72,871 bytes and 27,129 tokens.
+The block-only directory uses 53,184 bytes and 19,589 tokens. These are
+directory-only measurements under a comparison tokenizer. Exact Qwen4 counts
+require the verified Qwen4 tokenizer and rendered request, including framing
+and schemas. The compact directory still carries a substantial context cost.
+
+### Revised G1 pilot proposal
+
+Run one canonical fixed arm followed by one arm using the same fixed task
+preparation with adaptive, read-only source expansion. Use the pinned Rev D
+source, corrected parsed digest and deterministic seed identified above.
+Use one verified local Qwen4 provider/model digest, identical model
+configuration, tokenizer/template, stage instructions, output reservations,
+normalization and final profile validation in both arms. Disable optional
+native observations in both arms for the first comparison. Keep checkpoint
+scopes independent and private. The historical LAN Qwen4 identity is a
+candidate pending current verification within a separately authorized preflight.
+
+Measure the whole-discovery request in each arm and predeclare its canonical
+partition fallback if needed. Preflight terminology inputs from the seed.
+Measure the full rendered request, including provider framing, response schema,
+and tool directory and history where applicable. Require measured input plus
+output reservation plus declared safety margin to fit the verified effective
+context. The existing stage reservations remain 8,192 for whole discovery,
+synthesis and terminology, and 4,096 for topic partitions, rollups and
+navigation. Measure each downstream request again before submission.
+Topic count, reducing rollup workload, synthesis size, navigation batches
+and adaptive turns depend on actual responses.
+
+Use at most two tool actions per eligible task for this first pilot. The
+proposed ceilings below count provider submissions, including tool turns.
+Seal the integers from deterministic preflight and the stated downstream
+limits before the first call. Choose the stage limits for the path selected
+by preflight.
+
+| Stage | Fixed cap | Adaptive cap |
+| --- | ---: | ---: |
+| Whole discovery | 1 if it fits, otherwise 0 | 3 if it fits, otherwise 0 |
+| Discovery partitions | Preflight partition count if needed, otherwise 0 | Three times its preflight partition count if needed, otherwise 0 |
+| Reducing rollups | 8 if partitioned, otherwise 0 | 8 if partitioned, otherwise 0 |
+| Synthesis | 1 if partitioned, otherwise 0 | 3 if partitioned, otherwise 0 |
+| Navigation | 16 | 32 |
+| Terminology | Preflight partition count | Three times its preflight partition count |
+
+Set each overall arm ceiling to the sum of its sealed stage caps. These are
+upper limits. If a stage exhausts its allowance, stop and retain validated
+checkpoints. Also stop on cancellation, failed scope or identity validation,
+missing exact token accounting, context overflow, provider error, or invalid
+structured output. There are no implicit retries. If preflight shows the
+budget cannot support a useful comparison, return that blocker before inference.
+
+For each arm retain exact outbound requests and validated outputs under
+restricted local custody. Report unique source blocks shown, total block
+exposures, duplication from repeated direct text and tool history, tool actions,
+provider submissions, input and output tokens, latency, coverage, omissions and
+quality separately. Use the existing private source-based reference protocol
+and blind the source review to arm assignment. The supplied frontier prototype
+remains an exploratory reference outside the prompts and reference judgments.
+G1 remains withheld.
+
+**Corrective regression result.** Seven targeted suites passed directly in
+the research project's Python 3.14.5 environment with pytest 9.1.1. The suite
+covered SP02 execution and comparison, task contracts, discovery, source
+analysis, semantic enrichment and ingestion. Result: **120 passed**, including
+**14 SP02E workflow tests**. The project environment was restored with `uv pip`
+using the existing dependency declarations, with pytest and the Docling
+distributions pinned to the lockfile versions for these checks. No dependency
+declarations or lockfile changed. Two mocked PDF-path tests initially needed
+the installed Docling distribution metadata. Both passed in the final run.
+Ruff lint and format checks, Python 3.14 compilation and Git whitespace checks
+passed. No live provider call or source transmission occurred.

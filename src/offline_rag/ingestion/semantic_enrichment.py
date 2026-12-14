@@ -432,6 +432,7 @@ class _EnrichmentCheckpointStore:
         generation_contracts: dict[str, str] | None = None,
         normalization_policy: dict[str, str] | None | object = ...,
         record_job_state: bool = True,
+        maximum_stage_attempts: int | None = None,
     ) -> Path:
         """Durably record a provider attempt before the network call begins."""
         while True:
@@ -448,6 +449,15 @@ class _EnrichmentCheckpointStore:
                 raise SemanticEnrichmentCallBudgetExceeded(
                     "semantic enrichment provider-call budget exhausted"
                 )
+            if maximum_stage_attempts is not None:
+                stage_attempts = sum(
+                    self.load_attempt(index)["stage"] == stage
+                    for index in range(1, sequence)
+                )
+                if stage_attempts >= maximum_stage_attempts:
+                    raise SemanticEnrichmentCallBudgetExceeded(
+                        "semantic enrichment stage provider-call budget exhausted"
+                    )
             path = self.attempts_root / f"{sequence:04d}.json"
             record = {
                 "schema_version": "semantic-enrichment-attempt-v1",

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -679,3 +679,257 @@ def test_unfit_discovery_partition_is_preserved_as_partial_coverage(
         omission.reason == "source block did not fit a discovery partition"
         for omission in discovery_coverage.omissions
     )
+
+
+@pytest.mark.parametrize("hierarchy", [False, True])
+def test_final_discovery_topics_feed_navigation(
+    tmp_path: Path, hierarchy: bool
+) -> None:
+    parsed = _parsed_document()
+    parsed_sha256, seed, responses = _workflow_responses(parsed)
+
+    def claim(value: str) -> dict[str, Any]:
+        return tasks.ContextualClaimV2[str](
+            value=value,
+            status=ValueStatus.DERIVED_SUPPORTED,
+            evidence_context_ids=["ctx_2"],
+            derivation_method=DerivationMethod.MODEL_INTERPRETATION,
+        ).model_dump(mode="json")
+
+    final_topic = {
+        "topic": claim("Instrument operation"),
+        "description": claim("Operation and context"),
+    }
+    inventory = {"status": "complete", "items": [final_topic], "omissions": []}
+    responses["discovery_whole"]["major_topics"] = inventory
+    responses["discovery_synthesis"]["major_topics"] = inventory
+    responses["discovery_partition"]["observations"] = {
+        **inventory,
+        "items": [
+            {"topic": claim(label), "description": claim(label)}
+            for label in ("Tool", "Procedure")
+        ],
+    }
+    partition_topics = [
+        tasks.DocumentTopicObservationV2.model_validate_json(json.dumps(item))
+        for item in responses["discovery_partition"]["observations"]["items"]
+    ]
+    cues, _ = tasks.build_topic_observation_cues(partition_topics)
+    responses["discovery_rollup"] = {
+        "schema_version": tasks.DOCUMENT_TOPIC_ROLLUP_CONTRACT,
+        "rollup_id": "rollup_1",
+        "observations": [
+            {
+                "input_observation_ids": [cue.observation_id for cue in cues],
+                "topic": claim("Technical overview"),
+                "description": claim("Combined observations"),
+            }
+        ],
+    }
+    measured_rollups = []
+
+    def measure(request: GeneratorRequest) -> int:
+        prompt = request.messages[0].content
+        if "stage=discovery_rollup" in prompt:
+            measured_rollups.append(request)
+        if hierarchy and (
+            "stage=discovery_whole" in prompt
+            or (
+                "stage=discovery_synthesis" in prompt
+                and len(json.loads(request.messages[1].content)["topic_observations"])
+                > 1
+            )
+        ):
+            return 100_000
+        return _measure(request)
+
+    generator = _WorkflowGenerator(responses)
+    settings = _settings(
+        tmp_path, arm="lineage", generator=generator, measure_input_tokens=measure
+    )
+    result = run_semantic_profile_experiment(
+        parsed,
+        parsed_sha256=parsed_sha256,
+        seed=seed,
+        settings=settings,
+        strategy="tool_assisted" if hierarchy else "fixed",
+    )
+    navigation = next(
+        item
+        for item in result.task_results
+        if isinstance(item.task_input, tasks.NavigationTaskInputV2)
+    )
+    assert [cue.topic.value for cue in navigation.task_input.topic_observations] == [
+        "Instrument operation"
+    ]
+    if hierarchy:
+        rollups = [
+            req
+            for req in generator.requests
+            if "stage=discovery_rollup" in req.messages[0].content
+        ]
+        assert len(rollups) == 1
+        assert rollups[0] in measured_rollups
+        assert (
+            rollups[0].response_format["json_schema"]["name"]
+            == "DocumentTopicRollupResponseV2"
+        )
+
+    def identity(value: object) -> str:
+        return hashlib.sha256(
+            json.dumps(
+                value,
+                sort_keys=True,
+                separators=(",", ":"),
+                ensure_ascii=False,
+                allow_nan=False,
+            ).encode()
+        ).hexdigest()
+
+    submitted = [
+        (json.loads(req.messages[1].content)["schema_version"], req)
+        for req in generator.requests
+    ]
+    assert result.profile.provenance.prompt_sha256 == identity(
+        sorted({(stage, req.messages[0].content) for stage, req in submitted})
+    )
+    assert result.profile.provenance.response_schema_sha256 == identity(
+        sorted(
+            {
+                (
+                    stage,
+                    json.dumps(
+                        req.response_format["json_schema"]["schema"],
+                        sort_keys=True,
+                        separators=(",", ":"),
+                        ensure_ascii=False,
+                        allow_nan=False,
+                    ),
+                )
+                for stage, req in submitted
+            }
+        )
+    )
+
+    resumed_generator = _WorkflowGenerator(responses)
+    resumed = run_semantic_profile_experiment(
+        parsed,
+        parsed_sha256=parsed_sha256,
+        seed=seed,
+        settings=replace(settings, generator=resumed_generator),
+        strategy=result.strategy,
+    )
+    assert resumed_generator.requests == []
+    assert all(observation.cache_hit for observation in resumed.observations)
+    assert resumed.profile == result.profile
+
+
+def test_stage_ceiling_counts_tool_turns_across_resume(tmp_path: Path) -> None:
+    parsed = _parsed_document()
+    parsed_sha256, seed, responses = _workflow_responses(parsed)
+    generator = _WorkflowGenerator(responses, tool_first_discovery=True)
+    settings = _settings(tmp_path, arm="stage-ceiling", generator=generator)
+    settings = replace(
+        settings,
+        stage_call_ceilings={
+            stage: 1 for stage in settings.output_reservations_by_stage
+        },
+    )
+    for _ in range(2):
+        with pytest.raises(SemanticProfileExecutionError, match="budget is exhausted"):
+            run_semantic_profile_experiment(
+                parsed,
+                parsed_sha256=parsed_sha256,
+                seed=seed,
+                settings=settings,
+                strategy="tool_assisted",
+            )
+        assert len(generator.requests) == 1
+
+
+def test_navigation_batches_skip_rows_assigned_during_tool_expansion(
+    tmp_path: Path,
+) -> None:
+    parsed = _parsed_document()
+    parsed_sha256, seed, responses = _workflow_responses(parsed)
+
+    class NavigationGenerator(_WorkflowGenerator):
+        def generate(self, request: GeneratorRequest) -> GeneratorResponse:
+            if len(request.messages) == 2 and not self.requests:
+                self.requests.append(request)
+                return GeneratorResponse(
+                    content=json.dumps(
+                        {
+                            "turn": {
+                                "kind": "tool_request",
+                                "call_id": "rows",
+                                "action": {
+                                    "operation": "inspect_source_blocks",
+                                    "context_ids": ["ctx_2"],
+                                },
+                            },
+                        }
+                    ),
+                    finish_reason="stop",
+                )
+            return super().generate(request)
+
+    generator = NavigationGenerator(responses)
+
+    def measure(request: GeneratorRequest) -> int:
+        # Force separate planned row batches. The section's tool turn will
+        # acquire both rows before either planned row batch executes.
+        if len(json.loads(request.messages[1].content).get("source_rows", [])) > 1:
+            return 100_000
+        return _measure(request)
+
+    runner = _ArmRunner(
+        _settings(
+            tmp_path,
+            arm="navigation-rows",
+            generator=generator,
+            measure_input_tokens=measure,
+        ),
+        strategy="tool_assisted",
+        parsed=parsed,
+        parsed_sha256=parsed_sha256,
+        seed=seed,
+        sidecar=None,
+    )
+    rows = [
+        tasks.NavigationRowCueV2(
+            row_candidate_id=f"row_{i}",
+            context_id="ctx_2",
+            row_index=i,
+            roles=["table_of_contents"],
+            raw_row=f"Row {i}",
+        )
+        for i in range(1, 3)
+    ]
+    runner.row_cues = rows
+    assert runner.tool_source is not None
+    runner.tool_source.row_cues_by_context["ctx_2"] = rows
+    discovery = tasks.DocumentDiscoveryWholeResponseV2.model_validate_json(
+        json.dumps(responses["discovery_whole"])
+    )
+    results = runner._run_navigation(discovery)
+    assert len(generator.requests) == 2
+    assert len(results) == 1
+    assert [row.row_candidate_id for row in results[0].task_input.source_rows] == [
+        "row_1",
+        "row_2",
+    ]
+
+    previous_section = results[0].task_input.section_candidates[0]
+    section_request = semantic_profile_experiment._InspectSections(
+        operation="inspect_section_structure",
+        section_candidate_ids=[previous_section.section_candidate_id],
+    )
+    replay = _dispatch_tool(
+        section_request,
+        source=runner.tool_source,
+        stage_input=results[0].task_input,
+        already_assigned_term_ids=set(),
+        already_assigned_sections={previous_section.section_candidate_id},
+    )
+    assert replay["sections"] == []
