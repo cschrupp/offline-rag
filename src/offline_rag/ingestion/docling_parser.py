@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import hashlib
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from importlib.metadata import version as distribution_version
 from pathlib import Path
@@ -23,6 +25,15 @@ from offline_rag.domain.blocks import (
 from offline_rag.domain.documents import Document
 from offline_rag.ingestion.base import DocumentParseError
 from offline_rag.ingestion.docling_artifacts import require_docling_artifacts
+from offline_rag.ingestion.docling_structure import DoclingNativeStructureSidecarV1
+
+
+@dataclass(frozen=True)
+class DoclingNativeStructureParseResult:
+    """One parser result and its opt-in native-structure companion."""
+
+    parsed_document: ParsedDocument
+    sidecar: DoclingNativeStructureSidecarV1
 
 
 class DoclingPdfParser:
@@ -94,6 +105,75 @@ class DoclingPdfParser:
         document_id: str,
         content_hash: str,
     ) -> ParsedDocument:
+        parsed, _, _ = self._parse_document_with_native(
+            path,
+            document_id=document_id,
+            content_hash=content_hash,
+        )
+        return parsed
+
+    def parse_with_native_structure(
+        self,
+        path: Path,
+        *,
+        document_id: str,
+        content_hash: str,
+    ) -> DoclingNativeStructureParseResult:
+        """Capture native Docling data from the same conversion as ParsedDocument.
+
+        The expensive model checksum pass and native serialization are opt-in.
+        The ordinary ``parse`` entry point remains the production default.
+        """
+        from offline_rag.ingestion.docling_structure import (
+            build_docling_native_structure_sidecar,
+            fingerprint_docling_artifacts,
+        )
+
+        source_sha256 = self._file_sha256(path)
+        if source_sha256 != content_hash:
+            raise ValueError(
+                "source file checksum does not match the supplied identity"
+            )
+        artifact_root = require_docling_artifacts(self.artifacts_path)
+        model_artifacts_before = fingerprint_docling_artifacts(artifact_root)
+        parsed, docling_document, mapped_blocks = self._parse_document_with_native(
+            path,
+            document_id=document_id,
+            content_hash=content_hash,
+        )
+        if self._file_sha256(path) != source_sha256:
+            raise RuntimeError("source file changed during native structure capture")
+        model_artifacts_after = fingerprint_docling_artifacts(artifact_root)
+        if model_artifacts_before != model_artifacts_after:
+            raise RuntimeError("Docling model artifacts changed during native capture")
+        parsed_sha256 = hashlib.sha256(
+            parsed.model_dump_json().encode("utf-8")
+        ).hexdigest()
+        sidecar = build_docling_native_structure_sidecar(
+            docling_document=docling_document,
+            parsed=parsed,
+            parsed_sha256=parsed_sha256,
+            parser_stack=self.parser_stack_provenance(),
+            model_artifacts=model_artifacts_before,
+            parsed_block_ids_by_native_ref=mapped_blocks,
+        )
+        return DoclingNativeStructureParseResult(
+            parsed_document=parsed,
+            sidecar=sidecar,
+        )
+
+    @staticmethod
+    def _file_sha256(path: Path) -> str:
+        with Path(path).open("rb") as stream:
+            return hashlib.file_digest(stream, "sha256").hexdigest()
+
+    def _parse_document_with_native(
+        self,
+        path: Path,
+        *,
+        document_id: str,
+        content_hash: str,
+    ) -> tuple[ParsedDocument, object, dict[str, list[str]]]:
         # Docling reads the path directly. The supplied digest is the trusted
         # source identity in the product path.
         # Converter construction / artifact faults propagate as unexpected runtime
@@ -115,6 +195,7 @@ class DoclingPdfParser:
 
         blocks: list[ContentBlock] = []
         warnings: list[ParseWarning] = []
+        mapped_block_ids: dict[str, list[str]] = {}
         heading_stack: list[str] = []
         text_chars = 0
 
@@ -126,10 +207,12 @@ class DoclingPdfParser:
             if getattr(item, "prov", None):
                 try:
                     page_no = int(item.prov[0].page_no)
-                except (AttributeError, IndexError, TypeError, ValueError):
+                except AttributeError, IndexError, TypeError, ValueError:
                     page_no = None
 
-            locator = SourceLocator(page_number=page_no) if page_no is not None else None
+            locator = (
+                SourceLocator(page_number=page_no) if page_no is not None else None
+            )
 
             if label in {DocItemLabel.TITLE, DocItemLabel.SECTION_HEADER}:
                 text = item.text.strip() if getattr(item, "text", None) else ""
@@ -150,7 +233,11 @@ class DoclingPdfParser:
                         heading_stack.append(text)
                 content_type = ContentType.HEADING
                 body = text
-                metadata: dict = {"docling_label": str(label.value if hasattr(label, "value") else label)}
+                metadata: dict = {
+                    "docling_label": str(
+                        label.value if hasattr(label, "value") else label
+                    )
+                }
             elif label == DocItemLabel.LIST_ITEM:
                 text = item.text.strip() if getattr(item, "text", None) else ""
                 if not text:
@@ -168,7 +255,7 @@ class DoclingPdfParser:
             elif isinstance(item, TableItem) or label == DocItemLabel.TABLE:
                 try:
                     body = item.export_to_markdown(doc=docling_doc)
-                except (AttributeError, TypeError, ValueError, RuntimeError):
+                except AttributeError, TypeError, ValueError, RuntimeError:
                     body = getattr(item, "text", None) or " "
                 if not str(body).strip():
                     continue
@@ -196,7 +283,9 @@ class DoclingPdfParser:
                 content_type = ContentType.TEXT
                 body = str(text).strip()
                 metadata = {
-                    "docling_label": str(label.value if hasattr(label, "value") else label),
+                    "docling_label": str(
+                        label.value if hasattr(label, "value") else label
+                    ),
                 }
                 warnings.append(
                     ParseWarning(
@@ -210,19 +299,21 @@ class DoclingPdfParser:
             order = len(blocks)
             section_path = list(heading_stack)
             # Heading block's section_path includes itself.
-            blocks.append(
-                ContentBlock(
-                    id=block_id_from_parts(document_id, order, content_type.value, body),
-                    document_id=document_id,
-                    order=order,
-                    content_type=content_type,
-                    text=body,
-                    page_number=page_no,
-                    section_path=section_path,
-                    source_locator=locator,
-                    metadata=metadata,
-                )
+            block = ContentBlock(
+                id=block_id_from_parts(document_id, order, content_type.value, body),
+                document_id=document_id,
+                order=order,
+                content_type=content_type,
+                text=body,
+                page_number=page_no,
+                section_path=section_path,
+                source_locator=locator,
+                metadata=metadata,
             )
+            blocks.append(block)
+            native_ref = getattr(item, "self_ref", None)
+            if isinstance(native_ref, str) and native_ref:
+                mapped_block_ids.setdefault(native_ref, []).append(block.id)
 
         if text_chars < 40 and not self.ocr_enabled:
             warnings.append(
@@ -255,7 +346,7 @@ class DoclingPdfParser:
                 "parser_stack": stack_provenance,
             },
         )
-        return ParsedDocument(
+        parsed = ParsedDocument(
             document=document,
             blocks=blocks,
             parser_name=self.name,
@@ -268,3 +359,4 @@ class DoclingPdfParser:
                 "parser_stack": stack_provenance,
             },
         )
+        return parsed, docling_doc, mapped_block_ids

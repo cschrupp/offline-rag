@@ -1,0 +1,1001 @@
+"""Deterministic analysis over source-bound Docling structure.
+
+The return values in this module are transient analysis results, not another
+persisted profile format. Source cells and structure remain in the opt-in
+Docling sidecar; only literal evidence with verified block offsets is promoted
+to the existing SP01 domain objects.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+from collections import defaultdict
+from dataclasses import dataclass
+from itertools import pairwise
+from typing import Any, Literal
+
+from offline_rag.domain.blocks import ParsedDocument
+from offline_rag.ingestion.docling_structure import (
+    DoclingNativeStructureSidecarV1,
+    validate_docling_native_structure_sidecar,
+)
+from offline_rag.ingestion.semantic_profile_discovery import (
+    EvidenceLocatorV1,
+    IdentifierKind,
+    TermOccurrenceV1,
+    extract_deterministic_discovery_seed,
+)
+
+
+@dataclass(frozen=True)
+class LiteralTextMatch:
+    """Exact source-block match result for one literal string."""
+
+    status: Literal["exact", "ambiguous", "unmapped"]
+    locators: tuple[EvidenceLocatorV1, ...]
+
+
+@dataclass(frozen=True)
+class NativeCellObservation:
+    """One native table cell with geometry and exact parsed-text association."""
+
+    table_ref: str
+    row_start: int | None
+    row_end: int | None
+    column_start: int | None
+    column_end: int | None
+    row_span: int | None
+    column_span: int | None
+    column_header: bool
+    row_header: bool
+    text: str
+    bbox: dict[str, Any] | None
+    source_block_id: str | None
+    source_match: LiteralTextMatch
+
+
+@dataclass(frozen=True)
+class NativeTableObservation:
+    """One table as represented by Docling, without flattening its grid."""
+
+    native_ref: str
+    native_parent_ref: str | None
+    physical_pages: tuple[int, ...]
+    row_count: int
+    column_count: int
+    section_heading_refs: tuple[str, ...]
+    parsed_section_path: tuple[str, ...] | None
+    cells: tuple[NativeCellObservation, ...]
+
+
+@dataclass(frozen=True)
+class TableContinuationCandidate:
+    """Two adjacent compatible tables that may continue; never auto-joined."""
+
+    earlier_table_ref: str
+    later_table_ref: str
+    status: Literal["unresolved_candidate"]
+    reasons: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class NativeHeadingObservation:
+    """Native heading and its Docling hierarchy/provenance."""
+
+    native_ref: str
+    text: str
+    level: int | None
+    physical_pages: tuple[int, ...]
+    native_parent_ref: str | None
+    ancestor_heading_refs: tuple[str, ...]
+    source_block_id: str | None
+
+
+@dataclass(frozen=True)
+class NativeDocumentAnalysis:
+    """Reusable, source-bound structural observations."""
+
+    tables: tuple[NativeTableObservation, ...]
+    headings: tuple[NativeHeadingObservation, ...]
+    continuation_candidates: tuple[TableContinuationCandidate, ...]
+
+
+@dataclass(frozen=True)
+class ExplicitAbbreviationCandidate:
+    """A deterministic parenthetical definition candidate, not a verified sense."""
+
+    occurrence: TermOccurrenceV1
+    expansion: str
+    expansion_locator: EvidenceLocatorV1
+    contextual_section_path: tuple[str, ...]
+    derivation: Literal["schwartz_hearst_candidate"]
+
+
+@dataclass(frozen=True)
+class ContextualAbbreviationGroup:
+    """Exact-label/expansion observations grouped only within source context."""
+
+    group_id: str
+    observed_label: str
+    candidate_expansion: str
+    contextual_section_path: tuple[str, ...]
+    occurrences: tuple[ExplicitAbbreviationCandidate, ...]
+
+
+@dataclass(frozen=True)
+class MnemonicDictionaryCandidate:
+    """An unclassified row mapped by explicit table column headers."""
+
+    table_ref: str
+    source_block_id: str | None
+    physical_pages: tuple[int, ...]
+    parsed_section_path: tuple[str, ...] | None
+    row_index: int | None
+    identifier_candidate: str | None
+    description: str | None
+    acquisition_mode: str | None
+    applicability_status: Literal["explicit", "unknown", "ambiguous"]
+    cell_matches: tuple[tuple[str, LiteralTextMatch], ...]
+    status: Literal["candidate", "unresolved"]
+    unresolved_reason: (
+        Literal[
+            "cell_positions_unavailable",
+            "row_positions_unavailable",
+            "ambiguous_header_mapping",
+            "ambiguous_cell_mapping",
+            "unsupported_cell_span",
+            "source_text_not_exact",
+        ]
+        | None
+    ) = None
+
+
+@dataclass(frozen=True)
+class UnresolvedTermEvidencePackage:
+    """Existing SP02 model-input contract plus private host bindings."""
+
+    task_input: Any
+    candidate_id_to_occurrence_id: dict[str, str]
+    private_context_bindings: tuple[Any, ...]
+
+
+_PARENTHETICAL = re.compile(r"\(([^()]*)\)")
+_IDENTIFIER_PUNCTUATION = frozenset("&/.-")
+_DICTIONARY_IDENTIFIER_HEADERS = frozenset(
+    {"acronym", "identifier", "mnemonic", "parameter", "symbol", "curve"}
+)
+_DICTIONARY_DESCRIPTION_HEADERS = frozenset(
+    {"definition", "description", "meaning", "measurement", "property"}
+)
+_MODE_HEADERS = frozenset({"acquisition mode", "logging mode", "mode"})
+
+
+def _canonical_id(prefix: str, value: object) -> str:
+    payload = json.dumps(
+        value,
+        sort_keys=True,
+        separators=(",", ":"),
+        ensure_ascii=False,
+        allow_nan=False,
+    ).encode("utf-8")
+    return f"{prefix}_{hashlib.sha256(payload).hexdigest()}"
+
+
+def _plain_ref(value: object) -> str | None:
+    if isinstance(value, str):
+        return value
+    if isinstance(value, dict):
+        ref = value.get("cref") or value.get("self_ref")
+        return ref if isinstance(ref, str) else None
+    return None
+
+
+def _item_map(native: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    result: dict[str, dict[str, Any]] = {}
+    for collection_name in (
+        "texts",
+        "tables",
+        "pictures",
+        "key_value_items",
+        "form_items",
+        "field_regions",
+        "field_items",
+        "groups",
+    ):
+        collection = native.get(collection_name, [])
+        if not isinstance(collection, list):
+            raise TypeError(f"native {collection_name} must be a list")
+        for item in collection:
+            if not isinstance(item, dict):
+                raise TypeError("native document items must be objects")
+            ref = item.get("self_ref")
+            if isinstance(ref, str) and ref:
+                # A duplicate ref is not silently resolved; caller validation
+                # already records duplicate references as ambiguous.
+                result.setdefault(ref, item)
+    return result
+
+
+def _association_by_path(
+    sidecar: DoclingNativeStructureSidecarV1,
+) -> dict[str, Any]:
+    return {item.native_path: item for item in sidecar.associations}
+
+
+def _pages(item: dict[str, Any]) -> tuple[int, ...]:
+    pages: list[int] = []
+    provenance = item.get("prov", [])
+    if isinstance(provenance, list):
+        for entry in provenance:
+            if not isinstance(entry, dict):
+                continue
+            page = entry.get("page_no")
+            if isinstance(page, int) and not isinstance(page, bool) and page > 0:
+                pages.append(page)
+    return tuple(sorted(set(pages)))
+
+
+def _parent_ref(item: dict[str, Any]) -> str | None:
+    return _plain_ref(item.get("parent"))
+
+
+def _section_ancestors(
+    item: dict[str, Any],
+    item_by_ref: dict[str, dict[str, Any]],
+) -> tuple[str, ...]:
+    """Return section-heading refs only when Docling ancestry proves them."""
+    ancestors: list[str] = []
+    seen: set[str] = set()
+    ref = _parent_ref(item)
+    while ref and ref not in seen:
+        seen.add(ref)
+        parent = item_by_ref.get(ref)
+        if parent is None:
+            break
+        label = parent.get("label")
+        label_value = label.get("value") if isinstance(label, dict) else label
+        if label_value in {"section_header", "title"}:
+            ancestors.append(ref)
+        ref = _parent_ref(parent)
+    return tuple(reversed(ancestors))
+
+
+def find_exact_text_matches(
+    parsed: ParsedDocument,
+    *,
+    block_id: str,
+    literal: str,
+) -> LiteralTextMatch:
+    """Bind text only to exact, unique character spans in one parsed block."""
+    if not literal:
+        return LiteralTextMatch("unmapped", ())
+    block = next((item for item in parsed.blocks if item.id == block_id), None)
+    if block is None:
+        raise ValueError("source block does not belong to the ParsedDocument")
+    starts: list[int] = []
+    offset = 0
+    while True:
+        start = block.text.find(literal, offset)
+        if start < 0:
+            break
+        starts.append(start)
+        offset = start + 1
+    locators = tuple(
+        EvidenceLocatorV1(
+            block_id=block.id,
+            page_number=block.page_number,
+            char_start=start,
+            char_end=start + len(literal),
+        )
+        for start in starts
+    )
+    if len(locators) == 1:
+        return LiteralTextMatch("exact", locators)
+    if locators:
+        return LiteralTextMatch("ambiguous", locators)
+    return LiteralTextMatch("unmapped", ())
+
+
+def find_literal_occurrences(
+    parsed: ParsedDocument,
+    literal: str,
+) -> tuple[EvidenceLocatorV1, ...]:
+    """Return all exact source occurrences without spelling normalization."""
+    if not literal:
+        return ()
+    occurrences: list[EvidenceLocatorV1] = []
+    for block in parsed.blocks:
+        matches = find_exact_text_matches(parsed, block_id=block.id, literal=literal)
+        occurrences.extend(matches.locators)
+    return tuple(occurrences)
+
+
+def _cell_bbox(cell: dict[str, Any]) -> dict[str, Any] | None:
+    bbox = cell.get("bbox")
+    return bbox if isinstance(bbox, dict) else None
+
+
+def _native_cell_observations(
+    *,
+    table_ref: str,
+    table: dict[str, Any],
+    parsed_block_id: str | None,
+    parsed: ParsedDocument,
+    table_pages: tuple[int, ...],
+    table_row_count: int,
+    table_column_count: int,
+) -> tuple[NativeCellObservation, ...]:
+    data = table.get("data")
+    if not isinstance(data, dict):
+        return ()
+    cells = data.get("table_cells", [])
+    if not isinstance(cells, list):
+        raise TypeError("native table_data.table_cells must be a list")
+    block_by_id = {block.id: block for block in parsed.blocks}
+    block = block_by_id.get(parsed_block_id or "")
+    output: list[NativeCellObservation] = []
+    for cell in cells:
+        if not isinstance(cell, dict):
+            raise TypeError("native table cells must be objects")
+        text = cell.get("text", "")
+        if not isinstance(text, str):
+            raise TypeError("native table cell text must be a string")
+        start_row = cell.get("start_row_offset_idx")
+        end_row = cell.get("end_row_offset_idx")
+        start_col = cell.get("start_col_offset_idx")
+        end_col = cell.get("end_col_offset_idx")
+        row_span = cell.get("row_span")
+        col_span = cell.get("col_span")
+        column_header = cell.get("column_header", False)
+        row_header = cell.get("row_header", False)
+        if not isinstance(column_header, bool) or not isinstance(row_header, bool):
+            raise TypeError("native table header flags must be booleans")
+        numeric = (start_row, end_row, start_col, end_col, row_span, col_span)
+        if any(
+            value is not None
+            and (not isinstance(value, int) or isinstance(value, bool))
+            for value in numeric
+        ):
+            raise ValueError("native table cell offsets and spans must be integers")
+        if (start_row is None) != (end_row is None) or (start_col is None) != (
+            end_col is None
+        ):
+            raise ValueError("native table cell coordinate pairs must be complete")
+        known_offsets = [value for value in (start_row, start_col) if value is not None]
+        known_spans = [value for value in (row_span, col_span) if value is not None]
+        if any(value < 0 for value in known_offsets) or any(
+            value < 1 for value in known_spans
+        ):
+            raise ValueError("native table cell offsets and spans are invalid")
+        if (
+            start_row is not None and end_row is not None and end_row < start_row + 1
+        ) or (
+            start_col is not None and end_col is not None and end_col < start_col + 1
+        ):
+            raise ValueError("native table cell end offsets are invalid")
+        if (
+            start_row is not None
+            and end_row is not None
+            and row_span is not None
+            and row_span != end_row - start_row
+        ) or (
+            start_col is not None
+            and end_col is not None
+            and col_span is not None
+            and col_span != end_col - start_col
+        ):
+            raise ValueError("native table cell span disagrees with its offsets")
+        if (
+            end_row is not None
+            and end_row > table_row_count
+            or end_col is not None
+            and end_col > table_column_count
+        ):
+            raise ValueError("native table cell offsets exceed table dimensions")
+        if block is None or not text:
+            source_match = LiteralTextMatch("unmapped", ())
+        else:
+            source_match = find_exact_text_matches(
+                parsed, block_id=block.id, literal=text
+            )
+        output.append(
+            NativeCellObservation(
+                table_ref=table_ref,
+                row_start=start_row,
+                row_end=end_row,
+                column_start=start_col,
+                column_end=end_col,
+                row_span=row_span,
+                column_span=col_span,
+                column_header=column_header,
+                row_header=row_header,
+                text=text,
+                bbox=_cell_bbox(cell),
+                source_block_id=block.id if block is not None else None,
+                source_match=source_match,
+            )
+        )
+    # `table_pages` is accepted explicitly to document that cells do not get a
+    # guessed physical page when the native table spans multiple pages.
+    _ = table_pages
+    return tuple(output)
+
+
+def _header_row(cells: tuple[NativeCellObservation, ...]) -> tuple[str, ...]:
+    headers = [cell for cell in cells if cell.column_header]
+    if not headers or any(cell.column_start is None for cell in headers):
+        return ()
+    columns = [cell.column_start for cell in headers]
+    if len(columns) != len(set(columns)):
+        return ()
+    return tuple(
+        cell.text.strip().casefold()
+        for cell in sorted(headers, key=lambda item: item.column_start)
+    )
+
+
+def _continuation_candidates(
+    tables: tuple[NativeTableObservation, ...],
+) -> tuple[TableContinuationCandidate, ...]:
+    candidates: list[TableContinuationCandidate] = []
+    for earlier, later in pairwise(tables):
+        if not earlier.physical_pages or not later.physical_pages:
+            continue
+        reasons: list[str] = []
+        if later.physical_pages[0] == earlier.physical_pages[-1] + 1:
+            reasons.append("adjacent_physical_pages")
+        if earlier.column_count > 0 and earlier.column_count == later.column_count:
+            reasons.append("same_column_count")
+        earlier_header = _header_row(earlier.cells)
+        later_header = _header_row(later.cells)
+        if earlier_header and earlier_header == later_header:
+            reasons.append("matching_header_cells")
+        if len(reasons) >= 2:
+            candidates.append(
+                TableContinuationCandidate(
+                    earlier_table_ref=earlier.native_ref,
+                    later_table_ref=later.native_ref,
+                    status="unresolved_candidate",
+                    reasons=tuple(reasons),
+                )
+            )
+    return tuple(candidates)
+
+
+def analyze_native_document_structure(
+    sidecar: DoclingNativeStructureSidecarV1,
+    parsed: ParsedDocument,
+    *,
+    parsed_sha256: str,
+) -> NativeDocumentAnalysis:
+    """Expose tables/headings and unresolved continuation candidates."""
+    validate_docling_native_structure_sidecar(
+        sidecar, parsed, parsed_sha256=parsed_sha256
+    )
+    native = sidecar.native_document
+    item_by_ref = _item_map(native)
+    associations = _association_by_path(sidecar)
+    tables: list[NativeTableObservation] = []
+    native_tables = native.get("tables", [])
+    if not isinstance(native_tables, list):
+        raise TypeError("native tables must be a list")
+    for index, table in enumerate(native_tables):
+        if not isinstance(table, dict):
+            raise TypeError("native table entries must be objects")
+        table_ref = table.get("self_ref")
+        if not isinstance(table_ref, str) or not table_ref:
+            raise ValueError("native table is missing its self_ref")
+        association = associations[f"/tables/{index}"]
+        block_id = (
+            association.parsed_block_ids[0]
+            if association.status == "exact_block_bound"
+            else None
+        )
+        parsed_block = next(
+            (block for block in parsed.blocks if block.id == block_id), None
+        )
+        data = table.get("data") if isinstance(table.get("data"), dict) else {}
+        row_count = data.get("num_rows", 0)
+        column_count = data.get("num_cols", 0)
+        if (
+            not isinstance(row_count, int)
+            or isinstance(row_count, bool)
+            or not isinstance(column_count, int)
+            or isinstance(column_count, bool)
+            or row_count < 0
+            or column_count < 0
+        ):
+            raise TypeError("native table dimensions must be integers")
+        cells = _native_cell_observations(
+            table_ref=table_ref,
+            table=table,
+            parsed_block_id=block_id,
+            parsed=parsed,
+            table_pages=_pages(table),
+            table_row_count=row_count,
+            table_column_count=column_count,
+        )
+        tables.append(
+            NativeTableObservation(
+                native_ref=table_ref,
+                native_parent_ref=_parent_ref(table),
+                physical_pages=_pages(table),
+                row_count=row_count,
+                column_count=column_count,
+                section_heading_refs=_section_ancestors(table, item_by_ref),
+                parsed_section_path=(
+                    tuple(parsed_block.section_path)
+                    if parsed_block is not None
+                    else None
+                ),
+                cells=cells,
+            )
+        )
+
+    headings: list[NativeHeadingObservation] = []
+    native_texts = native.get("texts", [])
+    if not isinstance(native_texts, list):
+        raise TypeError("native texts must be a list")
+    for index, item in enumerate(native_texts):
+        if not isinstance(item, dict):
+            raise TypeError("native text entries must be objects")
+        label = item.get("label")
+        label_value = label.get("value") if isinstance(label, dict) else label
+        if label_value not in {"section_header", "title"}:
+            continue
+        text = item.get("text")
+        ref = item.get("self_ref")
+        if not isinstance(text, str) or not isinstance(ref, str):
+            continue
+        association = associations.get(f"/texts/{index}")
+        block_id = (
+            association.parsed_block_ids[0]
+            if association is not None and association.status == "exact_block_bound"
+            else None
+        )
+        level = item.get("level")
+        headings.append(
+            NativeHeadingObservation(
+                native_ref=ref,
+                text=text,
+                level=level
+                if isinstance(level, int) and not isinstance(level, bool)
+                else None,
+                physical_pages=_pages(item),
+                native_parent_ref=_parent_ref(item),
+                ancestor_heading_refs=_section_ancestors(item, item_by_ref),
+                source_block_id=block_id,
+            )
+        )
+    table_tuple = tuple(tables)
+    return NativeDocumentAnalysis(
+        tables=table_tuple,
+        headings=tuple(headings),
+        continuation_candidates=_continuation_candidates(table_tuple),
+    )
+
+
+def _find_long_form(prefix: str, short_form: str) -> tuple[str, int] | None:
+    """Apply the Schwartz-Hearst backward character alignment."""
+    short_chars = [
+        character.casefold() for character in short_form if character.isalnum()
+    ]
+    if len(short_chars) < 2:
+        return None
+    prefix_words = list(re.finditer(r"\b\w+\b", prefix))
+    if len(prefix_words) > len(short_chars):
+        prefix_start = prefix_words[-len(short_chars)].start()
+        matching_prefix = prefix[prefix_start:]
+    else:
+        matching_prefix = prefix
+    cursor = len(matching_prefix) - 1
+    matched_positions: list[int] = []
+    for wanted in reversed(short_chars):
+        while cursor >= 0 and matching_prefix[cursor].casefold() != wanted:
+            cursor -= 1
+        if cursor < 0:
+            return None
+        matched_positions.append(cursor)
+        cursor -= 1
+    earliest = min(matched_positions)
+    start = earliest
+    while start > 0 and not matching_prefix[start - 1].isspace():
+        start -= 1
+    expansion = matching_prefix[start:].strip()
+    if not expansion:
+        return None
+    # Require the leading short-form character to align to the first long-form
+    # word. This rejects loose suffixes such as "of NMR" -> "MR".
+    if expansion[0].casefold() != short_chars[0]:
+        return None
+    absolute_start = prefix.rfind(matching_prefix) + start
+    return expansion, absolute_start
+
+
+def extract_explicit_abbreviation_candidates(
+    parsed: ParsedDocument,
+) -> tuple[ExplicitAbbreviationCandidate, ...]:
+    """Find parenthetical abbreviation-definition candidates with exact spans.
+
+    This is a candidate extractor only. It does not classify every parenthetical
+    label as an acronym, resolve ambiguity, or assert technical correctness.
+    """
+    results: list[ExplicitAbbreviationCandidate] = []
+    seen: set[tuple[str, int, int, str]] = set()
+    for block in parsed.blocks:
+        for match in _PARENTHETICAL.finditer(block.text):
+            short_form = match.group(1).strip()
+            if not short_form or any(
+                not character.isalnum() and character not in _IDENTIFIER_PUNCTUATION
+                for character in short_form
+            ):
+                continue
+            # Parenthetical phrases are not short-form candidates. Punctuation
+            # inside identifiers remains allowed, but whitespace is not.
+            if any(character.isspace() for character in short_form):
+                continue
+            long_result = _find_long_form(block.text[: match.start()], short_form)
+            if long_result is None:
+                continue
+            expansion, expansion_start = long_result
+            expansion_end = expansion_start + len(expansion)
+            short_start = match.start(1) + (
+                len(match.group(1)) - len(match.group(1).lstrip())
+            )
+            short_end = short_start + len(short_form)
+            identity_key = (block.id, short_start, short_end, short_form)
+            if identity_key in seen:
+                continue
+            seen.add(identity_key)
+            occurrence_id = _canonical_id(
+                "termocc",
+                {
+                    "block_id": block.id,
+                    "start": short_start,
+                    "end": short_end,
+                    "spelling": short_form,
+                },
+            )
+            results.append(
+                ExplicitAbbreviationCandidate(
+                    occurrence=TermOccurrenceV1(
+                        occurrence_id=occurrence_id,
+                        observed_spelling=short_form,
+                        normalized_lookup_label=" ".join(short_form.casefold().split()),
+                        concept_id=None,
+                        sense_id=None,
+                        identifier_kind=IdentifierKind.UNCLASSIFIED_CANDIDATE,
+                        locator=EvidenceLocatorV1(
+                            block_id=block.id,
+                            page_number=block.page_number,
+                            char_start=short_start,
+                            char_end=short_end,
+                        ),
+                    ),
+                    expansion=expansion,
+                    expansion_locator=EvidenceLocatorV1(
+                        block_id=block.id,
+                        page_number=block.page_number,
+                        char_start=expansion_start,
+                        char_end=expansion_end,
+                    ),
+                    contextual_section_path=tuple(block.section_path),
+                    derivation="schwartz_hearst_candidate",
+                )
+            )
+    return tuple(results)
+
+
+def group_abbreviation_candidates(
+    candidates: tuple[ExplicitAbbreviationCandidate, ...],
+) -> tuple[ContextualAbbreviationGroup, ...]:
+    """Group exact spelling+expansion only within the same section context."""
+    grouped: dict[
+        tuple[str, str, tuple[str, ...]], list[ExplicitAbbreviationCandidate]
+    ] = defaultdict(list)
+    for candidate in candidates:
+        grouped[
+            (
+                candidate.occurrence.observed_spelling,
+                candidate.expansion,
+                candidate.contextual_section_path,
+            )
+        ].append(candidate)
+    result: list[ContextualAbbreviationGroup] = []
+    for (label, expansion, section_path), occurrences in sorted(grouped.items()):
+        unique = {item.occurrence.occurrence_id: item for item in occurrences}
+        ordered = tuple(
+            sorted(
+                unique.values(),
+                key=lambda item: (
+                    item.occurrence.locator.block_id,
+                    item.occurrence.locator.char_start or 0,
+                    item.occurrence.occurrence_id,
+                ),
+            )
+        )
+        result.append(
+            ContextualAbbreviationGroup(
+                group_id=_canonical_id(
+                    "termgroup",
+                    {
+                        "label": label,
+                        "expansion": expansion,
+                        "section_path": section_path,
+                    },
+                ),
+                observed_label=label,
+                candidate_expansion=expansion,
+                contextual_section_path=section_path,
+                occurrences=ordered,
+            )
+        )
+    return tuple(result)
+
+
+def _header_roles(text: str) -> set[str]:
+    tokens = set(re.findall(r"[a-z0-9]+", text.casefold()))
+    normalized = " ".join(text.casefold().split())
+    roles: set[str] = set()
+    if normalized in _MODE_HEADERS:
+        roles.add("mode")
+    if tokens & _DICTIONARY_IDENTIFIER_HEADERS:
+        roles.add("identifier")
+    if tokens & _DICTIONARY_DESCRIPTION_HEADERS:
+        roles.add("description")
+    return roles
+
+
+def extract_mnemonic_dictionary_candidates(
+    analysis: NativeDocumentAnalysis,
+) -> tuple[MnemonicDictionaryCandidate, ...]:
+    """Project rows with explicit identifier/description headers only.
+
+    Meaning and tool applicability are not inferred from proximity. A mode is
+    populated only when the row has an explicit acquisition-mode column.
+    """
+    output: list[MnemonicDictionaryCandidate] = []
+    for table in analysis.tables:
+        header_cells = [cell for cell in table.cells if cell.column_header]
+        roles_by_column: dict[str, list[int]] = defaultdict(list)
+        observed_header_roles: set[str] = set()
+        for cell in header_cells:
+            cell_roles = _header_roles(cell.text)
+            observed_header_roles.update(cell_roles)
+            if cell.column_start is None:
+                continue
+            for role in cell_roles:
+                roles_by_column[role].append(cell.column_start)
+        identifier_columns = sorted(set(roles_by_column.get("identifier", [])))
+        description_columns = sorted(set(roles_by_column.get("description", [])))
+        mode_columns = sorted(set(roles_by_column.get("mode", [])))
+        if not header_cells:
+            continue
+        if (
+            "identifier" not in observed_header_roles
+            and "description" not in observed_header_roles
+        ):
+            continue
+
+        def unresolved_table(
+            candidate_table: NativeTableObservation,
+            reason: Literal[
+                "cell_positions_unavailable",
+                "row_positions_unavailable",
+                "ambiguous_header_mapping",
+            ],
+        ) -> MnemonicDictionaryCandidate:
+            return MnemonicDictionaryCandidate(
+                table_ref=candidate_table.native_ref,
+                source_block_id=next(
+                    (
+                        cell.source_block_id
+                        for cell in candidate_table.cells
+                        if cell.source_block_id
+                    ),
+                    None,
+                ),
+                physical_pages=candidate_table.physical_pages,
+                parsed_section_path=candidate_table.parsed_section_path,
+                row_index=None,
+                identifier_candidate=None,
+                description=None,
+                acquisition_mode=None,
+                applicability_status="unknown",
+                cell_matches=tuple(
+                    (f"cell_{index}", cell.source_match)
+                    for index, cell in enumerate(candidate_table.cells)
+                ),
+                status="unresolved",
+                unresolved_reason=reason,
+            )
+
+        if any(
+            cell.row_start is None or cell.column_start is None for cell in table.cells
+        ):
+            output.append(unresolved_table(table, "cell_positions_unavailable"))
+            continue
+
+        ambiguous_mapping = (
+            len(identifier_columns) != 1
+            or len(description_columns) != 1
+            or identifier_columns == description_columns
+            or len(mode_columns) > 1
+        )
+        if len({cell.row_start for cell in header_cells}) != 1:
+            output.append(unresolved_table(table, "ambiguous_header_mapping"))
+            continue
+        row_indexes = sorted(
+            {
+                cell.row_start
+                for cell in table.cells
+                if not cell.column_header and cell.row_start is not None
+            }
+        )
+        if not row_indexes:
+            output.append(unresolved_table(table, "row_positions_unavailable"))
+            continue
+        for row_index in row_indexes:
+            row_cells = [cell for cell in table.cells if cell.row_start == row_index]
+            cells_by_column: dict[int, list[NativeCellObservation]] = defaultdict(list)
+            for cell in row_cells:
+                if cell.column_start is not None:
+                    cells_by_column[cell.column_start].append(cell)
+            ambiguous_cells = any(len(cells) > 1 for cells in cells_by_column.values())
+            cell_by_column = {
+                column: cells[0]
+                for column, cells in cells_by_column.items()
+                if len(cells) == 1
+            }
+            identifier = (
+                cell_by_column.get(identifier_columns[0])
+                if len(identifier_columns) == 1
+                else None
+            )
+            description = (
+                cell_by_column.get(description_columns[0])
+                if len(description_columns) == 1
+                else None
+            )
+            mode = (
+                cell_by_column.get(mode_columns[0]) if len(mode_columns) == 1 else None
+            )
+            valid_cells = all(
+                cell is None or cell.row_span == 1 and cell.column_span == 1
+                for cell in (identifier, description, mode)
+            )
+            source_text_exact = bool(
+                identifier
+                and description
+                and identifier.source_match.status == "exact"
+                and description.source_match.status == "exact"
+            )
+            status = (
+                "candidate"
+                if (
+                    not ambiguous_mapping
+                    and not ambiguous_cells
+                    and valid_cells
+                    and source_text_exact
+                )
+                else "unresolved"
+            )
+            applicability_status: Literal["explicit", "unknown", "ambiguous"]
+            if len(mode_columns) > 1:
+                applicability_status = "ambiguous"
+            elif (
+                mode is None
+                or not mode.text.strip()
+                or mode.source_match.status == "unmapped"
+            ):
+                applicability_status = "unknown"
+            elif mode.source_match.status == "ambiguous":
+                applicability_status = "ambiguous"
+            else:
+                applicability_status = "explicit"
+            matches = tuple(
+                (field_name, cell.source_match)
+                for field_name, cell in (
+                    ("identifier", identifier),
+                    ("description", description),
+                    ("mode", mode),
+                )
+                if cell is not None
+            )
+            output.append(
+                MnemonicDictionaryCandidate(
+                    table_ref=table.native_ref,
+                    source_block_id=(
+                        identifier.source_block_id
+                        if identifier is not None
+                        else (description.source_block_id if description else None)
+                    ),
+                    physical_pages=table.physical_pages,
+                    parsed_section_path=table.parsed_section_path,
+                    row_index=row_index,
+                    identifier_candidate=(
+                        identifier.text if identifier is not None else None
+                    ),
+                    description=description.text if description is not None else None,
+                    acquisition_mode=mode.text if mode is not None else None,
+                    applicability_status=applicability_status,
+                    cell_matches=matches,
+                    status=status,
+                    unresolved_reason=(
+                        "ambiguous_header_mapping"
+                        if ambiguous_mapping
+                        else "ambiguous_cell_mapping"
+                        if ambiguous_cells
+                        else "unsupported_cell_span"
+                        if not valid_cells
+                        else "source_text_not_exact"
+                        if not source_text_exact
+                        else None
+                    ),
+                )
+            )
+    return tuple(output)
+
+
+def unresolved_term_evidence_package(
+    parsed: ParsedDocument,
+    *,
+    parsed_sha256: str,
+    resolved_occurrence_ids: set[str],
+    partition_id: str = "part_1",
+) -> UnresolvedTermEvidencePackage:
+    """Reuse SP01 seed and SP02 model-input/binding contracts for unresolved cues."""
+    from offline_rag.ingestion.semantic_profile_tasks import (
+        TerminologyTaskInputV2,
+        build_compact_term_candidate_cues,
+    )
+
+    seed = extract_deterministic_discovery_seed(parsed, parsed_sha256=parsed_sha256)
+    cues, contexts, bindings, id_map = build_compact_term_candidate_cues(
+        parsed, seed, parsed_sha256=parsed_sha256
+    )
+    selected_cues = [
+        cue for cue in cues if id_map[cue.candidate_id] not in resolved_occurrence_ids
+    ]
+    needed_contexts = {cue.context_id for cue in selected_cues}
+    task_input = TerminologyTaskInputV2(
+        schema_version="semantic-source-terminology-task-input-v2",
+        partition_id=partition_id,
+        source_contexts=[
+            context for context in contexts if context.context_id in needed_contexts
+        ],
+        candidates=selected_cues,
+    )
+    selected_ids = {cue.candidate_id for cue in selected_cues}
+    return UnresolvedTermEvidencePackage(
+        task_input=task_input,
+        candidate_id_to_occurrence_id={
+            key: value for key, value in id_map.items() if key in selected_ids
+        },
+        private_context_bindings=tuple(
+            binding for binding in bindings if binding.context_id in needed_contexts
+        ),
+    )
+
+
+__all__ = [
+    "ContextualAbbreviationGroup",
+    "ExplicitAbbreviationCandidate",
+    "LiteralTextMatch",
+    "MnemonicDictionaryCandidate",
+    "NativeCellObservation",
+    "NativeDocumentAnalysis",
+    "NativeHeadingObservation",
+    "NativeTableObservation",
+    "TableContinuationCandidate",
+    "UnresolvedTermEvidencePackage",
+    "analyze_native_document_structure",
+    "extract_explicit_abbreviation_candidates",
+    "extract_mnemonic_dictionary_candidates",
+    "find_exact_text_matches",
+    "find_literal_occurrences",
+    "group_abbreviation_candidates",
+    "unresolved_term_evidence_package",
+]
