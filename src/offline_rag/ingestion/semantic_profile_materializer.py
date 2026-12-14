@@ -1802,6 +1802,14 @@ def materialize_semantic_discovery_profile(
     completed: set[str] = set()
     omitted: set[str] = set()
     discovery_omissions: list[InventoryOmissionV1] = []
+    discovery_omission_keys: set[bytes] = set()
+
+    def retain_discovery_omission(omission: InventoryOmissionV1) -> None:
+        key = _canonical(omission.model_dump(mode="json"))
+        if key not in discovery_omission_keys:
+            discovery_omission_keys.add(key)
+            discovery_omissions.append(omission)
+
     validated_topics: set[bytes] = set()
     topics: list[DocumentTopicObservationV2] = []
     partition_ids: set[str] = set()
@@ -1827,13 +1835,15 @@ def materialize_semantic_discovery_profile(
                 for omission in response.observations.omissions
                 for context_id in omission.source_context_ids
             )
-            discovery_omissions.extend(
-                InventoryOmissionV1(
-                    reason=omission.reason,
-                    evidence=_context_locators(omission.source_context_ids, bindings),
+            for omission in response.observations.omissions:
+                retain_discovery_omission(
+                    InventoryOmissionV1(
+                        reason=omission.reason,
+                        evidence=_context_locators(
+                            omission.source_context_ids, bindings
+                        ),
+                    )
                 )
-                for omission in response.observations.omissions
-            )
             topics.extend(response.observations.items)
             validated_topics.update(
                 _canonical(item.model_dump(mode="json"))
@@ -1889,9 +1899,26 @@ def materialize_semantic_discovery_profile(
                         "synthesis input differs from completed discovery lineage"
                     )
                 direct = verified(task.source_identity_contexts)
-                available = direct | tasks.task_references(task)[0]
-                if not available.issubset(inspected | direct):
+                topic_context_ids = {
+                    context_id
+                    for cue in task.topic_observations
+                    for context_id in (
+                        *cue.topic.evidence_context_ids,
+                        *cue.description.evidence_context_ids,
+                    )
+                }
+                available = direct | topic_context_ids
+                if not topic_context_ids.issubset(inspected | direct):
                     raise ValueError("synthesis evidence is outside inspected source")
+                for omission in task.omissions:
+                    retain_discovery_omission(
+                        InventoryOmissionV1(
+                            reason=omission.reason,
+                            evidence=_context_locators(
+                                omission.source_context_ids, bindings
+                            ),
+                        )
+                    )
             discovery = DiscoveryTaskBinding(
                 response,
                 tuple(canonical[key] for key in canonical if key in available),

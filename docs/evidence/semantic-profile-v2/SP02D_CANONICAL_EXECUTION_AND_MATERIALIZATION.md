@@ -118,3 +118,99 @@ SP02E remains gated pending independent review. G1 remains withheld.
 
 Qualification: 85 focused tests passed, including the integrated provider-free
 acceptance case. Ruff lint, formatting and Git whitespace checks passed.
+
+## SP02D acceptance and SP02E provider-free qualification
+
+SOL independently accepted SP02D C1–C7 and R1–R2 for the provider-free scope
+at `5e0bb40843c22ff07e55bc156857a73652d015ce`. The SP02E implementation below
+is a subsequent provider-free candidate, submitted for independent review.
+This addendum supersedes the earlier SP02E “gated” status only for deterministic
+implementation and fixture qualification. G1 remains withheld.
+
+### SP02E implementation
+
+`semantic_profile_experiment.py` is a thin one-document scheduler for two
+isolated strategies: fixed task inputs and bounded tool-assisted task turns.
+It reuses the accepted SP02 task builders, structural partition and aggregation
+planners, `execute_semantic_profile_task`, `_EnrichmentCheckpointStore`, and
+`materialize_semantic_discovery_profile`. It does not add a provider, executor,
+profile store, attempt ledger or general agent framework. The final normal
+stage response in both arms uses the same canonical task response model,
+validation and materializer. Strategy, source, deterministic seed, provider,
+model digest, configuration, tokenizer and arm identity bind checkpoint scope.
+
+Tool requests use the versioned `semantic-profile-tool-turn-v1` envelope and
+strict discriminated actions. The available read-only operations inspect
+already-authorized source blocks, supplied section candidates or verified
+native structure using host-issued handles. The host rejects unknown
+operations/handles, duplicate handles, extra fields, task-inappropriate
+operations and attempts to name paths or execute code. Each provider turn,
+including tool-request turns, uses the shared structured execution lifecycle
+and counts against one arm-level provider-call ceiling. The default is at most
+four tool requests per task, with an implementation hard cap of eight; each
+request has at most 16 handles and a serialized result ceiling of 96,000 bytes.
+The stage output reservation applies to every turn. Actual request history,
+including the tool result, is included in the next canonical request hash. A
+private interaction observation records hashes for the request, result and
+subsequent request that contains it.
+
+Cancellation before dispatch prevents local source access. The validated
+request remains checkpointed and can be replayed under a resumed, uncancelled
+run. Provider failures, invalid turns, budget exhaustion and cancellation do
+not create a profile from incomplete task results. Discovery omissions remain
+explicit through synthesis and materialization, including source blocks that
+cannot fit a partition. Rollup-only tasks use their canonical response schema
+because no tool operation applies to them.
+
+### Provider-free qualification
+
+The scripted-provider workflow exercised one complete fixed arm and one
+tool-assisted arm over the same synthetic parsed source and deterministic
+seed. It verified distinct arm/checkpoint identities and canonical materialized
+profiles; actual tool-result binding into the next request; strict rejection of
+unknown operations, handles and extra fields; per-task tool and shared provider
+call ceilings; context accounting including interaction history; cancellation
+before tool dispatch and safe checkpoint resumption; fixed checkpoint reuse;
+partial discovery status; explicit omissions for unfit discovery partitions;
+and canonical rollup response behavior.
+
+Five relevant suites passed: **77 passed** across SP02 execution, the new SP02E
+workflow, task contracts, discovery/materialization and source analysis. The
+Python 3.14 repository environment has no installed pytest module. The tests
+were run from a temporary Python 3.12-compatible copy because PEP 758 exception
+syntax in the project requires Python 3.14; the four changed Python/test files
+in that copy were byte-identical to this candidate. No repository source was
+rewritten for the test run. Ruff checks and formatting, Python 3.14 compilation
+of changed Python files, and `git diff --check` passed. No live provider call,
+source transmission, retrieval, reindex, workspace change, Gold Lab action or
+production activation occurred.
+
+### Proposed G1 development pilot — not authorized or executed
+
+The smallest useful live pilot is one fixed and one tool-assisted SP02 run on
+the same MReX Rev D source, deterministic seed, stage response contracts and
+selected provider/model. It is a development-feasibility comparison only; it
+cannot establish general semantic quality, model superiority or retrieval
+efficacy.
+
+| Binding | Proposed pilot value or precondition |
+| --- | --- |
+| Source PDF | `ECLI-MREX-20-00-001.pdf`, SHA-256 `006510a0fcbf13aece059ce7b50b34928e358531d9c4e7672607e7d8f83d941b` |
+| Parsed source | `parsed_6854b1153db4491d55e4729a05d97e219386a8b395e8d3f2c9d4a2233eb64833`, SHA-256 `fe121d271a1f4560316f9ad6a34f3decc9580cee50802299ce1e6638c9aabe1`; deterministic seed `spseed_04203f87cbf9ef801a318f3e0e234763c3737155b05466d4cf04d3227075c778` |
+| Optional native source observations | Existing verified Docling sidecar `docstruct_48b79153b520ecf8ab003ac5c2b55cd366fb4832e0243527988db0aa117b20c2`, if selected; the same sidecar and authorized handles are bound in both arms |
+| Provider/model | One exact provider, immutable model digest and configuration shared by both arms; arm IDs and checkpoint scopes remain distinct. The historical candidate was LAN OpenAI-compatible `http://192.168.2.140:8080/v1`, model `qwen4-35b-a3b-ud-q4_k_xl`, repository revision `unsloth/Qwen4-35B-A3B-GGUF@85a51187d937d87d799be9a10fa30732ee31432`. This is not a current endpoint/model-digest verification. No frontier API/runtime is selected. Reverify identities before any G1 request; do not silently substitute. |
+| Token measurement | Exact provider/model tokenizer and rendered chat-template counter for every complete request, including system/user messages, tool schemas, response JSON schema, interaction history, framing and safety margin. Fail closed if unavailable. Historical Qwen4 tokenizer artifacts are not currently verified available. |
+| Context/output | Reverify effective context; do not assume the historical 65,536-token limit. Existing output reservations: whole discovery 8,192; discovery partition 4,096; topic rollup 4,096; final synthesis 8,192; navigation 4,096; terminology 8,192 tokens. For every call, require exact measured input + stage output reservation + declared safety margin within context. |
+| Tool limits | At most four tool requests per eligible task by default (hard implementation ceiling eight), 16 handles per action, 96,000 serialized result bytes; only the three source-bound read-only operations above. Every tool-request generation is an ordinary charged provider call. |
+| Call ceiling | Before execution, freeze exact task/partition counts using the verified tokenizer. If there are `N0` tasks with no tool actions and `N1` tasks eligible for tools, cap the tool arm at `N0 + 5*N1` provider submissions with the default four tool requests plus one terminal response per eligible task; set the fixed-arm ceiling to its exact planned task count. Any stricter shared ceiling must be explicitly fixed before the first call. No implicit retries. |
+| Custody | Use the private source package at `/home/user/.local/share/seneca/qualifications/semantic-profile-v2/sp02-mrex-source-export-20261213`, whose manifest SHA-256 is `96f87e0c36bbd34f1f40df3435ba5d72697e2f5fe0c240b530cee93112c1a488`. Preserve source-derived requests, responses, checkpoints and profiles outside Git with existing private permissions; repository evidence contains identities and aggregate outcomes only. |
+| Assessment | Freeze the source-only reference using the existing private `reference_review_protocol.md` and `reference_audit_template.csv` before unblinding. Qualified reviewers assess source-supported discovery fields, topics, navigation, identifier occurrence/sense/expansion, omissions, conflicts, unknowns and provenance. Keep the supplied GPT-6.2 profile exploratory only, never as model input or reference truth. |
+
+Report per-arm exact provider/model/config/tokenizer identities, task and tool
+call counts, input/output usage when supplied, latency, cache/checkpoint reuse,
+coverage and omissions, schema/materialization results, and blinded source
+quality observations. Stop on identity or source-scope mismatch, unavailable
+exact token counting, context overflow, provider failure, invalid structured
+output, cancellation, or the frozen call ceiling. The source transmission,
+live inference and G1 execution gates remain closed; the historical model
+candidate and these proposed budgets are not authorization.

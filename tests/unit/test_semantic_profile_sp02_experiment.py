@@ -1,0 +1,681 @@
+"""Provider-free SP02 fixed versus bounded tool-assisted qualification."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from dataclasses import asdict, dataclass
+from pathlib import Path
+from typing import Any
+
+import pytest
+from pydantic import ValidationError
+from test_semantic_profile_sp02_execution import (
+    _materialization_inputs,
+    _measure,
+    _parsed_document,
+)
+
+from offline_rag.generation.protocol import GeneratorRequest, GeneratorResponse
+from offline_rag.ingestion import semantic_profile_experiment
+from offline_rag.ingestion import semantic_profile_tasks as tasks
+from offline_rag.ingestion.semantic_profile_discovery import (
+    DerivationMethod,
+    InventoryStatus,
+    ValueStatus,
+)
+from offline_rag.ingestion.semantic_profile_execution import (
+    SemanticProfileContextBudgetExceeded,
+    SemanticProfileExecutionCancelled,
+    SemanticProfileExecutionError,
+)
+from offline_rag.ingestion.semantic_profile_experiment import (
+    SemanticProfileWorkflowSettings,
+    _actions_for_task,
+    _ArmRunner,
+    _build_tool_source,
+    _dispatch_tool,
+    _InspectSourceBlocks,
+    _turn_model,
+    run_semantic_profile_experiment,
+)
+
+
+@dataclass
+class _WorkflowGenerator:
+    responses_by_stage: dict[str, dict[str, Any]]
+    tool_first_discovery: bool = False
+    repeat_tool_requests: bool = False
+    tool_context_id: str = "ctx_2"
+
+    def __post_init__(self) -> None:
+        self.requests: list[GeneratorRequest] = []
+        self.stage_calls: dict[str, int] = {}
+
+    def generate(self, request: GeneratorRequest) -> GeneratorResponse:
+        self.requests.append(request)
+        system_message = request.messages[0].content
+        stage = next(
+            name
+            for name in self.responses_by_stage
+            if f"stage={name}" in system_message
+        )
+        call_number = self.stage_calls.get(stage, 0) + 1
+        self.stage_calls[stage] = call_number
+        is_tool_schema = request.response_format["json_schema"]["name"].endswith(
+            "ToolTurnV1"
+        )
+        has_prior_turn = any(
+            message.role == "assistant" for message in request.messages[2:]
+        )
+        if (
+            stage == "discovery_whole"
+            and is_tool_schema
+            and (
+                (self.tool_first_discovery and not has_prior_turn)
+                or (self.repeat_tool_requests and call_number <= 2)
+            )
+        ):
+            payload = {
+                "turn": {
+                    "kind": "tool_request",
+                    "call_id": f"lookup-{call_number}",
+                    "action": {
+                        "operation": "inspect_source_blocks",
+                        "context_ids": [self.tool_context_id],
+                    },
+                }
+            }
+        else:
+            response = self.responses_by_stage[stage]
+            payload = (
+                {"turn": {"kind": "complete", "response": response}}
+                if is_tool_schema
+                else response
+            )
+        return GeneratorResponse(
+            content=json.dumps(payload, sort_keys=True, separators=(",", ":")),
+            usage={"prompt_tokens": 23, "completion_tokens": 11},
+            finish_reason="stop",
+            http_status=200,
+        )
+
+    def probe(self) -> Any:
+        raise AssertionError("SP02 comparison must not probe or call a provider")
+
+
+def _workflow_responses(parsed: Any) -> tuple[str, Any, dict[str, dict[str, Any]]]:
+    parsed_sha256, seed, discovery, navigation, terminology, _ = (
+        _materialization_inputs(parsed)
+    )
+    fields = discovery.response
+    whole = tasks.DocumentDiscoveryWholeResponseV2(
+        schema_version=tasks.DOCUMENT_DISCOVERY_WHOLE_RESPONSE_CONTRACT,
+        **fields.model_dump(mode="python"),
+    )
+    partition_inventory = tasks.TaskInventoryV2[tasks.DocumentTopicObservationV2](
+        status=fields.major_topics.status,
+        items=[
+            tasks.DocumentTopicObservationV2.model_validate(
+                item.model_dump(mode="python")
+            )
+            for item in fields.major_topics.items
+        ],
+        omissions=fields.major_topics.omissions,
+    )
+    partition = tasks.DocumentTopicPartitionResponseV2(
+        schema_version=tasks.DOCUMENT_TOPIC_PARTITION_CONTRACT,
+        partition_id="part_1",
+        observations=partition_inventory,
+    )
+    synthesis = tasks.DocumentDiscoverySynthesisResponseV2(
+        schema_version=tasks.DOCUMENT_DISCOVERY_SYNTHESIS_CONTRACT,
+        **fields.model_dump(mode="python"),
+    )
+    responses = {
+        "discovery_whole": whole.model_dump(mode="json"),
+        "discovery_partition": partition.model_dump(mode="json"),
+        "discovery_synthesis": synthesis.model_dump(mode="json"),
+        "navigation": navigation.response.model_dump(mode="json"),
+        "terminology": terminology.response.model_dump(mode="json"),
+    }
+    return parsed_sha256, seed, responses
+
+
+def _settings(
+    tmp_path: Path,
+    *,
+    arm: str,
+    generator: _WorkflowGenerator,
+    maximum_provider_calls: int = 24,
+    effective_context_tokens: int = 32_000,
+    cancelled=None,
+    maximum_tool_calls_per_task: int = 3,
+    measure_input_tokens=_measure,
+) -> SemanticProfileWorkflowSettings:
+    stages = (
+        "discovery_whole",
+        "discovery_partition",
+        "discovery_rollup",
+        "discovery_synthesis",
+        "navigation",
+        "terminology",
+    )
+    return SemanticProfileWorkflowSettings(
+        generator=generator,
+        checkpoint_root=tmp_path / "shared-checkpoints",
+        execution_identity={
+            "provider": "scripted-provider",
+            "model_digest": "sha256:" + "a" * 64,
+            "configuration_sha256": "b" * 64,
+            "arm": arm,
+        },
+        model="scripted-model",
+        tokenizer_identity="synthetic-byte-framing-v1",
+        effective_context_tokens=effective_context_tokens,
+        safety_margin_tokens=8,
+        maximum_provider_calls=maximum_provider_calls,
+        instructions_by_stage={
+            stage: f"stage={stage}; use source evidence only" for stage in stages
+        },
+        output_reservations_by_stage={stage: 128 for stage in stages},
+        measure_input_tokens=measure_input_tokens,
+        cancelled=cancelled,
+        maximum_tool_calls_per_task=maximum_tool_calls_per_task,
+    )
+
+
+def test_fixed_and_tool_assisted_workflows_materialize_isolated_profiles(
+    tmp_path: Path,
+) -> None:
+    parsed = _parsed_document("NMR instrument context and technical procedure.")
+    parsed_sha256, seed, responses = _workflow_responses(parsed)
+    fixed_generator = _WorkflowGenerator(responses)
+    fixed = run_semantic_profile_experiment(
+        parsed,
+        parsed_sha256=parsed_sha256,
+        seed=seed,
+        settings=_settings(tmp_path, arm="fixed-arm", generator=fixed_generator),
+        strategy="fixed",
+    )
+
+    tool_generator = _WorkflowGenerator(responses, tool_first_discovery=True)
+    assisted = run_semantic_profile_experiment(
+        parsed,
+        parsed_sha256=parsed_sha256,
+        seed=seed,
+        settings=_settings(tmp_path, arm="tool-arm", generator=tool_generator),
+        strategy="tool_assisted",
+    )
+
+    assert fixed.profile.source_identity == assisted.profile.source_identity
+    assert fixed.arm == "fixed-arm"
+    assert assisted.arm == "tool-arm"
+    assert fixed.checkpoint_scope_sha256 != assisted.checkpoint_scope_sha256
+    assert fixed.provider_attempt_count == len(fixed_generator.requests)
+    assert assisted.provider_attempt_count == len(tool_generator.requests)
+    assert len(fixed.task_results) >= 3
+    assert len(assisted.task_results) >= 3
+    assert assisted.tool_interactions[0].requested_handles == ("ctx_2",)
+    assert (
+        assisted.tool_interactions[0].request_sha256
+        == assisted.observations[0].request_sha256
+    )
+    assert (
+        assisted.tool_interactions[0].bound_request_sha256
+        == assisted.observations[1].request_sha256
+    )
+    assert assisted.tool_interactions[0].result_sha256
+    assert "NMR instrument context" in tool_generator.requests[1].messages[-1].content
+    first_request_sha256 = hashlib.sha256(
+        json.dumps(
+            asdict(tool_generator.requests[0]),
+            sort_keys=True,
+            separators=(",", ":"),
+            ensure_ascii=False,
+            allow_nan=False,
+        ).encode("utf-8")
+    ).hexdigest()
+    followup_request_sha256 = hashlib.sha256(
+        json.dumps(
+            asdict(tool_generator.requests[1]),
+            sort_keys=True,
+            separators=(",", ":"),
+            ensure_ascii=False,
+            allow_nan=False,
+        ).encode("utf-8")
+    ).hexdigest()
+    tool_result_sha256 = hashlib.sha256(
+        tool_generator.requests[1].messages[-1].content.encode("utf-8")
+    ).hexdigest()
+    assert assisted.tool_interactions[0].request_sha256 == first_request_sha256
+    assert assisted.tool_interactions[0].bound_request_sha256 == followup_request_sha256
+    assert assisted.tool_interactions[0].result_sha256 == tool_result_sha256
+    assert "ctx_2" in {
+        context.context_id
+        for context in assisted.task_results[0].task_input.source_contexts
+    }
+
+
+def test_tool_contract_rejects_unknown_operations_handles_and_extra_fields(
+    tmp_path: Path,
+) -> None:
+    parsed = _parsed_document("NMR instrument context.")
+    parsed_sha256, _, _ = _workflow_responses(parsed)
+    source = _build_tool_source(
+        parsed,
+        parsed_sha256,
+        sidecar=None,
+    )
+    request_model = _turn_model(
+        tasks.DocumentDiscoveryWholeResponseV2,
+        stage="probe",
+        actions=(_InspectSourceBlocks,),
+        allow_tool_request=True,
+    )
+    with pytest.raises(ValidationError):
+        request_model.model_validate(
+            {
+                "turn": {
+                    "kind": "tool_request",
+                    "call_id": "bad",
+                    "action": {"operation": "run_command", "command": "whoami"},
+                }
+            }
+        )
+    with pytest.raises(ValidationError):
+        request_model.model_validate(
+            {
+                "turn": {
+                    "kind": "tool_request",
+                    "call_id": "bad",
+                    "action": {
+                        "operation": "inspect_source_blocks",
+                        "context_ids": ["ctx_2"],
+                        "path": "/etc/passwd",
+                    },
+                },
+            }
+        )
+    with pytest.raises(ValueError, match="unknown source handle"):
+        _dispatch_tool(
+            _InspectSourceBlocks(
+                operation="inspect_source_blocks", context_ids=["ctx_999"]
+            ),
+            source=source,
+            stage_input=tasks.DocumentDiscoveryWholeTaskInputV2(
+                schema_version=tasks.DOCUMENT_DISCOVERY_WHOLE_INPUT_CONTRACT,
+                coverage_scope="complete_parsed_document",
+                source_contexts=list(source.contexts),
+            ),
+            already_assigned_term_ids=set(),
+        )
+    schema = request_model.model_json_schema()
+    assert schema["additionalProperties"] is False
+    assert "command" not in json.dumps(schema)
+
+
+def test_rollup_uses_canonical_response_without_inapplicable_tools(
+    tmp_path: Path,
+) -> None:
+    parsed = _parsed_document("NMR instrument context.")
+    parsed_sha256, seed, _ = _workflow_responses(parsed)
+    source = _build_tool_source(parsed, parsed_sha256, sidecar=None)
+    claim_a = tasks.ContextualClaimV2[str](
+        value="topic A",
+        status=ValueStatus.EXPLICIT_SOURCE,
+        evidence_context_ids=["ctx_2"],
+        derivation_method=DerivationMethod.SOURCE_QUOTE,
+    )
+    claim_b = tasks.ContextualClaimV2[str](
+        value="topic B",
+        status=ValueStatus.EXPLICIT_SOURCE,
+        evidence_context_ids=["ctx_2"],
+        derivation_method=DerivationMethod.SOURCE_QUOTE,
+    )
+    topic_cues, _ = tasks.build_topic_observation_cues(
+        [
+            tasks.DocumentTopicObservationV2(topic=claim_a, description=claim_a),
+            tasks.DocumentTopicObservationV2(topic=claim_b, description=claim_b),
+        ]
+    )
+    rollup_input = tasks.DocumentTopicRollupTaskInputV2(
+        schema_version=tasks.DOCUMENT_TOPIC_ROLLUP_INPUT_CONTRACT,
+        rollup_id="rollup_1",
+        topic_observations=topic_cues,
+    )
+    assert _actions_for_task(rollup_input, source) == ()
+    response = tasks.DocumentTopicRollupResponseV2(
+        schema_version=tasks.DOCUMENT_TOPIC_ROLLUP_CONTRACT,
+        rollup_id="rollup_1",
+        observations=[
+            tasks.TopicRollupObservationV2(
+                input_observation_ids=[item.observation_id for item in topic_cues],
+                topic=claim_a,
+                description=claim_a,
+            )
+        ],
+    )
+    generator = _WorkflowGenerator(
+        {"discovery_rollup": response.model_dump(mode="json")}
+    )
+    runner = _ArmRunner(
+        _settings(tmp_path, arm="tool-rollup-arm", generator=generator),
+        strategy="tool_assisted",
+        parsed=parsed,
+        parsed_sha256=parsed_sha256,
+        seed=seed,
+        sidecar=None,
+    )
+    result = runner._execute_with_tools(
+        rollup_input,
+        stage="discovery_rollup",
+        task_id="rollup-1",
+        tool_source=source,
+    )
+    assert result.response.rollup_id == "rollup_1"
+    assert generator.requests[0].response_format["json_schema"]["name"] == (
+        "DocumentTopicRollupResponseV2"
+    )
+
+
+def test_tool_call_ceiling_and_context_budget_fail_before_unbounded_execution(
+    tmp_path: Path,
+) -> None:
+    parsed = _parsed_document("NMR instrument context and technical procedure.")
+    parsed_sha256, seed, responses = _workflow_responses(parsed)
+    capped = _WorkflowGenerator(responses, repeat_tool_requests=True)
+    with pytest.raises(SemanticProfileExecutionError):
+        run_semantic_profile_experiment(
+            parsed,
+            parsed_sha256=parsed_sha256,
+            seed=seed,
+            settings=_settings(
+                tmp_path / "call-ceiling",
+                arm="call-ceiling-arm",
+                generator=capped,
+                maximum_provider_calls=1,
+            ),
+            strategy="tool_assisted",
+        )
+    assert len(capped.requests) == 1
+
+    tool_limited = _WorkflowGenerator(responses, repeat_tool_requests=True)
+    with pytest.raises(SemanticProfileExecutionError):
+        run_semantic_profile_experiment(
+            parsed,
+            parsed_sha256=parsed_sha256,
+            seed=seed,
+            settings=_settings(
+                tmp_path / "tool-ceiling",
+                arm="tool-ceiling-arm",
+                generator=tool_limited,
+                maximum_tool_calls_per_task=1,
+            ),
+            strategy="tool_assisted",
+        )
+    assert len(tool_limited.requests) == 2
+
+    context_limited = _WorkflowGenerator(responses)
+    with pytest.raises((SemanticProfileContextBudgetExceeded, ValueError)):
+        run_semantic_profile_experiment(
+            parsed,
+            parsed_sha256=parsed_sha256,
+            seed=seed,
+            settings=_settings(
+                tmp_path / "context-limit",
+                arm="context-limit-arm",
+                generator=context_limited,
+                effective_context_tokens=1,
+            ),
+            strategy="fixed",
+        )
+    assert context_limited.requests == []
+
+
+def test_tool_history_uses_the_shared_context_budget(tmp_path: Path) -> None:
+    parsed = _parsed_document("NMR instrument context and technical procedure.")
+    parsed_sha256, seed, responses = _workflow_responses(parsed)
+    generator = _WorkflowGenerator(responses, tool_first_discovery=True)
+
+    def measure_with_history(request: GeneratorRequest) -> int:
+        if len(request.messages) > 2:
+            return 100_000
+        return _measure(request)
+
+    with pytest.raises(SemanticProfileContextBudgetExceeded):
+        run_semantic_profile_experiment(
+            parsed,
+            parsed_sha256=parsed_sha256,
+            seed=seed,
+            settings=_settings(
+                tmp_path,
+                arm="history-budget-arm",
+                generator=generator,
+                measure_input_tokens=measure_with_history,
+            ),
+            strategy="tool_assisted",
+        )
+    assert len(generator.requests) == 1
+
+
+def test_tool_interaction_resumes_from_the_shared_checkpoint(tmp_path: Path) -> None:
+    parsed = _parsed_document("NMR instrument context and technical procedure.")
+    parsed_sha256, seed, responses = _workflow_responses(parsed)
+    first_generator = _WorkflowGenerator(responses, tool_first_discovery=True)
+    checks = iter((False, False, True))
+    first_settings = _settings(
+        tmp_path,
+        arm="resumable-tool-arm",
+        generator=first_generator,
+        cancelled=lambda: next(checks),
+    )
+    with pytest.raises(SemanticProfileExecutionCancelled):
+        run_semantic_profile_experiment(
+            parsed,
+            parsed_sha256=parsed_sha256,
+            seed=seed,
+            settings=first_settings,
+            strategy="tool_assisted",
+        )
+    assert len(first_generator.requests) == 1
+
+    resumed_generator = _WorkflowGenerator(responses, tool_first_discovery=True)
+    resumed = run_semantic_profile_experiment(
+        parsed,
+        parsed_sha256=parsed_sha256,
+        seed=seed,
+        settings=_settings(
+            tmp_path,
+            arm="resumable-tool-arm",
+            generator=resumed_generator,
+        ),
+        strategy="tool_assisted",
+    )
+
+    assert resumed.observations[0].cache_hit is True
+    assert resumed_generator.requests[0].messages[2].role == "assistant"
+    assert resumed.tool_interactions[0].bound_request_sha256 == (
+        resumed.observations[1].request_sha256
+    )
+    assert resumed.provider_attempt_count == len(resumed_generator.requests) + 1
+
+
+def test_cancellation_prevents_tool_dispatch_and_resumes_cached_turn(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    parsed = _parsed_document("NMR instrument context and technical procedure.")
+    parsed_sha256, seed, responses = _workflow_responses(parsed)
+    generator = _WorkflowGenerator(responses, tool_first_discovery=True)
+    dispatched: list[str] = []
+    canonical_dispatch = semantic_profile_experiment._dispatch_tool
+
+    def record_dispatch(*args: Any, **kwargs: Any) -> dict[str, Any]:
+        dispatched.append(args[0].operation)
+        return canonical_dispatch(*args, **kwargs)
+
+    monkeypatch.setattr(semantic_profile_experiment, "_dispatch_tool", record_dispatch)
+    cancellation_checks = iter((False, True))
+    with pytest.raises(SemanticProfileExecutionCancelled):
+        run_semantic_profile_experiment(
+            parsed,
+            parsed_sha256=parsed_sha256,
+            seed=seed,
+            settings=_settings(
+                tmp_path,
+                arm="cancel-before-tool-arm",
+                generator=generator,
+                cancelled=lambda: next(cancellation_checks),
+            ),
+            strategy="tool_assisted",
+        )
+    assert dispatched == []
+
+    resumed_generator = _WorkflowGenerator(responses, tool_first_discovery=True)
+    resumed = run_semantic_profile_experiment(
+        parsed,
+        parsed_sha256=parsed_sha256,
+        seed=seed,
+        settings=_settings(
+            tmp_path,
+            arm="cancel-before-tool-arm",
+            generator=resumed_generator,
+        ),
+        strategy="tool_assisted",
+    )
+    assert resumed.observations[0].cache_hit is True
+    assert dispatched == ["inspect_source_blocks"]
+    assert resumed.tool_interactions[0].requested_handles == ("ctx_2",)
+
+
+def test_cancellation_is_pre_submission_and_fixed_checkpoint_reuse_is_exact(
+    tmp_path: Path,
+) -> None:
+    parsed = _parsed_document("NMR instrument context and technical procedure.")
+    parsed_sha256, seed, responses = _workflow_responses(parsed)
+    cancelled_generator = _WorkflowGenerator(responses)
+    with pytest.raises(SemanticProfileExecutionCancelled):
+        run_semantic_profile_experiment(
+            parsed,
+            parsed_sha256=parsed_sha256,
+            seed=seed,
+            settings=_settings(
+                tmp_path,
+                arm="cancelled-arm",
+                generator=cancelled_generator,
+                cancelled=lambda: True,
+            ),
+            strategy="fixed",
+        )
+    assert cancelled_generator.requests == []
+
+    generator = _WorkflowGenerator(responses)
+    settings = _settings(tmp_path, arm="resumable-arm", generator=generator)
+    first = run_semantic_profile_experiment(
+        parsed,
+        parsed_sha256=parsed_sha256,
+        seed=seed,
+        settings=settings,
+        strategy="fixed",
+    )
+    second_generator = _WorkflowGenerator(responses)
+    second_settings = _settings(
+        tmp_path,
+        arm="resumable-arm",
+        generator=second_generator,
+    )
+    second = run_semantic_profile_experiment(
+        parsed,
+        parsed_sha256=parsed_sha256,
+        seed=seed,
+        settings=second_settings,
+        strategy="fixed",
+    )
+    assert second.profile.profile_id == first.profile.profile_id
+    assert second_generator.requests == []
+    assert all(item.cache_hit for item in second.observations)
+
+
+def test_partial_discovery_status_survives_canonical_materialization(
+    tmp_path: Path,
+) -> None:
+    parsed = _parsed_document("NMR instrument context and technical procedure.")
+    parsed_sha256, seed, responses = _workflow_responses(parsed)
+    whole = tasks.DocumentDiscoveryWholeResponseV2.model_validate_json(
+        json.dumps(responses["discovery_whole"])
+    )
+    whole = whole.model_copy(
+        update={
+            "major_topics": tasks.TaskInventoryV2(
+                status=InventoryStatus.PARTIAL,
+                items=[],
+                omissions=[
+                    tasks.TaskOmissionV2(
+                        reason="scripted fixture leaves a topic unresolved",
+                        source_context_ids=["ctx_2"],
+                    )
+                ],
+            )
+        }
+    )
+    responses["discovery_whole"] = whole.model_dump(mode="json")
+    generator = _WorkflowGenerator(responses)
+    result = run_semantic_profile_experiment(
+        parsed,
+        parsed_sha256=parsed_sha256,
+        seed=seed,
+        settings=_settings(tmp_path, arm="partial-arm", generator=generator),
+        strategy="fixed",
+    )
+    assert result.profile.discovery.major_topics.status is InventoryStatus.PARTIAL
+
+
+def test_unfit_discovery_partition_is_preserved_as_partial_coverage(
+    tmp_path: Path,
+) -> None:
+    parsed = _parsed_document("technical source description " * 1200)
+    parsed_sha256, seed, responses = _workflow_responses(parsed)
+
+    def measure_with_unfit_block(request: GeneratorRequest) -> int:
+        payload = json.loads(request.messages[1].content)
+        contexts = payload.get("source_contexts", ())
+        if any(len(item["source_text"]) > 1000 for item in contexts):
+            return 100_000
+        return _measure(request)
+
+    def remap_contexts(value: Any) -> Any:
+        if isinstance(value, str):
+            return "ctx_1" if value == "ctx_2" else value
+        if isinstance(value, list):
+            return [remap_contexts(item) for item in value]
+        if isinstance(value, dict):
+            return {key: remap_contexts(item) for key, item in value.items()}
+        return value
+
+    responses = remap_contexts(responses)
+    generator = _WorkflowGenerator(responses)
+    result = run_semantic_profile_experiment(
+        parsed,
+        parsed_sha256=parsed_sha256,
+        seed=seed,
+        settings=_settings(
+            tmp_path,
+            arm="unfit-block-arm",
+            generator=generator,
+            measure_input_tokens=measure_with_unfit_block,
+        ),
+        strategy="fixed",
+    )
+
+    discovery_coverage = next(
+        coverage
+        for coverage in result.profile.quality.coverage
+        if coverage.product == "discovery"
+    )
+    assert discovery_coverage.status is InventoryStatus.PARTIAL
+    assert discovery_coverage.omitted_source_block_ids == ["block_1"]
+    assert any(
+        omission.reason == "source block did not fit a discovery partition"
+        for omission in discovery_coverage.omissions
+    )

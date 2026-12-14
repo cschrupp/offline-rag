@@ -14,6 +14,7 @@ import re
 import time
 from collections.abc import Callable, Mapping
 from dataclasses import asdict, dataclass
+from itertools import pairwise
 from typing import Any
 
 from pydantic import BaseModel, ValidationError
@@ -71,13 +72,37 @@ class SemanticProfileTaskSpec:
     max_output_tokens: int
     execution_identity: Mapping[str, str]
     temperature: float = 0
+    response_model: type[BaseModel] | None = None
+    response_validator: Callable[[BaseModel], None] | None = None
+    response_validator_identity: str | None = None
+    additional_messages: tuple[ChatMessage, ...] = ()
 
 
 def build_task_request(spec: SemanticProfileTaskSpec) -> GeneratorRequest:
     """Render the same canonical request for planning and execution."""
-    response_model = _TASKS.get(type(spec.input_model))
-    if response_model is None:
+    stage_response_model = _TASKS.get(type(spec.input_model))
+    if stage_response_model is None:
         raise ValueError("unknown SP02 task contract")
+    response_model = spec.response_model or stage_response_model
+    if spec.response_model is not None and (
+        spec.response_validator is None or not spec.response_validator_identity
+    ):
+        raise ValueError("custom SP02 response models require an identified validator")
+    if spec.response_model is None and (
+        spec.response_validator is not None
+        or spec.response_validator_identity is not None
+    ):
+        raise ValueError("custom SP02 validators require a custom response model")
+    if spec.additional_messages:
+        roles = [message.role for message in spec.additional_messages]
+        if (
+            spec.response_model is None
+            or any(role not in {"assistant", "user"} for role in roles)
+            or roles[0] != "assistant"
+            or roles[-1] != "user"
+            or any(left == right for left, right in pairwise(roles))
+        ):
+            raise ValueError("SP02 interaction history must be a validated turn pair")
     if not spec.instructions.strip() or not spec.model or spec.max_output_tokens <= 0:
         raise ValueError(
             "SP02 instructions, model and positive output limit are required"
@@ -102,6 +127,7 @@ def build_task_request(spec: SemanticProfileTaskSpec) -> GeneratorRequest:
         messages=(
             ChatMessage("system", spec.instructions),
             ChatMessage("user", task_input.model_dump_json()),
+            *spec.additional_messages,
         ),
         model=spec.model,
         temperature=spec.temperature,
@@ -111,6 +137,70 @@ def build_task_request(spec: SemanticProfileTaskSpec) -> GeneratorRequest:
             "json_schema": {"name": schema["title"], "schema": schema, "strict": True},
         },
     )
+
+
+def response_model_for_task_input(task_input: BaseModel) -> type[BaseModel]:
+    """Return the canonical strict response model for one SP02 task input."""
+    response_model = _TASKS.get(type(task_input))
+    if response_model is None:
+        raise ValueError("unknown SP02 task contract")
+    return response_model
+
+
+def validate_semantic_profile_response(
+    task_input: BaseModel,
+    response: BaseModel,
+) -> None:
+    """Apply canonical task bindings to a parsed SP02 response."""
+    if type(task_input) not in _TASKS or not isinstance(
+        response, _TASKS[type(task_input)]
+    ):
+        raise ValueError("SP02 response type does not match its task input")
+    contexts, candidates = tasks.task_references(task_input)
+    tasks.validate_task_context_references(
+        response,
+        allowed_context_ids=contexts,
+        allowed_candidate_ids=candidates,
+    )
+    for field in ("partition_id", "rollup_id"):
+        if hasattr(task_input, field) and getattr(task_input, field) != getattr(
+            response, field
+        ):
+            raise ValueError("SP02 response task identity differs from the request")
+    if isinstance(response, tasks.NavigationTaskResponseV2):
+        sections = {
+            item.section_candidate_id
+            for item in getattr(task_input, "section_candidates", ())
+        }
+        decided = {
+            item.section_candidate_id
+            for item in (
+                *response.section_descriptions,
+                *response.omitted_section_descriptions,
+            )
+        }
+        if decided != sections:
+            raise ValueError("navigation response differs from supplied sections")
+        rows = {
+            item.row_candidate_id: item
+            for item in getattr(task_input, "source_rows", ())
+        }
+        for reference in response.source_navigation_references:
+            row = rows.get(reference.source_row_candidate_id)
+            if row is None or reference.label not in row.raw_row:
+                raise ValueError("navigation label is outside supplied rows")
+            if (
+                reference.printed_page_label is not None
+                and reference.printed_page_label not in row.raw_row
+            ):
+                raise ValueError("navigation page label is outside supplied rows")
+    if isinstance(response, tasks.DocumentTopicRollupResponseV2):
+        tasks.validate_topic_rollup_bindings(
+            response,
+            expected_rollup_id=task_input.rollup_id,
+            input_observations=task_input.topic_observations,
+            allowed_context_ids=contexts,
+        )
 
 
 @dataclass(frozen=True)
@@ -141,6 +231,7 @@ class SemanticProfileTaskResult:
     _input_json: str
     _response_json: str
     _input_type: type[BaseModel]
+    _response_type: type[BaseModel]
     model: str
     execution_identity: tuple[tuple[str, str], ...]
 
@@ -150,7 +241,7 @@ class SemanticProfileTaskResult:
 
     @property
     def response(self) -> BaseModel:
-        return _TASKS[self._input_type].model_validate_json(self._response_json)
+        return self._response_type.model_validate_json(self._response_json)
 
 
 def _canonical_bytes(value: object) -> bytes:
@@ -239,23 +330,17 @@ def execute_semantic_profile_task(
         raise ValueError("SP02 provider-call ceiling cannot be negative")
     request = build_task_request(spec)
     task_input = type(spec.input_model).model_validate_json(
-        request.messages[-1].content
+        spec.input_model.model_dump_json()
     )
-    response_model = _TASKS[type(task_input)]
+    canonical_response_model = response_model_for_task_input(task_input)
+    response_model = spec.response_model or canonical_response_model
     stage = str(task_input.schema_version)
-    contexts, candidates = tasks.task_references(task_input)
+    contexts, _ = tasks.task_references(task_input)
     if isinstance(task_input, tasks.TerminologyTaskInputV2):
         direct_contexts = {context.context_id for context in task_input.source_contexts}
         if contexts != direct_contexts:
             raise ValueError("terminology handles require supplied source context")
     # Sections and navigation rows use distinct handle fields.
-    sections = {
-        item.section_candidate_id
-        for item in getattr(task_input, "section_candidates", ())
-    }
-    rows = {
-        item.row_candidate_id: item for item in getattr(task_input, "source_rows", ())
-    }
     request_bytes = _canonical_bytes(asdict(request))
     input_tokens = measure_input_tokens(request)
     if _canonical_bytes(asdict(request)) != request_bytes:
@@ -278,6 +363,10 @@ def execute_semantic_profile_task(
                 "contract": SP02_TASK_CACHE_CONTRACT,
                 "task_id": spec.task_id,
                 "request": request_hash,
+                "response_validator_identity": (
+                    spec.response_validator_identity
+                    or "canonical-semantic-profile-response-v1"
+                ),
                 "execution": identity,
                 "tokenizer": tokenizer_identity,
                 "input_tokens": input_tokens,
@@ -289,42 +378,10 @@ def execute_semantic_profile_task(
 
     def validate_payload(payload: dict[str, Any]) -> BaseModel:
         parsed = response_model.model_validate_json(_canonical_bytes(payload))
-        tasks.validate_task_context_references(
-            parsed,
-            allowed_context_ids=contexts,
-            allowed_candidate_ids=candidates,
-        )
-        for field in ("partition_id", "rollup_id"):
-            if hasattr(task_input, field) and getattr(task_input, field) != getattr(
-                parsed, field
-            ):
-                raise ValueError("SP02 response task identity differs from the request")
-        if isinstance(parsed, tasks.NavigationTaskResponseV2):
-            decided = {
-                item.section_candidate_id
-                for item in (
-                    *parsed.section_descriptions,
-                    *parsed.omitted_section_descriptions,
-                )
-            }
-            if decided != sections:
-                raise ValueError("navigation response differs from supplied sections")
-            for reference in parsed.source_navigation_references:
-                row = rows.get(reference.source_row_candidate_id)
-                if row is None or reference.label not in row.raw_row:
-                    raise ValueError("navigation label is outside supplied rows")
-                if (
-                    reference.printed_page_label is not None
-                    and reference.printed_page_label not in row.raw_row
-                ):
-                    raise ValueError("navigation page label is outside supplied rows")
-        if isinstance(parsed, tasks.DocumentTopicRollupResponseV2):
-            tasks.validate_topic_rollup_bindings(
-                parsed,
-                expected_rollup_id=task_input.rollup_id,
-                input_observations=task_input.topic_observations,
-                allowed_context_ids=contexts,
-            )
+        if spec.response_validator is not None:
+            spec.response_validator(parsed)
+            return parsed
+        validate_semantic_profile_response(task_input, parsed)
         return parsed
 
     def result_from(
@@ -353,9 +410,10 @@ def execute_semantic_profile_task(
                 finish_reason=_safe_provider_label(usage.get("finish_reason")),
                 usage=_response_usage(usage),
             ),
-            request.messages[-1].content,
+            task_input.model_dump_json(),
             parsed.model_dump_json(),
             type(task_input),
+            response_model,
             request.model,
             tuple(sorted(identity.items())),
         )
@@ -383,6 +441,10 @@ def execute_semantic_profile_task(
             request_configuration_id=SP02_EXECUTION_CONTRACT,
             generation_contracts={
                 "execution_contract": SP02_EXECUTION_CONTRACT,
+                "response_validator_identity": (
+                    spec.response_validator_identity
+                    or "canonical-semantic-profile-response-v1"
+                ),
                 "tokenizer_identity": tokenizer_identity,
                 "request_sha256": request_hash,
                 "execution_identity_sha256": hashlib.sha256(
@@ -498,4 +560,6 @@ __all__ = [
     "SemanticProfileTaskSpec",
     "build_task_request",
     "execute_semantic_profile_task",
+    "response_model_for_task_input",
+    "validate_semantic_profile_response",
 ]
