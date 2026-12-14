@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from offline_rag.domain.types import NonEmptyStr, NonNegativeInt
 
@@ -27,6 +27,16 @@ class CorpusDocumentEntry(BaseModel):
     parsed_artifact_id: NonEmptyStr
     parse_config_hash: NonEmptyStr
     warnings_count: NonNegativeInt = 0
+    native_structure_sidecar_id: NonEmptyStr | None = None
+    native_structure_sidecar_hash: NonEmptyStr | None = None
+
+    @model_validator(mode="after")
+    def validate_native_structure_binding(self) -> CorpusDocumentEntry:
+        if (self.native_structure_sidecar_id is None) != (
+            self.native_structure_sidecar_hash is None
+        ):
+            raise ValueError("native structure identity and checksum must be paired")
+        return self
 
 
 class CorpusManifest(BaseModel):
@@ -62,6 +72,29 @@ class CorpusSourceEntry(BaseModel):
     block_count: NonNegativeInt
     processed_artifact_hash: NonEmptyStr
     warnings_count: NonNegativeInt = 0
+    native_structure_sidecar_id: NonEmptyStr | None = None
+    native_structure_sidecar_hash: NonEmptyStr | None = None
+    native_capture_receipt_id: NonEmptyStr | None = None
+    native_capture_receipt_hash: NonEmptyStr | None = None
+
+    @model_validator(mode="after")
+    def validate_native_structure_binding(self) -> CorpusSourceEntry:
+        if (self.native_structure_sidecar_id is None) != (
+            self.native_structure_sidecar_hash is None
+        ):
+            raise ValueError("native structure identity and checksum must be paired")
+        if (self.native_capture_receipt_id is None) != (
+            self.native_capture_receipt_hash is None
+        ):
+            raise ValueError(
+                "native capture receipt identity and checksum must be paired"
+            )
+        if (
+            self.native_capture_receipt_id is not None
+            and self.native_structure_sidecar_id is None
+        ):
+            raise ValueError("native capture receipt requires its sidecar binding")
+        return self
 
 
 class CorpusState(BaseModel):

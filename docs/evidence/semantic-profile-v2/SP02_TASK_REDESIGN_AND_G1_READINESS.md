@@ -1,6 +1,7 @@
 # SP02 — Task redesign and G1 readiness
 
-**Status:** deterministic contracts and planning helpers implemented; ready for independent review. G1 live execution remains withheld.
+**Original preparation status:** deterministic contracts and planning helpers implemented; ready for independent review. G1 live execution remains withheld.
+**Current disposition (2026-12-14):** SP02D provider-free canonical integration is implemented and deterministically qualified; see [SP02D closeout](SP02D_CANONICAL_EXECUTION_AND_MATERIALIZATION.md). This does not change G1's withheld status.
 **Base:** `f8c8d1ac11ddc3498e9533b673c9114b36709af9` on `research/ssc02-04`.
 **Authority:** SP01 accepted; this work implements the deterministic corrections authorized in the SP02 acceptance. It does not authorize inference or source transmission.
 

@@ -7,8 +7,14 @@ blocks, passage text, locators, or index identity.
 
 from __future__ import annotations
 
+import errno
 import hashlib
 import json
+import os
+import re
+import stat
+import time
+import uuid
 from pathlib import Path, PurePosixPath
 from typing import Annotated, Any, Literal
 
@@ -20,7 +26,6 @@ from offline_rag.ingestion.docling_artifacts import (
     ARTIFACT_MANIFEST_NAME,
     artifact_manifest_path,
 )
-from offline_rag.ingestion.io import atomic_write_text
 from offline_rag.ingestion.semantic_profile_discovery import (
     Sha256,
     SourceIdentityV1,
@@ -31,6 +36,7 @@ from offline_rag.ingestion.semantic_profile_discovery import (
 NATIVE_STRUCTURE_SIDECAR_CONTRACT = "docling-native-structure-sidecar-v1"
 NATIVE_STRUCTURE_CAPTURE_CONTRACT = "docling-document-native-dump-v1"
 DOCLING_ARTIFACT_TREE_CONTRACT = "docling-artifact-tree-sha256-v1"
+NATIVE_CAPTURE_RECEIPT_CONTRACT = "docling-native-capture-receipt-v1"
 
 NonEmptyStrictStr = Annotated[StrictStr, Field(min_length=1)]
 
@@ -134,6 +140,48 @@ class DoclingNativeStructureSidecarV1(StrictModel):
             raise ValueError("native element paths must be unique")
 
 
+class NativeStructureCaptureReceiptV1(StrictModel):
+    """Content-free timing and warning receipt for one native capture."""
+
+    schema_version: Literal[NATIVE_CAPTURE_RECEIPT_CONTRACT]
+    receipt_id: StrictStr = Field(pattern=r"^doccap_[a-f0-9]{64}$")
+    sidecar_id: StrictStr = Field(pattern=r"^docstruct_[a-f0-9]{64}$")
+    sidecar_sha256: Sha256
+    source_sha256: Sha256
+    parsed_sha256: Sha256
+    parse_config_hash: NonEmptyStrictStr
+    model_artifact_tree_sha256: Sha256
+    stage_durations_ms: dict[str, StrictInt]
+    conversion_warning_count: StrictInt = Field(ge=0)
+    conversion_warning_classes: dict[str, StrictInt]
+    table_markdown_fallback_count: StrictInt = Field(ge=0)
+    unsupported_label_count: StrictInt = Field(ge=0)
+
+    def model_post_init(self, __context: Any, /) -> None:
+        if any(value < 0 for value in self.stage_durations_ms.values()):
+            raise ValueError("capture timings cannot be negative")
+        if any(value < 0 for value in self.conversion_warning_classes.values()):
+            raise ValueError("warning counts cannot be negative")
+
+
+def native_capture_receipt_identity(
+    receipt: NativeStructureCaptureReceiptV1,
+) -> str:
+    """Return the receipt identity excluding its own ID."""
+    payload = receipt.model_dump(mode="json", exclude={"receipt_id"})
+    return f"doccap_{_canonical_sha256(payload)}"
+
+
+def seal_native_capture_receipt(
+    receipt: NativeStructureCaptureReceiptV1,
+) -> NativeStructureCaptureReceiptV1:
+    """Set the content identity for a capture receipt."""
+    placeholder = receipt.model_copy(update={"receipt_id": "doccap_" + "0" * 64})
+    return placeholder.model_copy(
+        update={"receipt_id": native_capture_receipt_identity(placeholder)}
+    )
+
+
 def _canonical_json_bytes(value: object) -> bytes:
     return json.dumps(
         value,
@@ -156,13 +204,83 @@ def _sha256_file(path: Path) -> str:
     return digest.hexdigest()
 
 
+def _open_artifact_root(root: Path) -> tuple[Path, int]:
+    """Open the caller-authorized artifact root without following later paths."""
+    candidate = Path(root).expanduser()
+    if candidate.is_symlink():
+        raise ValueError("native artifact root cannot be a symlink")
+    resolved = candidate.resolve(strict=True)
+    flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_CLOEXEC", 0)
+    descriptor = os.open(resolved, flags)
+    return resolved, descriptor
+
+
+def _read_regular_file_at(root_fd: int, filename: str) -> bytes:
+    """Read one non-symlink regular file relative to an already-open root."""
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0)
+    try:
+        descriptor = os.open(filename, flags, dir_fd=root_fd)
+    except OSError as exc:
+        if exc.errno in {errno.ELOOP, errno.ENOTDIR}:
+            raise ValueError("native artifact path is not a regular file") from exc
+        raise
+    try:
+        info = os.fstat(descriptor)
+        if not stat.S_ISREG(info.st_mode):
+            raise ValueError("native artifact must be a regular file")
+        chunks: list[bytes] = []
+        while chunk := os.read(descriptor, 1024 * 1024):
+            chunks.append(chunk)
+        return b"".join(chunks)
+    finally:
+        os.close(descriptor)
+
+
+def _publish_immutable_bytes_at(root_fd: int, filename: str, data: bytes) -> None:
+    """Publish a file without replacement, safely handling concurrent writers."""
+    temp_name = f".{filename}.{uuid.uuid4().hex}.tmp"
+    flags = (
+        os.O_WRONLY
+        | os.O_CREAT
+        | os.O_EXCL
+        | getattr(os, "O_NOFOLLOW", 0)
+        | getattr(os, "O_CLOEXEC", 0)
+    )
+    descriptor = os.open(temp_name, flags, 0o600, dir_fd=root_fd)
+    try:
+        with os.fdopen(descriptor, "wb", closefd=False) as stream:
+            stream.write(data)
+            stream.flush()
+            os.fsync(stream.fileno())
+        try:
+            os.link(
+                temp_name,
+                filename,
+                src_dir_fd=root_fd,
+                dst_dir_fd=root_fd,
+                follow_symlinks=False,
+            )
+        except FileExistsError:
+            return
+        os.fsync(root_fd)
+    finally:
+        os.close(descriptor)
+        try:
+            os.unlink(temp_name, dir_fd=root_fd)
+        except FileNotFoundError:
+            pass
+
+
 def fingerprint_docling_artifacts(artifacts_path: Path) -> DoclingModelArtifactsV1:
     """Hash all provisioned model files without following symlinks.
 
     This operation is intentionally performed only when native capture is
     explicitly requested. The normal PDF ingestion path does not hash models.
     """
-    root = Path(artifacts_path).expanduser().resolve(strict=True)
+    artifact_root = Path(artifacts_path).expanduser()
+    if artifact_root.is_symlink():
+        raise ValueError("Docling artifact root cannot be a symlink")
+    root = artifact_root.resolve(strict=True)
     manifest_path = artifact_manifest_path(root)
     if not manifest_path.is_file() or manifest_path.is_symlink():
         raise ValueError("Docling provisioning manifest is unavailable or unsafe")
@@ -299,6 +417,7 @@ def build_docling_native_structure_sidecar(
     parser_stack: dict[str, str | bool],
     model_artifacts: DoclingModelArtifactsV1,
     parsed_block_ids_by_native_ref: dict[str, list[str]],
+    timing_sink_ms: dict[str, int] | None = None,
 ) -> DoclingNativeStructureSidecarV1:
     """Create a source-bound sidecar from an already-produced Docling document."""
     parsed_bytes = parsed.model_dump_json().encode("utf-8")
@@ -307,12 +426,22 @@ def build_docling_native_structure_sidecar(
     if not parsed.parsed_artifact_id or not parsed.parse_config_hash:
         raise ValueError("parsed artifact identity and configuration are required")
 
+    serialization_started = time.perf_counter()
     native_document = docling_document.model_dump(mode="json")
+    if timing_sink_ms is not None:
+        timing_sink_ms["native_serialization"] = max(
+            0, int((time.perf_counter() - serialization_started) * 1000)
+        )
     if not isinstance(native_document, dict):
         raise TypeError("Docling native serialization must be an object")
+    crosswalk_started = time.perf_counter()
     associations = build_native_associations(
         native_document, parsed_block_ids_by_native_ref
     )
+    if timing_sink_ms is not None:
+        timing_sink_ms["crosswalk_construction"] = max(
+            0, int((time.perf_counter() - crosswalk_started) * 1000)
+        )
     block_ids = {block.id for block in parsed.blocks}
     if any(
         block_id not in block_ids
@@ -352,6 +481,7 @@ def validate_docling_native_structure_sidecar(
     parsed: ParsedDocument,
     *,
     parsed_sha256: str,
+    model_artifact_root: Path | None = None,
 ) -> None:
     """Verify sidecar identity, exact parsed binding, and association custody."""
     expected_source = source_identity_for_parsed(parsed, parsed_sha256=parsed_sha256)
@@ -359,6 +489,30 @@ def validate_docling_native_structure_sidecar(
         raise ValueError(
             "native structure source identity does not match parsed source"
         )
+    if (
+        sidecar.parser_stack.parser_name != parsed.parser_name
+        or sidecar.parser_stack.parser_version != parsed.parser_version
+        or sidecar.parser_stack.parse_config_hash != parsed.parse_config_hash
+    ):
+        raise ValueError("native structure parser stack does not match parsed source")
+    parsed_stack = parsed.metadata.get("parser_stack")
+    if parsed_stack is None:
+        parsed_stack = parsed.document.metadata.get("parser_stack")
+    if not isinstance(parsed_stack, dict):
+        raise TypeError("parsed artifact does not retain its parser stack")
+    expected_stack = {
+        "backend_identity": sidecar.parser_stack.backend_identity,
+        "docling_version": sidecar.parser_stack.docling_version,
+        "docling_core_version": sidecar.parser_stack.docling_core_version,
+        "docling_parse_version": sidecar.parser_stack.docling_parse_version,
+        "ocr_enabled": sidecar.parser_stack.ocr_enabled,
+    }
+    if any(parsed_stack.get(key) != value for key, value in expected_stack.items()):
+        raise ValueError("native structure parser stack is inconsistent")
+    if model_artifact_root is not None:
+        current_artifacts = fingerprint_docling_artifacts(model_artifact_root)
+        if current_artifacts != sidecar.model_artifacts:
+            raise ValueError("native structure model artifacts are stale")
     parsed_bytes = parsed.model_dump_json().encode("utf-8")
     if hashlib.sha256(parsed_bytes).hexdigest() != parsed_sha256:
         raise ValueError("parsed checksum does not match the supplied parsed artifact")
@@ -391,33 +545,47 @@ def write_docling_native_structure_sidecar(
     parsed: ParsedDocument,
     *,
     parsed_sha256: str,
+    timing_sink_ms: dict[str, int] | None = None,
 ) -> tuple[Path, str]:
     """Atomically preserve an immutable sidecar in caller-selected custody."""
+    validation_started = time.perf_counter()
     validate_docling_native_structure_sidecar(
         sidecar, parsed, parsed_sha256=parsed_sha256
     )
-    destination_root = Path(root).expanduser().resolve()
-    destination = destination_root / f"{sidecar.sidecar_id}.json"
+    if timing_sink_ms is not None:
+        timing_sink_ms["sidecar_validation"] = max(
+            0, int((time.perf_counter() - validation_started) * 1000)
+        )
+    serialization_started = time.perf_counter()
     payload = sidecar.model_dump_json()
-    digest = artifact_bytes_hash(payload.encode("utf-8"))
-    if destination.is_symlink():
-        raise ValueError("native sidecar destination cannot be a symlink")
-    if destination.exists():
-        existing = destination.read_bytes()
+    data = payload.encode("utf-8")
+    digest = artifact_bytes_hash(data)
+    if timing_sink_ms is not None:
+        timing_sink_ms["sidecar_artifact_serialization"] = max(
+            0, int((time.perf_counter() - serialization_started) * 1000)
+        )
+    destination_root = Path(root).expanduser()
+    destination_root.mkdir(parents=True, exist_ok=True)
+    resolved_root, root_fd = _open_artifact_root(destination_root)
+    filename = f"{sidecar.sidecar_id}.json"
+    try:
+        publication_started = time.perf_counter()
+        try:
+            _publish_immutable_bytes_at(root_fd, filename, data)
+        except FileExistsError:
+            pass
+        existing = _read_regular_file_at(root_fd, filename)
         if artifact_bytes_hash(existing) != digest:
             raise RuntimeError(
                 "immutable native structure sidecar path has different bytes"
             )
-        return destination, digest
-    atomic_write_text(destination, payload)
-    if (
-        not destination.is_file()
-        or artifact_bytes_hash(destination.read_bytes()) != digest
-    ):
-        raise RuntimeError(
-            "native structure sidecar publication failed integrity check"
-        )
-    return destination, digest
+        if timing_sink_ms is not None:
+            timing_sink_ms["sidecar_publication"] = max(
+                0, int((time.perf_counter() - publication_started) * 1000)
+            )
+        return resolved_root / filename, digest
+    finally:
+        os.close(root_fd)
 
 
 def load_docling_native_structure_sidecar(
@@ -426,25 +594,98 @@ def load_docling_native_structure_sidecar(
     parsed: ParsedDocument,
     *,
     parsed_sha256: str,
+    model_artifact_root: Path | None = None,
 ) -> DoclingNativeStructureSidecarV1:
     """Load an exact sidecar ID and verify it against its immutable parsed source."""
-    if (
-        not sidecar_id.startswith("docstruct_")
-        or "/" in sidecar_id
-        or "\\" in sidecar_id
-    ):
+    if re.fullmatch(r"docstruct_[a-f0-9]{64}", sidecar_id) is None:
         raise ValueError("invalid native structure sidecar ID")
-    path = Path(root).expanduser().resolve() / f"{sidecar_id}.json"
-    if path.is_symlink():
-        raise ValueError("native sidecar cannot be loaded through a symlink")
-    sidecar = DoclingNativeStructureSidecarV1.model_validate_json(
-        path.read_text(encoding="utf-8")
-    )
+    _, root_fd = _open_artifact_root(Path(root))
+    filename = f"{sidecar_id}.json"
+    try:
+        data = _read_regular_file_at(root_fd, filename)
+    finally:
+        os.close(root_fd)
+    sidecar = DoclingNativeStructureSidecarV1.model_validate_json(data)
     if sidecar.sidecar_id != sidecar_id:
         raise ValueError(
             "native structure sidecar filename does not match its identity"
         )
     validate_docling_native_structure_sidecar(
-        sidecar, parsed, parsed_sha256=parsed_sha256
+        sidecar,
+        parsed,
+        parsed_sha256=parsed_sha256,
+        model_artifact_root=model_artifact_root,
     )
     return sidecar
+
+
+def write_native_capture_receipt(
+    root: Path,
+    receipt: NativeStructureCaptureReceiptV1,
+    sidecar: DoclingNativeStructureSidecarV1,
+) -> tuple[Path, str]:
+    """Persist immutable, content-free capture telemetry beside parsed custody."""
+    if receipt.receipt_id != native_capture_receipt_identity(receipt):
+        raise ValueError("native capture receipt identity is invalid")
+    sidecar_bytes = sidecar.model_dump_json().encode("utf-8")
+    if receipt.sidecar_id != sidecar.sidecar_id:
+        raise ValueError("native capture receipt references another sidecar")
+    if receipt.sidecar_sha256 != hashlib.sha256(sidecar_bytes).hexdigest():
+        raise ValueError("native capture receipt sidecar checksum is invalid")
+    if receipt.source_sha256 != sidecar.source_identity.source_sha256:
+        raise ValueError("native capture receipt source checksum is invalid")
+    if receipt.parsed_sha256 != sidecar.source_identity.parsed_sha256:
+        raise ValueError("native capture receipt parsed checksum is invalid")
+    if receipt.parse_config_hash != sidecar.parser_stack.parse_config_hash:
+        raise ValueError("native capture receipt parse configuration is invalid")
+    if receipt.model_artifact_tree_sha256 != sidecar.model_artifacts.tree_sha256:
+        raise ValueError("native capture receipt model identity is invalid")
+
+    destination_root = Path(root).expanduser()
+    destination_root.mkdir(parents=True, exist_ok=True)
+    resolved_root, root_fd = _open_artifact_root(destination_root)
+    filename = f"{receipt.receipt_id}.capture.json"
+    data = receipt.model_dump_json().encode("utf-8")
+    digest = artifact_bytes_hash(data)
+    try:
+        try:
+            _publish_immutable_bytes_at(root_fd, filename, data)
+        except FileExistsError:
+            pass
+        existing = _read_regular_file_at(root_fd, filename)
+        if artifact_bytes_hash(existing) != digest:
+            raise RuntimeError("immutable native capture receipt conflicts")
+        return resolved_root / filename, digest
+    finally:
+        os.close(root_fd)
+
+
+def load_native_capture_receipt(
+    root: Path,
+    receipt_id: str,
+    sidecar: DoclingNativeStructureSidecarV1,
+) -> NativeStructureCaptureReceiptV1:
+    """Load a receipt and verify its identity and exact sidecar binding."""
+    if re.fullmatch(r"doccap_[a-f0-9]{64}", receipt_id) is None:
+        raise ValueError("invalid native capture receipt ID")
+    _, root_fd = _open_artifact_root(Path(root))
+    filename = f"{receipt_id}.capture.json"
+    try:
+        data = _read_regular_file_at(root_fd, filename)
+    finally:
+        os.close(root_fd)
+    receipt = NativeStructureCaptureReceiptV1.model_validate_json(data)
+    if receipt.receipt_id != receipt_id:
+        raise ValueError("native capture receipt filename does not match identity")
+    sidecar_bytes = sidecar.model_dump_json().encode("utf-8")
+    if (
+        receipt.receipt_id != native_capture_receipt_identity(receipt)
+        or receipt.sidecar_id != sidecar.sidecar_id
+        or receipt.sidecar_sha256 != hashlib.sha256(sidecar_bytes).hexdigest()
+        or receipt.source_sha256 != sidecar.source_identity.source_sha256
+        or receipt.parsed_sha256 != sidecar.source_identity.parsed_sha256
+        or receipt.parse_config_hash != sidecar.parser_stack.parse_config_hash
+        or receipt.model_artifact_tree_sha256 != sidecar.model_artifacts.tree_sha256
+    ):
+        raise ValueError("native capture receipt binding is invalid")
+    return receipt

@@ -85,6 +85,12 @@ No dependency was added. pdfplumber and pypdf remain isolated SP02B comparators;
 
 The terminology reference is a bounded development challenge, not source-wide semantic qualification. The frozen Appendix B reference checks page/table/row/cell counts and known continuation spans; it is not a complete cell transcription. Table/cell accuracy beyond literal association is not established. No representative non-MReX native capture was run in SP02C. No model-assisted term classification has been qualified.
 
-## Next boundary
+## Historical next boundary and later completion
 
-SP02D should remain a narrow integration qualification: preserve the optional sidecar through the existing ingestion/artifact custody seams, verify loading and source binding for representative documents, and capture warning/fallback telemetry. It should not add a general document model, merge tables automatically, activate semantic enrichment, or change existing ParsedDocument/passage/index identities. Any capture outside the one authorized MReX source requires its existing source authority. G1, model execution, source transmission, retrieval, reindexing, workspace mutation, Gold Lab operation, production activation and changes to frozen experiments remain unauthorized.
+At the time this SP02C report was written, SP02D had not yet been executed.
+The authorized provider-free integration is now recorded in
+[SP02D canonical execution and materialization](SP02D_CANONICAL_EXECUTION_AND_MATERIALIZATION.md).
+This later completion does not upgrade SP02C's terminology or semantic-quality
+qualification and does not authorize G1.
+
+SP02D followed the narrow boundary specified here: it preserved the optional sidecar through existing ingestion/artifact custody seams, verified loading and source binding using synthetic fixtures, and captured content-free warning/fallback telemetry. It added no general document model, automatic table merge, semantic enrichment activation, or change to existing ParsedDocument/passage/index identities. No additional source was captured. G1, model execution, source transmission, retrieval, reindexing, workspace mutation, Gold Lab operation, production activation and changes to frozen experiments remain unauthorized.

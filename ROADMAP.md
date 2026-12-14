@@ -619,7 +619,7 @@ justifies conditional orchestration.
 
 ### SSC01–SSC05 — Semantic source catalog and corpus-aware retrieval
 
-**Status:** SSC01 COMPLETE / SSC02–SSC04 IMPLEMENTATION AUTHORIZED ON THE RESEARCH BRANCH / SP01 DETERMINISTIC CONTRACT ACCEPTED / SP02 PREPARATION IN PROGRESS / G1 LIVE EXECUTION WITHHELD / SSC05 PLANNED
+**Status:** SSC01 COMPLETE / SP01 DETERMINISTIC CONTRACT ACCEPTED / SP02D PROVIDER-FREE IMPLEMENTATION COMPLETE ON THE RESEARCH BRANCH / SP02E TOOL-ASSISTED HARNESS PROPOSED / G1 LIVE EXECUTION WITHHELD / SSC05 PLANNED
 **Beads:** `seneca-4ip`, discovered from `seneca-cw2` and `seneca-8yh`
 **Scope:** [`docs/SEMANTIC_SOURCE_CATALOG.md`](docs/SEMANTIC_SOURCE_CATALOG.md)
 
@@ -633,6 +633,15 @@ authorized deterministic research-branch work. G1 live model execution and
 source transmission, retrieval replay, corpus reingestion, index changes,
 production setting changes, recovery activation and GraphRAG remain gated or
 unauthorized.
+
+SP02D integrates optional Docling-native structure custody and the shared
+provider-neutral SP02 task executor/materializer with canonical ingestion and
+SP01 profile contracts. Deterministic qualification is recorded in
+[`SP02D_CANONICAL_EXECUTION_AND_MATERIALIZATION.md`](docs/evidence/semantic-profile-v2/SP02D_CANONICAL_EXECUTION_AND_MATERIALIZATION.md).
+This is not source-based model-quality qualification and does not authorize G1.
+The recommended next experiment is a bounded one-document SP02E harness that
+uses the same executor and materializer for fixed and read-only tool-assisted
+task strategies.
 
 **Integration milestone — replace the legacy opt-in enrichment path:** after
 the discovery-first Semantic Profile v2 replacement has passed its separately

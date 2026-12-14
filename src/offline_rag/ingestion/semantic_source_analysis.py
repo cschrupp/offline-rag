@@ -39,8 +39,9 @@ class LiteralTextMatch:
 
 @dataclass(frozen=True)
 class NativeCellObservation:
-    """One native table cell with geometry and exact parsed-text association."""
+    """One native cell with separate grid, block, and literal-span bindings."""
 
+    structural_cell_id: str
     table_ref: str
     row_start: int | None
     row_end: int | None
@@ -53,7 +54,20 @@ class NativeCellObservation:
     text: str
     bbox: dict[str, Any] | None
     source_block_id: str | None
+    block_binding_status: Literal["exact_block_bound", "ambiguous", "unmapped"]
+    cell_position_status: Literal["available", "unavailable"]
     source_match: LiteralTextMatch
+
+
+@dataclass(frozen=True)
+class ContextualHeadingEvidence:
+    """A native heading related to a table, without inferred applicability."""
+
+    native_ref: str
+    text: str
+    source_block_id: str | None
+    physical_pages: tuple[int, ...]
+    block_binding_status: Literal["exact_block_bound", "ambiguous", "unmapped"]
 
 
 @dataclass(frozen=True)
@@ -66,7 +80,9 @@ class NativeTableObservation:
     row_count: int
     column_count: int
     section_heading_refs: tuple[str, ...]
+    section_heading_evidence: tuple[ContextualHeadingEvidence, ...]
     parsed_section_path: tuple[str, ...] | None
+    block_binding_status: Literal["exact_block_bound", "ambiguous", "unmapped"]
     cells: tuple[NativeCellObservation, ...]
 
 
@@ -137,6 +153,11 @@ class MnemonicDictionaryCandidate:
     description: str | None
     acquisition_mode: str | None
     applicability_status: Literal["explicit", "unknown", "ambiguous"]
+    block_binding_status: Literal["exact_block_bound", "ambiguous", "unmapped"]
+    cell_association_status: Literal["available", "unavailable", "ambiguous"]
+    literal_span_status: Literal["exact", "ambiguous", "unmapped"]
+    section_heading_evidence: tuple[ContextualHeadingEvidence, ...]
+    continuation_candidates: tuple[TableContinuationCandidate, ...]
     cell_matches: tuple[tuple[str, LiteralTextMatch], ...]
     status: Literal["candidate", "unresolved"]
     unresolved_reason: (
@@ -159,6 +180,10 @@ class UnresolvedTermEvidencePackage:
     task_input: Any
     candidate_id_to_occurrence_id: dict[str, str]
     private_context_bindings: tuple[Any, ...]
+    expected_source_block_count: int
+    inspected_source_block_ids: tuple[str, ...]
+    omitted_source_block_ids: tuple[str, ...]
+    candidate_context_block_ids: tuple[str, ...]
 
 
 _PARENTHETICAL = re.compile(r"\(([^()]*)\)")
@@ -170,6 +195,7 @@ _DICTIONARY_DESCRIPTION_HEADERS = frozenset(
     {"definition", "description", "meaning", "measurement", "property"}
 )
 _MODE_HEADERS = frozenset({"acquisition mode", "logging mode", "mode"})
+_IDENTIFIER_CONNECTORS = frozenset("-/.&")
 
 
 def _canonical_id(prefix: str, value: object) -> str:
@@ -302,7 +328,7 @@ def find_literal_occurrences(
     parsed: ParsedDocument,
     literal: str,
 ) -> tuple[EvidenceLocatorV1, ...]:
-    """Return all exact source occurrences without spelling normalization."""
+    """Return literal substring matches; this is not identifier-token search."""
     if not literal:
         return ()
     occurrences: list[EvidenceLocatorV1] = []
@@ -310,6 +336,116 @@ def find_literal_occurrences(
         matches = find_exact_text_matches(parsed, block_id=block.id, literal=literal)
         occurrences.extend(matches.locators)
     return tuple(occurrences)
+
+
+@dataclass(frozen=True)
+class IdentifierOccurrenceMatch:
+    """A complete identifier token with the source's exact character span."""
+
+    locator: EvidenceLocatorV1
+    match_mode: Literal["exact", "casefold_whitespace"]
+
+
+def _is_identifier_connector_part(
+    text: str, boundary_index: int, *, direction: Literal["left", "right"]
+) -> bool:
+    """Treat punctuation as identifier syntax only when it joins token text."""
+    if boundary_index < 0 or boundary_index >= len(text):
+        return False
+    character = text[boundary_index]
+    if character.isalnum() or character == "_":
+        return True
+    if character not in _IDENTIFIER_CONNECTORS:
+        return False
+    adjacent_index = boundary_index + 1 if direction == "right" else boundary_index - 1
+    return 0 <= adjacent_index < len(text) and (
+        text[adjacent_index].isalnum() or text[adjacent_index] == "_"
+    )
+
+
+def _fold_with_source_offsets(text: str) -> tuple[str, list[int], list[int]]:
+    """Case-fold and collapse whitespace while retaining source offsets."""
+    folded: list[str] = []
+    starts: list[int] = []
+    ends: list[int] = []
+    for index, character in enumerate(text):
+        value = character.casefold()
+        for folded_character in value:
+            normalized = " " if folded_character.isspace() else folded_character
+            if normalized == " " and folded and folded[-1] == " ":
+                ends[-1] = index + 1
+                continue
+            folded.append(normalized)
+            starts.append(index)
+            ends.append(index + 1)
+    left = 0
+    right = len(folded)
+    while left < right and folded[left] == " ":
+        left += 1
+    while right > left and folded[right - 1] == " ":
+        right -= 1
+    return "".join(folded[left:right]), starts[left:right], ends[left:right]
+
+
+def find_identifier_occurrences(
+    parsed: ParsedDocument,
+    identifier: str,
+    *,
+    match_mode: Literal["exact", "casefold_whitespace"] = "exact",
+) -> tuple[IdentifierOccurrenceMatch, ...]:
+    """Find complete identifier tokens without accepting prefix collisions.
+
+    Exact mode preserves case and whitespace. ``casefold_whitespace`` provides
+    only case-folding and whitespace collapse; it does not invent spelling
+    aliases or remove identifier punctuation. Returned spans always identify
+    the literal source spelling.
+    """
+    if not identifier or not identifier.strip():
+        return ()
+    if match_mode not in {"exact", "casefold_whitespace"}:
+        raise ValueError("unsupported identifier matching contract")
+
+    matches: list[IdentifierOccurrenceMatch] = []
+    query = " ".join(identifier.split())
+    if match_mode == "casefold_whitespace":
+        query = query.casefold()
+    for block in parsed.blocks:
+        if match_mode == "exact":
+            source = block.text
+            starts = list(range(len(source)))
+            ends = [index + 1 for index in range(len(source))]
+            needle = query
+        else:
+            source, starts, ends = _fold_with_source_offsets(block.text)
+            needle = query
+        search_offset = 0
+        while True:
+            found = source.find(needle, search_offset)
+            if found < 0:
+                break
+            folded_end = found + len(needle)
+            source_start = starts[found]
+            source_end = ends[folded_end - 1]
+            left_is_part = _is_identifier_connector_part(
+                block.text, source_start - 1, direction="left"
+            )
+            right_is_part = _is_identifier_connector_part(
+                block.text, source_end, direction="right"
+            )
+            if not left_is_part and not right_is_part:
+                matches.append(
+                    IdentifierOccurrenceMatch(
+                        locator=EvidenceLocatorV1(
+                            block_id=block.id,
+                            page_number=block.page_number,
+                            char_start=source_start,
+                            char_end=source_end,
+                        ),
+                        match_mode=match_mode,
+                    )
+                )
+            search_offset = found + 1
+    return tuple(matches)
 
 
 def _cell_bbox(cell: dict[str, Any]) -> dict[str, Any] | None:
@@ -322,6 +458,7 @@ def _native_cell_observations(
     table_ref: str,
     table: dict[str, Any],
     parsed_block_id: str | None,
+    block_binding_status: Literal["exact_block_bound", "ambiguous", "unmapped"],
     parsed: ParsedDocument,
     table_pages: tuple[int, ...],
     table_row_count: int,
@@ -336,7 +473,7 @@ def _native_cell_observations(
     block_by_id = {block.id: block for block in parsed.blocks}
     block = block_by_id.get(parsed_block_id or "")
     output: list[NativeCellObservation] = []
-    for cell in cells:
+    for cell_index, cell in enumerate(cells, start=1):
         if not isinstance(cell, dict):
             raise TypeError("native table cells must be objects")
         text = cell.get("text", "")
@@ -402,6 +539,7 @@ def _native_cell_observations(
             )
         output.append(
             NativeCellObservation(
+                structural_cell_id=f"{table_ref}/cell_{cell_index}",
                 table_ref=table_ref,
                 row_start=start_row,
                 row_end=end_row,
@@ -414,6 +552,12 @@ def _native_cell_observations(
                 text=text,
                 bbox=_cell_bbox(cell),
                 source_block_id=block.id if block is not None else None,
+                block_binding_status=block_binding_status,
+                cell_position_status=(
+                    "available"
+                    if start_row is not None and start_col is not None
+                    else "unavailable"
+                ),
                 source_match=source_match,
             )
         )
@@ -512,6 +656,7 @@ def analyze_native_document_structure(
             table_ref=table_ref,
             table=table,
             parsed_block_id=block_id,
+            block_binding_status=association.status,
             parsed=parsed,
             table_pages=_pages(table),
             table_row_count=row_count,
@@ -525,11 +670,13 @@ def analyze_native_document_structure(
                 row_count=row_count,
                 column_count=column_count,
                 section_heading_refs=_section_ancestors(table, item_by_ref),
+                section_heading_evidence=(),
                 parsed_section_path=(
                     tuple(parsed_block.section_path)
                     if parsed_block is not None
                     else None
                 ),
+                block_binding_status=association.status,
                 cells=cells,
             )
         )
@@ -569,11 +716,35 @@ def analyze_native_document_structure(
                 source_block_id=block_id,
             )
         )
-    table_tuple = tuple(tables)
+    headings_by_ref = {heading.native_ref: heading for heading in headings}
+    table_tuple = tuple(
+        NativeTableObservation(
+            **{
+                **table.__dict__,
+                "section_heading_evidence": tuple(
+                    ContextualHeadingEvidence(
+                        native_ref=heading.native_ref,
+                        text=heading.text,
+                        source_block_id=heading.source_block_id,
+                        physical_pages=heading.physical_pages,
+                        block_binding_status=(
+                            "exact_block_bound"
+                            if heading.source_block_id is not None
+                            else "unmapped"
+                        ),
+                    )
+                    for ref in table.section_heading_refs
+                    if (heading := headings_by_ref.get(ref)) is not None
+                ),
+            }
+        )
+        for table in tables
+    )
+    continuations = _continuation_candidates(table_tuple)
     return NativeDocumentAnalysis(
         tables=table_tuple,
         headings=tuple(headings),
-        continuation_candidates=_continuation_candidates(table_tuple),
+        continuation_candidates=continuations,
     )
 
 
@@ -804,6 +975,16 @@ def extract_mnemonic_dictionary_candidates(
                 description=None,
                 acquisition_mode=None,
                 applicability_status="unknown",
+                block_binding_status=candidate_table.block_binding_status,
+                cell_association_status="unavailable",
+                literal_span_status="unmapped",
+                section_heading_evidence=candidate_table.section_heading_evidence,
+                continuation_candidates=tuple(
+                    item
+                    for item in analysis.continuation_candidates
+                    if candidate_table.native_ref
+                    in {item.earlier_table_ref, item.later_table_ref}
+                ),
                 cell_matches=tuple(
                     (f"cell_{index}", cell.source_match)
                     for index, cell in enumerate(candidate_table.cells)
@@ -866,11 +1047,11 @@ def extract_mnemonic_dictionary_candidates(
                 cell is None or cell.row_span == 1 and cell.column_span == 1
                 for cell in (identifier, description, mode)
             )
-            source_text_exact = bool(
+            source_text_bound = bool(
                 identifier
                 and description
-                and identifier.source_match.status == "exact"
-                and description.source_match.status == "exact"
+                and identifier.source_match.status != "unmapped"
+                and description.source_match.status != "unmapped"
             )
             status = (
                 "candidate"
@@ -878,7 +1059,8 @@ def extract_mnemonic_dictionary_candidates(
                     not ambiguous_mapping
                     and not ambiguous_cells
                     and valid_cells
-                    and source_text_exact
+                    and source_text_bound
+                    and table.block_binding_status == "exact_block_bound"
                 )
                 else "unresolved"
             )
@@ -904,6 +1086,32 @@ def extract_mnemonic_dictionary_candidates(
                 )
                 if cell is not None
             )
+            span_statuses = {
+                cell.source_match.status
+                for cell in (identifier, description, mode)
+                if cell is not None
+            }
+            literal_span_status: Literal["exact", "ambiguous", "unmapped"]
+            if "unmapped" in span_statuses:
+                literal_span_status = "unmapped"
+            elif "ambiguous" in span_statuses:
+                literal_span_status = "ambiguous"
+            else:
+                literal_span_status = "exact"
+            position_statuses = {
+                cell.cell_position_status
+                for cell in (identifier, description, mode)
+                if cell is not None
+            }
+            cell_association_status: Literal[
+                "available", "unavailable", "ambiguous"
+            ] = (
+                "ambiguous"
+                if ambiguous_cells or ambiguous_mapping
+                else "available"
+                if position_statuses == {"available"}
+                else "unavailable"
+            )
             output.append(
                 MnemonicDictionaryCandidate(
                     table_ref=table.native_ref,
@@ -921,6 +1129,16 @@ def extract_mnemonic_dictionary_candidates(
                     description=description.text if description is not None else None,
                     acquisition_mode=mode.text if mode is not None else None,
                     applicability_status=applicability_status,
+                    block_binding_status=table.block_binding_status,
+                    cell_association_status=cell_association_status,
+                    literal_span_status=literal_span_status,
+                    section_heading_evidence=table.section_heading_evidence,
+                    continuation_candidates=tuple(
+                        item
+                        for item in analysis.continuation_candidates
+                        if table.native_ref
+                        in {item.earlier_table_ref, item.later_table_ref}
+                    ),
                     cell_matches=matches,
                     status=status,
                     unresolved_reason=(
@@ -931,7 +1149,7 @@ def extract_mnemonic_dictionary_candidates(
                         else "unsupported_cell_span"
                         if not valid_cells
                         else "source_text_not_exact"
-                        if not source_text_exact
+                        if not source_text_bound
                         else None
                     ),
                 )
@@ -959,13 +1177,15 @@ def unresolved_term_evidence_package(
     selected_cues = [
         cue for cue in cues if id_map[cue.candidate_id] not in resolved_occurrence_ids
     ]
-    needed_contexts = {cue.context_id for cue in selected_cues}
+    unknown_resolved = resolved_occurrence_ids - set(id_map.values())
+    if unknown_resolved:
+        raise ValueError("resolved occurrence IDs are outside the source seed")
+    candidate_context_ids = {cue.context_id for cue in selected_cues}
+    blocks_by_context = {binding.context_id: binding for binding in bindings}
     task_input = TerminologyTaskInputV2(
         schema_version="semantic-source-terminology-task-input-v2",
         partition_id=partition_id,
-        source_contexts=[
-            context for context in contexts if context.context_id in needed_contexts
-        ],
+        source_contexts=contexts,
         candidates=selected_cues,
     )
     selected_ids = {cue.candidate_id for cue in selected_cues}
@@ -974,8 +1194,16 @@ def unresolved_term_evidence_package(
         candidate_id_to_occurrence_id={
             key: value for key, value in id_map.items() if key in selected_ids
         },
-        private_context_bindings=tuple(
-            binding for binding in bindings if binding.context_id in needed_contexts
+        private_context_bindings=tuple(bindings),
+        expected_source_block_count=seed.expected_source_block_count,
+        inspected_source_block_ids=tuple(seed.processed_source_block_ids),
+        omitted_source_block_ids=tuple(seed.omitted_source_block_ids),
+        candidate_context_block_ids=tuple(
+            blocks_by_context[context_id].source_block_id
+            for context_id in sorted(
+                candidate_context_ids,
+                key=lambda context_id: blocks_by_context[context_id].source_order,
+            )
         ),
     )
 
@@ -983,6 +1211,7 @@ def unresolved_term_evidence_package(
 __all__ = [
     "ContextualAbbreviationGroup",
     "ExplicitAbbreviationCandidate",
+    "IdentifierOccurrenceMatch",
     "LiteralTextMatch",
     "MnemonicDictionaryCandidate",
     "NativeCellObservation",
@@ -995,6 +1224,7 @@ __all__ = [
     "extract_explicit_abbreviation_candidates",
     "extract_mnemonic_dictionary_candidates",
     "find_exact_text_matches",
+    "find_identifier_occurrences",
     "find_literal_occurrences",
     "group_abbreviation_candidates",
     "unresolved_term_evidence_package",

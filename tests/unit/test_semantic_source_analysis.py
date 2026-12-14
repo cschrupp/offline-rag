@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
@@ -16,6 +17,7 @@ from offline_rag.domain.blocks import (
     ParsedDocument,
 )
 from offline_rag.domain.documents import Document
+from offline_rag.ingestion.docling_artifacts import write_provisioning_manifest
 from offline_rag.ingestion.docling_parser import DoclingPdfParser
 from offline_rag.ingestion.docling_structure import (
     DOCLING_ARTIFACT_TREE_CONTRACT,
@@ -23,18 +25,25 @@ from offline_rag.ingestion.docling_structure import (
     DoclingModelArtifactsV1,
     DoclingNativeStructureSidecarV1,
     NativeBlockAssociationV1,
+    NativeStructureCaptureReceiptV1,
     _canonical_sha256,
     build_docling_native_structure_sidecar,
     build_native_associations,
+    fingerprint_docling_artifacts,
+    load_docling_native_structure_sidecar,
+    load_native_capture_receipt,
     native_structure_identity,
+    seal_native_capture_receipt,
     validate_docling_native_structure_sidecar,
     write_docling_native_structure_sidecar,
+    write_native_capture_receipt,
 )
 from offline_rag.ingestion.semantic_source_analysis import (
     analyze_native_document_structure,
     extract_explicit_abbreviation_candidates,
     extract_mnemonic_dictionary_candidates,
     find_exact_text_matches,
+    find_identifier_occurrences,
     find_literal_occurrences,
     group_abbreviation_candidates,
     unresolved_term_evidence_package,
@@ -53,6 +62,13 @@ class _NativeDocument:
 def _parsed(blocks: list[tuple[str, ContentType, int, list[str]]]) -> ParsedDocument:
     document_id = "doc_" + "a" * 64
     parsed_config = "cfg_" + "b" * 64
+    parser_stack = {
+        "backend_identity": "docling-test-backend",
+        "docling_version": "2.test",
+        "docling_core_version": "2.test",
+        "docling_parse_version": "7.test",
+        "ocr_enabled": False,
+    }
     return ParsedDocument(
         document=Document(
             document_id=document_id,
@@ -62,6 +78,7 @@ def _parsed(blocks: list[tuple[str, ContentType, int, list[str]]]) -> ParsedDocu
             content_hash="c" * 64,
             ingested_at="1970-01-01T00:00:00Z",
             parser_version="parser-v1",
+            metadata={"parser_stack": parser_stack},
         ),
         blocks=[
             ContentBlock(
@@ -79,6 +96,7 @@ def _parsed(blocks: list[tuple[str, ContentType, int, list[str]]]) -> ParsedDocu
         parser_version="parser-v1",
         parsed_artifact_id="parsed_" + "d" * 64,
         parse_config_hash=parsed_config,
+        metadata={"parser_stack": parser_stack},
     )
 
 
@@ -424,6 +442,100 @@ def test_repeated_cell_text_is_ambiguous_and_geometry_never_creates_span() -> No
     assert missing.status == "unmapped"
 
 
+def test_table_candidate_survives_repeated_flattened_text_with_block_evidence() -> None:
+    block_text = (
+        "| Curve | Description | Mode |\n|---|---|---|\n"
+        "| GR | Gamma ray response | Open hole |\n"
+        "| SP | Gamma ray response | Cased hole |"
+    )
+    parsed = _parsed(
+        [
+            ("Acquisition curves", ContentType.HEADING, 9, ["Acquisition curves"]),
+            (block_text, ContentType.TABLE, 10, ["Acquisition curves"]),
+        ]
+    )
+    table = _table("#/tables/0", page=10, parent="#/texts/0")
+    table["data"]["num_rows"] = 3
+    table["data"]["table_cells"].extend(
+        [
+            {
+                "start_row_offset_idx": 2,
+                "end_row_offset_idx": 3,
+                "start_col_offset_idx": 0,
+                "end_col_offset_idx": 1,
+                "row_span": 1,
+                "col_span": 1,
+                "column_header": False,
+                "row_header": False,
+                "text": "SP",
+            },
+            {
+                "start_row_offset_idx": 2,
+                "end_row_offset_idx": 3,
+                "start_col_offset_idx": 1,
+                "end_col_offset_idx": 2,
+                "row_span": 1,
+                "col_span": 1,
+                "column_header": False,
+                "row_header": False,
+                "text": "Gamma ray response",
+            },
+            {
+                "start_row_offset_idx": 2,
+                "end_row_offset_idx": 3,
+                "start_col_offset_idx": 2,
+                "end_col_offset_idx": 3,
+                "row_span": 1,
+                "col_span": 1,
+                "column_header": False,
+                "row_header": False,
+                "text": "Cased hole",
+            },
+        ]
+    )
+    native = {
+        "texts": [
+            {
+                "self_ref": "#/texts/0",
+                "parent": {"cref": "#/body"},
+                "label": "section_header",
+                "text": "Acquisition curves",
+                "level": 1,
+                "prov": [{"page_no": 9}],
+            }
+        ],
+        "tables": [table],
+        "pictures": [],
+        "key_value_items": [],
+        "form_items": [],
+        "field_regions": [],
+        "field_items": [],
+        "groups": [],
+        "body": {"self_ref": "#/body", "children": []},
+    }
+    sidecar = _sidecar(
+        parsed,
+        native,
+        {"#/texts/0": ["block_0"], "#/tables/0": ["block_1"]},
+    )
+    analysis = analyze_native_document_structure(
+        sidecar,
+        parsed,
+        parsed_sha256=hashlib.sha256(parsed.model_dump_json().encode()).hexdigest(),
+    )
+
+    candidates = extract_mnemonic_dictionary_candidates(analysis)
+    assert len(candidates) == 2
+    assert all(item.status == "candidate" for item in candidates)
+    assert all(item.block_binding_status == "exact_block_bound" for item in candidates)
+    assert all(item.cell_association_status == "available" for item in candidates)
+    assert all(item.literal_span_status == "ambiguous" for item in candidates)
+    assert all(
+        item.section_heading_evidence[0].text == "Acquisition curves"
+        for item in candidates
+    )
+
+
 def test_continuation_candidates_are_unresolved_not_merged() -> None:
     block_text = (
         "| Curve | Description | Mode |\n|---|---|---|\n"
@@ -463,6 +575,9 @@ def test_continuation_candidates_are_unresolved_not_merged() -> None:
     assert result.continuation_candidates[0].status == "unresolved_candidate"
     assert "matching_header_cells" in result.continuation_candidates[0].reasons
     assert len(result.tables) == 2
+    candidates = extract_mnemonic_dictionary_candidates(result)
+    assert candidates
+    assert candidates[0].continuation_candidates[0].status == "unresolved_candidate"
 
 
 def test_schwartz_hearst_candidates_keep_exact_occurrences_and_senses() -> None:
@@ -548,9 +663,40 @@ def test_literal_occurrence_search_is_case_sensitive_and_unbounded() -> None:
     ]
 
 
+def test_identifier_search_rejects_prefixes_and_preserves_source_spans() -> None:
+    text = "MPHEA2 MPHE-A2 MPHE, (mphe) MPHE."
+    parsed = _parsed([(text, ContentType.TEXT, 1, [])])
+
+    exact = find_identifier_occurrences(parsed, "MPHE")
+    assert [
+        text[item.locator.char_start : item.locator.char_end] for item in exact
+    ] == [
+        "MPHE",
+        "MPHE",
+    ]
+    assert [item.match_mode for item in exact] == ["exact", "exact"]
+    assert all(item.locator.char_start is not None for item in exact)
+
+    normalized = find_identifier_occurrences(
+        parsed, " mphe ", match_mode="casefold_whitespace"
+    )
+    assert [
+        text[item.locator.char_start : item.locator.char_end] for item in normalized
+    ] == ["MPHE", "mphe", "MPHE"]
+    assert all(item.match_mode == "casefold_whitespace" for item in normalized)
+
+
 def test_unresolved_evidence_package_reuses_sp01_sp02_contracts() -> None:
     parsed = _parsed(
-        [("The GR signal and NMR tools are listed.", ContentType.TEXT, 1, [])]
+        [
+            ("The GR signal and NMR tools are listed.", ContentType.TEXT, 1, []),
+            (
+                "This context has no deterministic identifier candidate.",
+                ContentType.TEXT,
+                2,
+                [],
+            ),
+        ]
     )
     parsed_sha256 = hashlib.sha256(parsed.model_dump_json().encode()).hexdigest()
     package = unresolved_term_evidence_package(
@@ -566,6 +712,11 @@ def test_unresolved_evidence_package_reuses_sp01_sp02_contracts() -> None:
     assert set(package.candidate_id_to_occurrence_id) == {
         candidate.candidate_id for candidate in package.task_input.candidates
     }
+    assert len(package.task_input.source_contexts) == 2
+    assert package.expected_source_block_count == 2
+    assert package.inspected_source_block_ids == ("block_0", "block_1")
+    assert package.candidate_context_block_ids == ("block_0",)
+    assert len(package.private_context_bindings) == 2
 
 
 def test_sidecar_write_is_content_addressed_and_immutable(tmp_path: Path) -> None:
@@ -594,3 +745,215 @@ def test_sidecar_write_is_content_addressed_and_immutable(tmp_path: Path) -> Non
     validate_docling_native_structure_sidecar(
         loaded, parsed, parsed_sha256=parsed_sha256
     )
+
+
+def test_native_sidecar_and_receipt_round_trip_with_exact_bindings(
+    tmp_path: Path,
+) -> None:
+    parsed = _parsed([("Bound source text", ContentType.TEXT, 1, [])])
+    native = {
+        "texts": [{"self_ref": "#/texts/0", "text": "Bound source text"}],
+        "tables": [],
+        "pictures": [],
+        "key_value_items": [],
+        "form_items": [],
+        "field_regions": [],
+        "field_items": [],
+        "groups": [],
+    }
+    sidecar = _sidecar(parsed, native, {"#/texts/0": ["block_0"]})
+    parsed_sha256 = hashlib.sha256(parsed.model_dump_json().encode()).hexdigest()
+    sidecar_path, sidecar_hash = write_docling_native_structure_sidecar(
+        tmp_path, sidecar, parsed, parsed_sha256=parsed_sha256
+    )
+    loaded = load_docling_native_structure_sidecar(
+        tmp_path,
+        sidecar.sidecar_id,
+        parsed,
+        parsed_sha256=parsed_sha256,
+    )
+    assert loaded == sidecar
+
+    receipt = seal_native_capture_receipt(
+        NativeStructureCaptureReceiptV1(
+            schema_version="docling-native-capture-receipt-v1",
+            receipt_id="doccap_" + "0" * 64,
+            sidecar_id=sidecar.sidecar_id,
+            sidecar_sha256=hashlib.sha256(sidecar_path.read_bytes()).hexdigest(),
+            source_sha256=sidecar.source_identity.source_sha256,
+            parsed_sha256=parsed_sha256,
+            parse_config_hash=parsed.parse_config_hash,
+            model_artifact_tree_sha256=sidecar.model_artifacts.tree_sha256,
+            stage_durations_ms={"docling_conversion": 42},
+            conversion_warning_count=1,
+            conversion_warning_classes={"FallbackWarning": 1},
+            table_markdown_fallback_count=0,
+            unsupported_label_count=0,
+        )
+    )
+    receipt_path, receipt_hash = write_native_capture_receipt(
+        tmp_path, receipt, sidecar
+    )
+    reloaded_receipt = load_native_capture_receipt(tmp_path, receipt.receipt_id, loaded)
+    assert reloaded_receipt == receipt
+    assert artifact_bytes_hash(receipt_path.read_bytes()) == receipt_hash
+    assert artifact_bytes_hash(sidecar_path.read_bytes()) == sidecar_hash
+    assert reloaded_receipt.stage_durations_ms == {"docling_conversion": 42}
+
+
+def test_sidecar_concurrent_publication_is_immutable(tmp_path: Path) -> None:
+    parsed = _parsed([("Concurrent source text", ContentType.TEXT, 1, [])])
+    native = {
+        "texts": [],
+        "tables": [],
+        "pictures": [],
+        "key_value_items": [],
+        "form_items": [],
+        "field_regions": [],
+        "field_items": [],
+        "groups": [],
+    }
+    sidecar = _sidecar(parsed, native, {})
+    parsed_sha256 = hashlib.sha256(parsed.model_dump_json().encode()).hexdigest()
+
+    def write_one(_index: int) -> tuple[str, str]:
+        path, digest = write_docling_native_structure_sidecar(
+            tmp_path, sidecar, parsed, parsed_sha256=parsed_sha256
+        )
+        return path.name, digest
+
+    with ThreadPoolExecutor(max_workers=6) as executor:
+        outcomes = list(executor.map(write_one, range(12)))
+
+    assert len(set(outcomes)) == 1
+    assert list(tmp_path.glob("*.tmp")) == []
+    assert len(list(tmp_path.glob("docstruct_*.json"))) == 1
+
+
+def test_sidecar_load_rejects_symlink_root_and_artifact_path(
+    tmp_path: Path,
+) -> None:
+    parsed = _parsed([("Source text", ContentType.TEXT, 1, [])])
+    sidecar = _sidecar(
+        parsed,
+        {
+            "texts": [],
+            "tables": [],
+            "pictures": [],
+            "key_value_items": [],
+            "form_items": [],
+            "field_regions": [],
+            "field_items": [],
+            "groups": [],
+        },
+        {},
+    )
+    parsed_sha256 = hashlib.sha256(parsed.model_dump_json().encode()).hexdigest()
+    artifact_root = tmp_path / "artifacts"
+    artifact_root.mkdir()
+    outside = tmp_path / "outside.json"
+    outside.write_text(sidecar.model_dump_json(), encoding="utf-8")
+    (artifact_root / f"{sidecar.sidecar_id}.json").symlink_to(outside)
+
+    with pytest.raises(ValueError, match="not a regular file"):
+        load_docling_native_structure_sidecar(
+            artifact_root,
+            sidecar.sidecar_id,
+            parsed,
+            parsed_sha256=parsed_sha256,
+        )
+
+    root_alias = tmp_path / "alias"
+    root_alias.symlink_to(artifact_root, target_is_directory=True)
+    with pytest.raises(ValueError, match="root cannot be a symlink"):
+        load_docling_native_structure_sidecar(
+            root_alias,
+            sidecar.sidecar_id,
+            parsed,
+            parsed_sha256=parsed_sha256,
+        )
+
+
+def test_sidecar_write_cleans_partial_file_after_interrupted_link(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from offline_rag.ingestion import docling_structure
+
+    parsed = _parsed([("Interrupted publication", ContentType.TEXT, 1, [])])
+    sidecar = _sidecar(
+        parsed,
+        {
+            "texts": [],
+            "tables": [],
+            "pictures": [],
+            "key_value_items": [],
+            "form_items": [],
+            "field_regions": [],
+            "field_items": [],
+            "groups": [],
+        },
+        {},
+    )
+    parsed_sha256 = hashlib.sha256(parsed.model_dump_json().encode()).hexdigest()
+
+    def interrupt_link(*_args: Any, **_kwargs: Any) -> None:
+        raise OSError("simulated publication interruption")
+
+    monkeypatch.setattr(docling_structure.os, "link", interrupt_link)
+    with pytest.raises(OSError, match="publication interruption"):
+        write_docling_native_structure_sidecar(
+            tmp_path, sidecar, parsed, parsed_sha256=parsed_sha256
+        )
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_sidecar_validation_detects_stale_docling_model_artifacts(
+    tmp_path: Path,
+) -> None:
+    parsed = _parsed([("Model-bound source", ContentType.TEXT, 1, [])])
+    artifact_root = tmp_path / "models"
+    artifact_root.mkdir()
+    model_file = artifact_root / "tableformer.bin"
+    model_file.write_bytes(b"first model artifact")
+    write_provisioning_manifest(artifact_root, docling_version="test")
+    artifacts = fingerprint_docling_artifacts(artifact_root)
+    parsed_sha256 = hashlib.sha256(parsed.model_dump_json().encode()).hexdigest()
+    sidecar = build_docling_native_structure_sidecar(
+        docling_document=_NativeDocument(
+            {
+                "texts": [],
+                "tables": [],
+                "pictures": [],
+                "key_value_items": [],
+                "form_items": [],
+                "field_regions": [],
+                "field_items": [],
+                "groups": [],
+            }
+        ),
+        parsed=parsed,
+        parsed_sha256=parsed_sha256,
+        parser_stack={
+            "backend_identity": "docling-test-backend",
+            "docling_version": "2.test",
+            "docling_core_version": "2.test",
+            "docling_parse_version": "7.test",
+            "ocr_enabled": False,
+        },
+        model_artifacts=artifacts,
+        parsed_block_ids_by_native_ref={},
+    )
+    validate_docling_native_structure_sidecar(
+        sidecar,
+        parsed,
+        parsed_sha256=parsed_sha256,
+        model_artifact_root=artifact_root,
+    )
+    model_file.write_bytes(b"changed model artifact")
+    with pytest.raises(ValueError, match="model artifacts are stale"):
+        validate_docling_native_structure_sidecar(
+            sidecar,
+            parsed,
+            parsed_sha256=parsed_sha256,
+            model_artifact_root=artifact_root,
+        )

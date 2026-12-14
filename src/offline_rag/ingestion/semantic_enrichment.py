@@ -425,18 +425,21 @@ class _EnrichmentCheckpointStore:
         additional_context_margin_tokens: int,
         request_configuration_id: str,
         generation_contracts: dict[str, str] | None = None,
+        normalization_policy: dict[str, str] | None | object = ...,
+        record_job_state: bool = True,
     ) -> Path:
         """Durably record a provider attempt before the network call begins."""
         while True:
             sequence = self.count_attempts() + 1
             if sequence > maximum_attempts:
-                self.record_job_state(
-                    status="incomplete",
-                    stage=stage,
-                    call_key=call_key,
-                    section_index=section_index,
-                    failure_reason="provider_call_budget_exhausted",
-                )
+                if record_job_state:
+                    self.record_job_state(
+                        status="incomplete",
+                        stage=stage,
+                        call_key=call_key,
+                        section_index=section_index,
+                        failure_reason="provider_call_budget_exhausted",
+                    )
                 raise SemanticEnrichmentCallBudgetExceeded(
                     "semantic enrichment provider-call budget exhausted"
                 )
@@ -452,7 +455,11 @@ class _EnrichmentCheckpointStore:
                 "additional_context_margin_tokens": additional_context_margin_tokens,
                 "request_configuration_id": request_configuration_id,
                 "status": "started",
-                "normalization_policy": semantic_enrichment_normalization_identity(),
+                "normalization_policy": (
+                    semantic_enrichment_normalization_identity()
+                    if normalization_policy is ...
+                    else normalization_policy
+                ),
             }
             if generation_contracts is not None:
                 record["generation_contracts"] = generation_contracts
@@ -469,13 +476,14 @@ class _EnrichmentCheckpointStore:
             except Exception:
                 path.unlink(missing_ok=True)
                 raise
-            self.record_job_state(
-                status="running",
-                stage=stage,
-                call_key=call_key,
-                section_index=section_index,
-                failure_reason=None,
-            )
+            if record_job_state:
+                self.record_job_state(
+                    status="running",
+                    stage=stage,
+                    call_key=call_key,
+                    section_index=section_index,
+                    failure_reason=None,
+                )
             return path
 
     def finish_attempt(
@@ -489,6 +497,7 @@ class _EnrichmentCheckpointStore:
         normalization: dict[str, Any] | None = None,
         field_recovery: dict[str, Any] | None = None,
         provider_error: dict[str, Any] | None = None,
+        provider_observation: dict[str, Any] | None = None,
     ) -> None:
         if path.is_symlink() or path.parent.resolve(
             strict=True
@@ -506,6 +515,8 @@ class _EnrichmentCheckpointStore:
             record["field_recovery"] = field_recovery
         if provider_error is not None:
             record["provider_error"] = provider_error
+        if provider_observation is not None:
+            record["provider_observation"] = provider_observation
         atomic_write_text(
             path, json.dumps(record, sort_keys=True, separators=(",", ":"))
         )

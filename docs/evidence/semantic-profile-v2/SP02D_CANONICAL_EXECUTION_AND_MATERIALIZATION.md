@@ -1,0 +1,49 @@
+# SP02D — Canonical structure custody, shared execution, and materialization
+
+**Status:** provider-free implementation and deterministic qualification complete; independent review pending. G1 remains withheld.
+**Base:** `dbf3589e3d6a1e0621fe3b7c16c574e0c80fc21e` on `research/ssc02-04`.
+**Authority:** SP02D.1 and SP02D.2 in the accepted SP02C disposition. No model inference, source transmission, retrieval, reindexing, workspace/Gold Lab operation, or production activation was performed.
+
+## Delivered integration
+
+The optional Docling-native capture now uses the existing `DoclingPdfParser`, `run_ingestion`, processed-artifact root, corpus manifest, and corpus state. Normal parsing remains the default. The opt-in path serializes native Docling structure from the same conversion that produced the canonical `ParsedDocument`; it does not change parsed bytes, block identities, locators, passage identities, or historical artifacts. Capture emits an immutable, versioned `docling-native-structure-sidecar-v1` and a content-free `docling-native-capture-receipt-v1`. Existing corpus records point to these artifacts by content identity and checksum.
+
+The sidecar binds source and parsed bytes, parse configuration, parser stack, provisioned model-artifact tree, native payload, and same-conversion native-reference-to-parsed-block crosswalk. Unmapped and ambiguous references remain explicit. Immutable publication uses root-relative file operations, rejects symlink roots and leaves, and verifies the bytes already at a content-addressed destination. Model-artifact drift, source/parse mismatch, corrupted payloads, conflicting writes, and receipt mismatch fail closed. A repeated opt-in ingestion reuses a verified sidecar and receipt rather than converting again.
+
+Capture-only telemetry is stored separately from `ParsedDocument` and contains durations for model-artifact hashing, converter initialization, conversion, block projection, native serialization, crosswalk construction, validation, artifact serialization/publication, and parsed-artifact persistence where measured. Warning counts and warning class names, table-Markdown fallbacks, and unsupported element-label counts are retained without source text. The ordinary parse path avoids model-tree hashing, native serialization, crosswalk construction, and warning collection.
+
+SP02 task responses now share one provider-neutral executor in `semantic_profile_execution.py`. It uses the existing `Generator`, `TokenCounter`, request/schema counting helpers, and `_EnrichmentCheckpointStore`; it does not create a provider client, cache, or attempt ledger. Each request is identity-bound to its task, prompt, schema, provider/model/configuration, tokenizer, token/context limits, host-issued context/candidate scope, response model, and optional versioned validator. The executor checks cancellation and the call ceiling before submission, records the attempt first, rejects truncated or invalid structured output, keeps diagnostics content-free, and caches only fully validated responses. Interrupted attempts remain resumable and charged.
+
+`semantic_profile_materializer.py` is the single SP02-to-SP01 projection seam. It verifies source identity and each task's model-visible contexts against private bindings and the exact parsed blocks. It checks discovery coverage, navigation headings/rows/references, candidate IDs and occurrence assignments, source-supported model-discovered literal occurrences, and all allowed context handles before building `SemanticDiscoveryProfileV1`. It retains conflicts, unknowns, omissions, unresolved occurrences, and partial product coverage. Acronym and mnemonic inventories remain partial when a deterministic candidate is unclassified, unresolved, unprocessed, or has conflicting identifier-kind interpretations; candidate accounting does not stand in for source-wide inspection.
+
+Fixed and future tool-assisted scheduling can submit stage outputs through this same executor and materializer. The scheduling/tool loop itself is not implemented here.
+
+## SP02C corrections retained
+
+- Source-wide identifier task contexts include candidate-free blocks; candidate counts and inspected-source coverage are reported independently.
+- Identifier searches match complete technical tokens, preserve exact spans for literal occurrences, distinguish case/whitespace-normalized lookup, and avoid prefix collisions and invented aliases.
+- Native structural table cells retain row/column/span/geometry association independently from flattened-block text matching. Repeated text can remain structurally supported while exact character offsets remain unresolved.
+- Section headings, table roles, and continuation evidence remain visible for contextual interpretation; uncertain cross-page tables are not automatically joined.
+- The ordinary parser keeps one Docling conversion/block projection implementation and collects expensive native profiling details only on explicit opt-in.
+
+## Qualification
+
+Provider-free unit qualification covered task execution, context and candidate binding, malformed/truncated outputs, unsupported handles, partial and ambiguous terminology, source-wide candidate-free contexts, cancellation, provider-call budget exhaustion, interrupted-attempt resumption, sidecar/receipt identity and tampering, source/model drift, symlink rejection, concurrent immutable writes, interrupted publication, and ingestion-state reuse.
+
+The previously authorized SP02C MReX artifacts were also reopened read-only, without another Docling conversion: parsed artifact `parsed_6854b1153db4491d55e4729a05d97e219386a8b395e8d3f2c9d4a2233eb64833` matched SHA-256 `fe121d271a1f4560316f9ad6a34f3decc9580cee50802299ce1e6638c9aabe1`; sidecar `docstruct_48b79153b520ecf8ab003ac5c2b55cd366fb4832e0243527988db0aa117b20c2` passed current source/parser/native-payload/crosswalk validation. Its 2,708 native associations include 1,537 exact block bindings and 1,171 explicitly unmapped elements. This verifies reuse of the retained native evidence, not model-artifact freshness against a newly provisioned tree.
+
+Executed checks on the repository's Python 3.14 environment:
+
+- 121 passed across SP02 execution/materialization, SP01 discovery/task contracts, source analysis, Docling artifact/parser identity, semantic enrichment/catalog profile, and ingestion pipeline unit suites.
+- Ruff check and format passed for changed Python files.
+- Python 3.14 compile check passed for changed runtime modules.
+- Exported SP01/SP02 schemas: all 15 checked against committed JSON Schema artifacts; no missing or changed schemas.
+- `git diff --check` passed.
+
+These checks do not qualify model output quality, source-wide semantic recall, actual Docling native conversion behavior on an additional source, or fixed-versus-tool-assisted efficacy. The Docling-heavy integration conversion suite was not run to avoid repeating an expensive conversion solely for this provider-free milestone. No production request is wired to native capture or the SP02 execution path.
+
+## Minimum viable SP02E recommendation
+
+Use one private, one-document research harness around the accepted `ParsedDocument` and optional verified sidecar. Keep the existing fixed task plan as the control. In the tool-assisted arm, each model turn must still call `execute_semantic_profile_task`; use a strict, versioned action envelope for either a bounded request or a normal stage response. The host may expose only read-only operations over already-authorized source identities and host-issued handles (for example: fetch a supplied block, inspect a supplied section candidate, or retrieve a supplied occurrence context). It must not accept filesystem paths, widen source scope, introduce recursive search, or execute arbitrary code. Every tool request/result is charged to the same task call/token budget and checkpoint ledger. Final discovery, navigation, and terminology outputs must satisfy the existing SP02 response contracts and enter the same materializer.
+
+First qualify the action envelope, tool argument binding, turn ceiling, cancellation/resume, and deterministic outputs with scripted providers. A bounded development-only live comparison requires separate G1 authorization and must compare fixed and tool-assisted strategies on identical source identity, allowed tools, stage schemas, output normalization, tokenizer, context budget, and output reservations. G1 remains withheld.

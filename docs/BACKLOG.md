@@ -804,9 +804,9 @@ authority. See
 
 ### SSC01–SSC05 — Semantic source catalog and corpus-aware retrieval
 
-**Status:** SSC01 complete; SSC02–SSC04 implementation authorized on the
-research branch; SP01 deterministic contract accepted; SP02 preparation in
-progress; G1 live execution withheld; SSC05 planned
+**Status:** SSC01 complete; SP01 deterministic contract accepted; SP02D
+provider-free implementation complete on the research branch; SP02E
+tool-assisted harness proposed; G1 live execution withheld; SSC05 planned
 **Beads:** `seneca-4ip` (linked from `seneca-cw2` and `seneca-8yh`)
 **Scope:** [`SEMANTIC_SOURCE_CATALOG.md`](SEMANTIC_SOURCE_CATALOG.md)
 
@@ -816,8 +816,12 @@ mutation, production retrieval change, recovery activation, or GraphRAG is
 authorized. This work does not block the independent `seneca-mal` closeout or
 `seneca-7yk` model-free reviewer packaging gates.
 
-The current authorization permits bounded deterministic SSC02–SSC04 work on
-the research branch. G1 live execution and source transmission remain withheld.
+SP02D integrates optional native structure custody through canonical ingestion
+and provides one provider-neutral execution/materialization path for fixed and
+future tool-assisted task strategies. Its provider-free qualification is
+recorded in
+[`evidence/semantic-profile-v2/SP02D_CANONICAL_EXECUTION_AND_MATERIALIZATION.md`](evidence/semantic-profile-v2/SP02D_CANONICAL_EXECUTION_AND_MATERIALIZATION.md).
+G1 live execution and source transmission remain withheld.
 
 **Future integration milestone — replace legacy opt-in enrichment:** after the
 discovery-first Semantic Profile v2 replacement passes its separately

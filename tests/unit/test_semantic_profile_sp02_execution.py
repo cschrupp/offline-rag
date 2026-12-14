@@ -1,0 +1,809 @@
+"""Provider-free qualification for shared SP02 execution and materialization."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from dataclasses import replace
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+import pytest
+from pydantic import BaseModel, ConfigDict, StrictStr
+
+from offline_rag.chunking.tokenize import FakeTokenCounter
+from offline_rag.domain.blocks import ContentBlock, ContentType, ParsedDocument
+from offline_rag.domain.documents import Document
+from offline_rag.generation.protocol import (
+    ChatMessage,
+    GeneratorRequest,
+    GeneratorResponse,
+)
+from offline_rag.ingestion.semantic_enrichment import _EnrichmentCheckpointStore
+from offline_rag.ingestion.semantic_profile_discovery import (
+    DerivationMethod,
+    IdentifierKind,
+    InventoryStatus,
+    ProfileExecutionProvenanceV1,
+    ValueStatus,
+    deterministic_seed_identity,
+    extract_deterministic_discovery_seed,
+)
+from offline_rag.ingestion.semantic_profile_execution import (
+    SemanticProfileContextBudgetExceeded,
+    SemanticProfileExecutionCancelled,
+    SemanticProfileExecutionError,
+    SemanticProfileInvalidOutput,
+    SemanticProfileTaskSpec,
+    execute_semantic_profile_task,
+)
+from offline_rag.ingestion.semantic_profile_materializer import (
+    DiscoveryTaskBinding,
+    NavigationTaskBinding,
+    TerminologyTaskBinding,
+    materialize_semantic_discovery_profile,
+)
+from offline_rag.ingestion.semantic_profile_tasks import (
+    ApplicabilityClaimsV2,
+    ContextualClaimV2,
+    DocumentDiscoveryFieldsV2,
+    NavigationTaskResponseV2,
+    OmittedSectionDescriptionV2,
+    TaskInventoryV2,
+    TerminologyTaskResponseV2,
+    build_compact_term_candidate_cues,
+    build_navigation_task_input,
+    build_section_description_requests,
+    build_terminology_task_input,
+    create_task_contexts,
+    extract_structural_rows,
+)
+
+
+class _InputRef(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    context_id: StrictStr
+
+
+class _Output(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    label: StrictStr
+    context_id: StrictStr
+
+
+class _ScriptedGenerator:
+    def __init__(self, outcomes: list[Any]) -> None:
+        self.outcomes = list(outcomes)
+        self.requests: list[GeneratorRequest] = []
+
+    def generate(self, request: GeneratorRequest) -> GeneratorResponse:
+        self.requests.append(request)
+        outcome = self.outcomes.pop(0)
+        if isinstance(outcome, BaseException):
+            raise outcome
+        return outcome
+
+    def probe(self) -> Any:
+        raise AssertionError("SP02 execution must not probe the provider")
+
+
+def _task_spec(
+    *,
+    execution_identity: dict[str, str] | None = None,
+    context_id: str = "ctx_1",
+) -> SemanticProfileTaskSpec:
+    schema = _Output.model_json_schema()
+    request = GeneratorRequest(
+        messages=(
+            ChatMessage(role="system", content="Use only the supplied source."),
+            ChatMessage(role="user", content="Source handle: ctx_1"),
+        ),
+        model="test-model",
+        temperature=0,
+        max_output_tokens=64,
+        response_format={
+            "type": "json_schema",
+            "json_schema": {"name": "sp02_output", "strict": True, "schema": schema},
+        },
+    )
+    return SemanticProfileTaskSpec(
+        task_id="task-1",
+        stage="discovery",
+        request=request,
+        response_model=_Output,
+        allowed_context_ids=frozenset({"ctx_1"}),
+        input_model=_InputRef(context_id=context_id),
+        execution_identity=execution_identity
+        or {
+            "provider": "scripted-test-provider",
+            "model_digest": "sha256:" + "a" * 64,
+            "configuration_sha256": "b" * 64,
+        },
+    )
+
+
+def _execute(
+    spec: SemanticProfileTaskSpec,
+    generator: _ScriptedGenerator,
+    store: _EnrichmentCheckpointStore,
+    *,
+    maximum_calls: int = 4,
+    context_tokens: int = 4096,
+    cancelled=None,
+):
+    return execute_semantic_profile_task(
+        spec,
+        generator=generator,
+        checkpoint_store=store,
+        token_counter=FakeTokenCounter(),
+        tokenizer_identity="fake-whitespace-v1",
+        effective_context_tokens=context_tokens,
+        safety_margin_tokens=16,
+        maximum_provider_calls=maximum_calls,
+        cancelled=cancelled,
+    )
+
+
+def _valid_response() -> GeneratorResponse:
+    return GeneratorResponse(
+        content=json.dumps({"label": "validated", "context_id": "ctx_1"}),
+        usage={
+            "completion_tokens": 5,
+            "prompt_tokens": 17,
+            "provider_debug": "secret source phrase",
+        },
+        finish_reason="stop",
+        http_status=200,
+    )
+
+
+def test_sp02_executor_validates_caches_and_records_content_free_usage(
+    tmp_path: Path,
+) -> None:
+    generator = _ScriptedGenerator([_valid_response()])
+    store = _EnrichmentCheckpointStore(tmp_path, scope_hash="scope-a")
+    spec = _task_spec()
+
+    first = _execute(spec, generator, store)
+    second = _execute(spec, generator, store)
+
+    assert first.response == _Output(label="validated", context_id="ctx_1")
+    assert first.observation.submitted is True
+    assert first.observation.http_status == 200
+    assert first.observation.output_tokens == 5
+    assert second.observation.cache_hit is True
+    assert second.observation.submitted is False
+    assert len(generator.requests) == 1
+    attempt = store.load_attempt(1)
+    assert attempt["status"] == "completed_validated"
+    assert attempt["provider_observation"]["http_status"] == 200
+    assert attempt["provider_observation"]["usage"]["prompt_tokens"] == 17
+    assert "secret source phrase" not in json.dumps(attempt)
+    assert "provider_debug" not in json.dumps(attempt)
+
+
+def test_sp02_executor_identity_changes_do_not_reuse_a_cache_entry(
+    tmp_path: Path,
+) -> None:
+    generator = _ScriptedGenerator([_valid_response(), _valid_response()])
+    store = _EnrichmentCheckpointStore(tmp_path, scope_hash="scope-b")
+    first = _execute(_task_spec(), generator, store)
+    changed = _task_spec(
+        execution_identity={
+            "provider": "another-provider",
+            "model_digest": "sha256:" + "a" * 64,
+            "configuration_sha256": "b" * 64,
+        }
+    )
+    second = _execute(changed, generator, store)
+    assert first.observation.call_key != second.observation.call_key
+    assert second.observation.submitted is True
+    assert len(generator.requests) == 2
+
+
+def test_sp02_executor_rejects_unbound_handles_and_records_failure(
+    tmp_path: Path,
+) -> None:
+    generator = _ScriptedGenerator(
+        [
+            GeneratorResponse(
+                content=json.dumps(
+                    {"label": "secret source phrase", "context_id": "ctx_9"}
+                ),
+                usage={"completion_tokens": 3},
+                finish_reason="stop",
+                http_status=200,
+            )
+        ]
+    )
+    store = _EnrichmentCheckpointStore(tmp_path, scope_hash="scope-c")
+    with pytest.raises(SemanticProfileInvalidOutput):
+        _execute(_task_spec(), generator, store)
+    attempt = store.load_attempt(1)
+    assert attempt["status"] == "invalid_output"
+    assert attempt["provider_observation"]["output_tokens"] == 3
+    serialized = json.dumps(attempt)
+    assert "secret source phrase" not in serialized
+    assert "ctx_9" not in serialized
+
+
+def test_sp02_executor_rejects_truncation_and_context_overflow(
+    tmp_path: Path,
+) -> None:
+    generator = _ScriptedGenerator(
+        [
+            GeneratorResponse(
+                content="{}",
+                usage={"completion_tokens": 64},
+                finish_reason="length",
+                http_status=200,
+            )
+        ]
+    )
+    store = _EnrichmentCheckpointStore(tmp_path, scope_hash="scope-d")
+    with pytest.raises(SemanticProfileInvalidOutput, match="output limit"):
+        _execute(_task_spec(), generator, store)
+    assert store.load_attempt(1)["status"] == "incomplete_output"
+
+    with pytest.raises(SemanticProfileContextBudgetExceeded):
+        _execute(
+            _task_spec(),
+            generator,
+            store,
+            context_tokens=1,
+        )
+    assert len(generator.requests) == 1
+
+
+def test_sp02_executor_persists_sanitized_provider_failure_and_can_resume(
+    tmp_path: Path,
+) -> None:
+    class ProviderFailure(RuntimeError):
+        status_code = 503
+
+        def __str__(self) -> str:
+            return "secret source phrase and token=private"
+
+    store = _EnrichmentCheckpointStore(tmp_path, scope_hash="scope-provider-error")
+    failing = _ScriptedGenerator([ProviderFailure()])
+    with pytest.raises(SemanticProfileExecutionError, match="provider failed"):
+        _execute(_task_spec(), failing, store)
+
+    attempt = store.load_attempt(1)
+    assert attempt["status"] == "provider_error"
+    assert attempt["provider_error"] == {"class": "ProviderFailure"}
+    assert attempt["provider_observation"]["http_status"] == 503
+    assert "secret source phrase" not in json.dumps(attempt)
+    assert "private" not in json.dumps(attempt)
+
+    resumed = _ScriptedGenerator([_valid_response()])
+    result = _execute(_task_spec(), resumed, store)
+    assert result.observation.status == "completed_validated"
+    assert store.load_attempt(2)["status"] == "completed_validated"
+
+
+def test_sp02_executor_requires_identity_and_rejects_malformed_json(
+    tmp_path: Path,
+) -> None:
+    store = _EnrichmentCheckpointStore(tmp_path, scope_hash="scope-invalid")
+    no_identity = replace(_task_spec(), execution_identity=None)
+    generator = _ScriptedGenerator([_valid_response()])
+    with pytest.raises(ValueError, match="complete execution identity"):
+        _execute(no_identity, generator, store)
+
+    malformed = _ScriptedGenerator(
+        [
+            GeneratorResponse(
+                content="{not-json",
+                usage={"completion_tokens": 2},
+                finish_reason="stop",
+                http_status=200,
+            )
+        ]
+    )
+    with pytest.raises(SemanticProfileInvalidOutput):
+        _execute(_task_spec(), malformed, store)
+    assert store.load_attempt(1)["status"] == "invalid_output"
+    assert "not-json" not in json.dumps(store.load_attempt(1))
+
+
+def test_sp02_executor_cancellation_and_provider_budget_are_pre_submission(
+    tmp_path: Path,
+) -> None:
+    generator = _ScriptedGenerator([_valid_response()])
+    store = _EnrichmentCheckpointStore(tmp_path, scope_hash="scope-e")
+    with pytest.raises(SemanticProfileExecutionCancelled):
+        _execute(_task_spec(), generator, store, cancelled=lambda: True)
+    with pytest.raises(SemanticProfileExecutionError, match="budget is exhausted"):
+        _execute(_task_spec(), generator, store, maximum_calls=0)
+    assert generator.requests == []
+    assert store.count_attempts() == 0
+
+
+def test_sp02_executor_resume_after_interrupted_attempt(tmp_path: Path) -> None:
+    store = _EnrichmentCheckpointStore(tmp_path, scope_hash="scope-f")
+    interrupted_generator = _ScriptedGenerator([KeyboardInterrupt()])
+    with pytest.raises(KeyboardInterrupt):
+        _execute(_task_spec(), interrupted_generator, store)
+    assert store.load_attempt(1)["status"] == "started"
+
+    resumed_store = _EnrichmentCheckpointStore(tmp_path, scope_hash="scope-f")
+    assert resumed_store.load_attempt(1)["status"] == "interrupted_unknown"
+    resumed_generator = _ScriptedGenerator([_valid_response()])
+    result = _execute(_task_spec(), resumed_generator, resumed_store)
+    assert result.observation.submitted is True
+    assert resumed_store.count_attempts() == 2
+    assert resumed_store.load_attempt(2)["status"] == "completed_validated"
+
+
+def _parsed_document(
+    text: str = "The NMR instrument is described here.",
+) -> ParsedDocument:
+    document_id = "doc_" + "a" * 64
+    return ParsedDocument(
+        document=Document(
+            document_id=document_id,
+            source_uri="synthetic://sp02-materializer",
+            title="Synthetic technical source",
+            content_hash="c" * 64,
+            ingested_at=datetime(2026, 12, 14, tzinfo=UTC),
+            parser_version="fixture-v1",
+        ),
+        blocks=[
+            ContentBlock(
+                id="block_0",
+                document_id=document_id,
+                order=0,
+                content_type=ContentType.HEADING,
+                text="Technical overview",
+                section_path=["Technical overview"],
+                page_number=1,
+            ),
+            ContentBlock(
+                id="block_1",
+                document_id=document_id,
+                order=1,
+                content_type=ContentType.TEXT,
+                text=text,
+                section_path=["Technical overview"],
+                page_number=2,
+            ),
+        ],
+        parser_name="fixture-parser",
+        parser_version="1",
+        parsed_artifact_id="parsed_" + "d" * 64,
+        parse_config_hash="cfg_" + "e" * 64,
+    )
+
+
+def _unknown_claim(context_ids: list[str] | None = None) -> ContextualClaimV2[Any]:
+    return ContextualClaimV2(
+        value=None,
+        status=ValueStatus.UNKNOWN,
+        evidence_context_ids=context_ids or [],
+        derivation_method=DerivationMethod.NONE,
+    )
+
+
+def _empty_task_inventory() -> TaskInventoryV2[Any]:
+    return TaskInventoryV2(
+        status=InventoryStatus.INSPECTED_NOT_FOUND,
+        items=[],
+        omissions=[],
+    )
+
+
+def _materialization_inputs(parsed: ParsedDocument):
+    parsed_sha256 = hashlib.sha256(parsed.model_dump_json().encode()).hexdigest()
+    seed = extract_deterministic_discovery_seed(parsed, parsed_sha256=parsed_sha256)
+    seed = seed.model_copy(update={"seed_id": deterministic_seed_identity(seed)})
+    model_contexts, private_bindings = create_task_contexts(parsed)
+
+    unknown = _unknown_claim()
+    applicability = ApplicabilityClaimsV2(
+        manufacturer=unknown,
+        tool_or_instrument=_unknown_claim(),
+        revision=_unknown_claim(),
+        software_or_firmware=_unknown_claim(),
+        acquisition_mode=_unknown_claim(),
+        use_context=_unknown_claim(),
+    )
+    discovery_response = DocumentDiscoveryFieldsV2(
+        original_title=_unknown_claim(),
+        descriptive_title=_unknown_claim(),
+        document_type=_unknown_claim(),
+        publisher_or_manufacturer=_unknown_claim(),
+        document_number=_unknown_claim(),
+        revision=_unknown_claim(),
+        language=_unknown_claim(),
+        primary_domain=_unknown_claim(),
+        secondary_domains=_empty_task_inventory(),
+        primary_subjects=_empty_task_inventory(),
+        secondary_subjects=_empty_task_inventory(),
+        abstract=_unknown_claim(),
+        major_topics=_empty_task_inventory(),
+        applicability=TaskInventoryV2(
+            status=InventoryStatus.PARTIAL,
+            items=[applicability],
+            omissions=[],
+        ),
+        information_types=_empty_task_inventory(),
+        limitations=_empty_task_inventory(),
+    )
+    discovery = DiscoveryTaskBinding(
+        response=discovery_response,
+        source_contexts=tuple(model_contexts),
+        context_bindings=tuple(private_bindings),
+        processed_source_block_ids=tuple(
+            item.source_block_id for item in private_bindings
+        ),
+    )
+
+    context_id_by_block = {
+        binding.source_block_id: binding.context_id for binding in private_bindings
+    }
+    section_requests, _ = build_section_description_requests(
+        seed, [], context_id_by_block=context_id_by_block
+    )
+    navigation_input = build_navigation_task_input(
+        section_requests=section_requests,
+        topic_observations=[],
+        source_contexts=model_contexts,
+        source_rows=[],
+    )
+    navigation_response = NavigationTaskResponseV2(
+        schema_version="semantic-source-navigation-task-response-v2",
+        section_descriptions=[],
+        omitted_section_descriptions=[
+            OmittedSectionDescriptionV2(
+                section_candidate_id=item.section_candidate_id,
+                reason="heading_sufficient",
+            )
+            for item in section_requests
+        ],
+        source_navigation_references=[],
+    )
+    navigation_context_ids = {
+        item.context_id for item in navigation_input.source_contexts
+    }
+    navigation_bindings = tuple(
+        item for item in private_bindings if item.context_id in navigation_context_ids
+    )
+    navigation_rows = tuple(
+        extract_structural_rows(parsed, seed.explicit_structure_candidates).rows
+    )
+    navigation = NavigationTaskBinding(
+        task_input=navigation_input,
+        response=navigation_response,
+        context_bindings=navigation_bindings,
+        source_rows=navigation_rows,
+    )
+
+    candidates, term_contexts, term_bindings, candidate_map = (
+        build_compact_term_candidate_cues(parsed, seed, parsed_sha256=parsed_sha256)
+    )
+    terminology_input = build_terminology_task_input(
+        "part_1", source_contexts=term_contexts, candidates=candidates
+    )
+    terminology_response = TerminologyTaskResponseV2(
+        schema_version="semantic-source-terminology-task-response-v2",
+        partition_id="part_1",
+        senses=[],
+        non_identifier_candidate_ids=[],
+        unresolved_candidate_ids=[item.candidate_id for item in candidates],
+        newly_discovered_terms=_empty_task_inventory(),
+        conflicts=[],
+    )
+    terminology = TerminologyTaskBinding(
+        task_input=terminology_input,
+        response=terminology_response,
+        context_bindings=tuple(term_bindings),
+        candidate_id_to_occurrence_id=candidate_map,
+    )
+
+    provenance = ProfileExecutionProvenanceV1(
+        extraction_contract="synthetic-sp02-test-v1",
+        prompt_contract="synthetic-prompt-v1",
+        prompt_sha256="1" * 64,
+        response_schema_sha256="2" * 64,
+        deterministic_seed_contract=seed.extractor_contract,
+        provider_identity="scripted-test-provider",
+        model_identity="test-model@sha256:" + "3" * 64,
+        model_configuration_sha256="4" * 64,
+        normalization_contract=None,
+    )
+    return parsed_sha256, seed, discovery, navigation, terminology, provenance
+
+
+def test_materializer_preserves_unknowns_and_partial_product_coverage() -> None:
+    parsed = _parsed_document()
+    parsed_sha256, seed, discovery, navigation, terminology, provenance = (
+        _materialization_inputs(parsed)
+    )
+    profile = materialize_semantic_discovery_profile(
+        parsed,
+        parsed_sha256=parsed_sha256,
+        seed=seed,
+        discovery=discovery,
+        navigation_batches=(navigation,),
+        terminology_batches=(terminology,),
+        provenance=provenance,
+    )
+
+    assert profile.quality.validation == "source_bound"
+    assert profile.discovery.applicability.items == []
+    assert profile.discovery.applicability.status is InventoryStatus.PARTIAL
+    assert (
+        "no source-supported value"
+        in profile.discovery.applicability.omissions[0].reason
+    )
+    assert profile.navigation.sections.status is InventoryStatus.PARTIAL
+    assert profile.quality.coverage[0].status is InventoryStatus.COMPLETE
+    assert profile.quality.coverage[1].status is InventoryStatus.PARTIAL
+    assert profile.terminology.occurrences.items
+    assert all(
+        item.identifier_kind is IdentifierKind.UNCLASSIFIED_CANDIDATE
+        for item in profile.terminology.occurrences.items
+    )
+
+
+def test_materializer_rejects_private_context_drift() -> None:
+    parsed = _parsed_document()
+    parsed_sha256, seed, discovery, navigation, terminology, provenance = (
+        _materialization_inputs(parsed)
+    )
+    changed_binding = navigation.context_bindings[0].model_copy(
+        update={"source_text": "different source text"}
+    )
+    changed_navigation = NavigationTaskBinding(
+        task_input=navigation.task_input,
+        response=navigation.response,
+        context_bindings=(changed_binding,),
+        source_rows=navigation.source_rows,
+    )
+    with pytest.raises(ValueError, match="does not match its parsed source block"):
+        materialize_semantic_discovery_profile(
+            parsed,
+            parsed_sha256=parsed_sha256,
+            seed=seed,
+            discovery=discovery,
+            navigation_batches=(changed_navigation,),
+            terminology_batches=(terminology,),
+            provenance=provenance,
+        )
+
+
+def test_materializer_rejects_discovery_context_handle_outside_input() -> None:
+    parsed = _parsed_document()
+    parsed_sha256, seed, discovery, navigation, terminology, provenance = (
+        _materialization_inputs(parsed)
+    )
+    forged_title = ContextualClaimV2(
+        value="unsupported title",
+        status=ValueStatus.EXPLICIT_SOURCE,
+        evidence_context_ids=["ctx_999"],
+        derivation_method=DerivationMethod.SOURCE_QUOTE,
+    )
+    changed_discovery = DiscoveryTaskBinding(
+        response=discovery.response.model_copy(
+            update={"descriptive_title": forged_title}
+        ),
+        source_contexts=discovery.source_contexts,
+        context_bindings=discovery.context_bindings,
+        processed_source_block_ids=discovery.processed_source_block_ids,
+    )
+    with pytest.raises(ValueError, match="outside its task input"):
+        materialize_semantic_discovery_profile(
+            parsed,
+            parsed_sha256=parsed_sha256,
+            seed=seed,
+            discovery=changed_discovery,
+            navigation_batches=(navigation,),
+            terminology_batches=(terminology,),
+            provenance=provenance,
+        )
+
+
+def test_materializer_rejects_candidate_identity_substitution() -> None:
+    parsed = _parsed_document("NMR and API labels appear in this source.")
+    parsed_sha256, seed, discovery, navigation, terminology, provenance = (
+        _materialization_inputs(parsed)
+    )
+    assert len(terminology.candidate_id_to_occurrence_id) >= 2
+    candidate_ids = sorted(terminology.candidate_id_to_occurrence_id)
+    changed_map = dict(terminology.candidate_id_to_occurrence_id)
+    changed_map[candidate_ids[0]], changed_map[candidate_ids[1]] = (
+        changed_map[candidate_ids[1]],
+        changed_map[candidate_ids[0]],
+    )
+    changed_terminology = TerminologyTaskBinding(
+        task_input=terminology.task_input,
+        response=terminology.response,
+        context_bindings=terminology.context_bindings,
+        candidate_id_to_occurrence_id=changed_map,
+    )
+    with pytest.raises(ValueError, match="candidate ID does not match the seed"):
+        materialize_semantic_discovery_profile(
+            parsed,
+            parsed_sha256=parsed_sha256,
+            seed=seed,
+            discovery=discovery,
+            navigation_batches=(navigation,),
+            terminology_batches=(changed_terminology,),
+            provenance=provenance,
+        )
+
+
+def test_materializer_retains_ambiguous_competing_definitions() -> None:
+    from offline_rag.ingestion.semantic_profile_tasks import (
+        TermApplicabilityV2,
+        TermConflictObservationV2,
+        TermSenseObservationV2,
+    )
+
+    parsed = _parsed_document("NMR has two documented contextual senses.")
+    parsed_sha256, seed, discovery, navigation, terminology, provenance = (
+        _materialization_inputs(parsed)
+    )
+    assert len(terminology.task_input.candidates) == 1
+    cue = terminology.task_input.candidates[0]
+    evidence_context = cue.context_id
+
+    def supported(value: Any) -> ContextualClaimV2[Any]:
+        return ContextualClaimV2(
+            value=value,
+            status=ValueStatus.DERIVED_SUPPORTED,
+            evidence_context_ids=[evidence_context],
+            derivation_method=DerivationMethod.MODEL_INTERPRETATION,
+        )
+
+    def unknown() -> ContextualClaimV2[Any]:
+        return _unknown_claim()
+
+    def interpretation(
+        definition: str,
+        kind: IdentifierKind = IdentifierKind.ACRONYM,
+    ) -> TermSenseObservationV2:
+        return TermSenseObservationV2(
+            observed_label=cue.observed_spelling,
+            candidate_ids=[cue.candidate_id],
+            identifier_kind=supported(kind),
+            exact_source_expansion=unknown(),
+            preferred_concept_or_measurement=unknown(),
+            definition=supported(definition),
+            quantity_or_property_kind=unknown(),
+            source_unit=unknown(),
+            applicability=TermApplicabilityV2(
+                manufacturer=unknown(),
+                tool_or_instrument=unknown(),
+                revision=unknown(),
+                software_or_firmware=unknown(),
+                acquisition_mode=unknown(),
+                use_context=unknown(),
+            ),
+            verified_aliases=[],
+            related_concepts=[],
+        )
+
+    conflict = TermConflictObservationV2(
+        candidate_ids=[cue.candidate_id],
+        interpretations=[
+            interpretation("First context-specific interpretation."),
+            interpretation(
+                "Second context-specific interpretation.",
+                IdentifierKind.CURVE_MNEMONIC,
+            ),
+        ],
+        evidence_context_ids=[evidence_context],
+    )
+    response = TerminologyTaskResponseV2(
+        schema_version="semantic-source-terminology-task-response-v2",
+        partition_id=terminology.task_input.partition_id,
+        senses=[],
+        non_identifier_candidate_ids=[],
+        unresolved_candidate_ids=[],
+        newly_discovered_terms=_empty_task_inventory(),
+        conflicts=[conflict],
+    )
+    changed_terminology = TerminologyTaskBinding(
+        task_input=terminology.task_input,
+        response=response,
+        context_bindings=terminology.context_bindings,
+        candidate_id_to_occurrence_id=terminology.candidate_id_to_occurrence_id,
+    )
+
+    profile = materialize_semantic_discovery_profile(
+        parsed,
+        parsed_sha256=parsed_sha256,
+        seed=seed,
+        discovery=discovery,
+        navigation_batches=(navigation,),
+        terminology_batches=(changed_terminology,),
+        provenance=provenance,
+    )
+    preserved = profile.terminology.conflicts.items[0]
+    assert len(preserved.competing_sense_ids) == 2
+    definitions = {
+        sense.definition.value
+        for sense in (
+            *profile.terminology.acronyms.items,
+            *profile.terminology.mnemonics.items,
+        )
+    }
+    assert definitions == {
+        "First context-specific interpretation.",
+        "Second context-specific interpretation.",
+    }
+    assert profile.terminology.acronyms.status is InventoryStatus.PARTIAL
+    assert profile.terminology.mnemonics.status is InventoryStatus.PARTIAL
+
+
+def test_unresolved_identifier_kind_keeps_taxonomy_inventories_partial() -> None:
+    from offline_rag.ingestion.semantic_profile_tasks import (
+        TermApplicabilityV2,
+        TermSenseObservationV2,
+    )
+
+    parsed = _parsed_document("NMR appears in this source.")
+    parsed_sha256, seed, discovery, navigation, terminology, provenance = (
+        _materialization_inputs(parsed)
+    )
+    cue = terminology.task_input.candidates[0]
+
+    def supported(value: Any) -> ContextualClaimV2[Any]:
+        return ContextualClaimV2(
+            value=value,
+            status=ValueStatus.DERIVED_SUPPORTED,
+            evidence_context_ids=[cue.context_id],
+            derivation_method=DerivationMethod.MODEL_INTERPRETATION,
+        )
+
+    unknown = _unknown_claim([cue.context_id])
+    unresolved_kind = TermSenseObservationV2(
+        observed_label=cue.observed_spelling,
+        candidate_ids=[cue.candidate_id],
+        identifier_kind=unknown,
+        exact_source_expansion=_unknown_claim(),
+        preferred_concept_or_measurement=_unknown_claim(),
+        definition=supported("A source-supported unresolved identifier sense."),
+        quantity_or_property_kind=_unknown_claim(),
+        source_unit=_unknown_claim(),
+        applicability=TermApplicabilityV2(
+            manufacturer=_unknown_claim(),
+            tool_or_instrument=_unknown_claim(),
+            revision=_unknown_claim(),
+            software_or_firmware=_unknown_claim(),
+            acquisition_mode=_unknown_claim(),
+            use_context=_unknown_claim(),
+        ),
+        verified_aliases=[],
+        related_concepts=[],
+    )
+    response = terminology.response.model_copy(
+        update={"senses": [unresolved_kind], "unresolved_candidate_ids": []}
+    )
+    changed_terminology = TerminologyTaskBinding(
+        task_input=terminology.task_input,
+        response=response,
+        context_bindings=terminology.context_bindings,
+        candidate_id_to_occurrence_id=terminology.candidate_id_to_occurrence_id,
+    )
+
+    profile = materialize_semantic_discovery_profile(
+        parsed,
+        parsed_sha256=parsed_sha256,
+        seed=seed,
+        discovery=discovery,
+        navigation_batches=(navigation,),
+        terminology_batches=(changed_terminology,),
+        provenance=provenance,
+    )
+
+    assert profile.terminology.acronyms.status is InventoryStatus.PARTIAL
+    assert profile.terminology.mnemonics.status is InventoryStatus.PARTIAL
+    assert profile.terminology.occurrences.items[0].identifier_kind is (
+        IdentifierKind.UNCLASSIFIED_CANDIDATE
+    )

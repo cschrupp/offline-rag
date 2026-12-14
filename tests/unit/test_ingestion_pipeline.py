@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import hashlib
 from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
 
 from offline_rag.config import load_settings
+from offline_rag.core.ids import parsed_artifact_id
 from offline_rag.domain.blocks import (
     ContentBlock,
     ContentType,
@@ -17,8 +19,22 @@ from offline_rag.domain.blocks import (
 )
 from offline_rag.domain.documents import Document
 from offline_rag.domain.ingestion import FileIngestionStatus, IngestionStatus
-from offline_rag.ingestion.docling_parser import DoclingPdfParser
-from offline_rag.ingestion.persistence import write_parsed_document
+from offline_rag.ingestion.docling_artifacts import write_provisioning_manifest
+from offline_rag.ingestion.docling_parser import (
+    DoclingNativeStructureCaptureTelemetry,
+    DoclingNativeStructureParseResult,
+    DoclingPdfParser,
+)
+from offline_rag.ingestion.docling_structure import (
+    build_docling_native_structure_sidecar,
+    load_docling_native_structure_sidecar,
+    load_native_capture_receipt,
+)
+from offline_rag.ingestion.persistence import (
+    load_corpus_manifest,
+    load_corpus_state,
+    write_parsed_document,
+)
 from offline_rag.ingestion.pipeline import run_ingestion
 
 
@@ -63,18 +79,26 @@ def test_additive_corpus_and_isolation(tmp_path: Path) -> None:
     (docs / "b.txt").write_text("bbb\n", encoding="utf-8")
     settings = _settings(tmp_path)
 
-    first = run_ingestion(settings=settings, inputs=[docs / "a.txt"], corpus_name="alpha")
+    first = run_ingestion(
+        settings=settings, inputs=[docs / "a.txt"], corpus_name="alpha"
+    )
     assert first.files_added == 1
-    second = run_ingestion(settings=settings, inputs=[docs / "b.txt"], corpus_name="alpha")
+    second = run_ingestion(
+        settings=settings, inputs=[docs / "b.txt"], corpus_name="alpha"
+    )
     assert second.status == IngestionStatus.SUCCESS
     assert second.corpus_id != first.corpus_id
 
     # Partial re-ingest of A must keep B.
-    third = run_ingestion(settings=settings, inputs=[docs / "a.txt"], corpus_name="alpha")
+    third = run_ingestion(
+        settings=settings, inputs=[docs / "a.txt"], corpus_name="alpha"
+    )
     assert third.status == IngestionStatus.NO_OP
     assert third.corpus_id == second.corpus_id
 
-    other = run_ingestion(settings=settings, inputs=[docs / "a.txt"], corpus_name="beta")
+    other = run_ingestion(
+        settings=settings, inputs=[docs / "a.txt"], corpus_name="beta"
+    )
     assert other.corpus_id  # may match content snapshot, but state is isolated
     assert (tmp_path / "corpora" / "alpha" / "state.json").exists()
     assert (tmp_path / "corpora" / "beta" / "state.json").exists()
@@ -273,3 +297,174 @@ def test_pdf_with_usable_blocks_remains_eligible(
     assert report.status == IngestionStatus.SUCCESS
     assert report.files_parsed == 1
     assert report.blocks_total == 1
+
+
+def test_native_structure_capture_uses_ingestion_custody_and_reuses_receipt(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from offline_rag.ingestion import docling_structure
+
+    docs = tmp_path / "docs"
+    docs.mkdir()
+    pdf = docs / "native.pdf"
+    pdf.write_bytes(b"%PDF synthetic native-structure test")
+    settings = _settings(tmp_path)
+    parser_stack = {
+        "backend_identity": "docling-test-backend",
+        "docling_version": "2.test",
+        "docling_core_version": "2.test",
+        "docling_parse_version": "7.test",
+        "ocr_enabled": False,
+    }
+    model_root = settings.paths.docling_artifacts
+    model_root.mkdir(parents=True)
+    model_file = model_root / "tableformer.bin"
+    model_file.write_bytes(b"fixture model")
+    write_provisioning_manifest(model_root, docling_version="test")
+    model_artifacts = docling_structure.fingerprint_docling_artifacts(model_root)
+    parse_cfg = "f" * 64
+    calls = 0
+
+    def parser_stack_identity(self):
+        return parser_stack
+
+    def parse_config(self):
+        return parse_cfg
+
+    def parse_with_structure(self, path, *, document_id, content_hash):
+        nonlocal calls
+        calls += 1
+        parsed = _parsed_pdf(
+            path=path,
+            document_id=document_id,
+            content_hash=content_hash,
+            body="Native source text for a custody regression.",
+            include_ocr_warning=False,
+            parse_config_hash=parse_cfg,
+        )
+        parsed = parsed.model_copy(
+            update={
+                "parser_version": DoclingPdfParser.version,
+                "parsed_artifact_id": parsed_artifact_id(document_id, parse_cfg),
+                "metadata": {"parser_stack": parser_stack},
+                "document": parsed.document.model_copy(
+                    update={
+                        "parser_version": DoclingPdfParser.version,
+                        "metadata": {"parser_stack": parser_stack},
+                    }
+                ),
+            }
+        )
+        native = {
+            "texts": [{"self_ref": "#/texts/0", "text": parsed.blocks[0].text}],
+            "tables": [],
+            "pictures": [],
+            "key_value_items": [],
+            "form_items": [],
+            "field_regions": [],
+            "field_items": [],
+            "groups": [],
+        }
+        sidecar = build_docling_native_structure_sidecar(
+            docling_document=type(
+                "NativeDocumentFixture",
+                (),
+                {"model_dump": lambda _self, *, mode: native},
+            )(),
+            parsed=parsed,
+            parsed_sha256=hashlib.sha256(parsed.model_dump_json().encode()).hexdigest(),
+            parser_stack=parser_stack,
+            model_artifacts=model_artifacts,
+            parsed_block_ids_by_native_ref={"#/texts/0": [parsed.blocks[0].id]},
+        )
+        return DoclingNativeStructureParseResult(
+            parsed_document=parsed,
+            sidecar=sidecar,
+            telemetry=DoclingNativeStructureCaptureTelemetry(
+                stage_durations_ms={"docling_conversion": 12},
+                conversion_warning_count=1,
+                conversion_warning_classes={"FixtureWarning": 1},
+                table_markdown_fallback_count=0,
+                unsupported_label_count=0,
+            ),
+        )
+
+    monkeypatch.setattr(
+        DoclingPdfParser, "parser_stack_provenance", parser_stack_identity
+    )
+    monkeypatch.setattr(DoclingPdfParser, "parse_config_hash", parse_config)
+    monkeypatch.setattr(
+        DoclingPdfParser, "parse_with_native_structure", parse_with_structure
+    )
+    monkeypatch.setattr(
+        docling_structure,
+        "fingerprint_docling_artifacts",
+        lambda _root: model_artifacts,
+    )
+
+    first = run_ingestion(
+        settings=settings,
+        inputs=[pdf],
+        corpus_name="native-capture",
+        capture_docling_native_structure=True,
+    )
+    assert first.status is IngestionStatus.SUCCESS
+    assert calls == 1
+
+    state_path = settings.paths.corpora / "native-capture" / "state.json"
+    state = load_corpus_state(state_path)
+    source_entry = next(iter(state.sources.values()))
+    assert source_entry.native_structure_sidecar_id
+    assert source_entry.native_capture_receipt_id
+    parsed = _parsed_pdf(
+        path=pdf,
+        document_id=source_entry.document_id,
+        content_hash=source_entry.source_content_hash,
+        body="Native source text for a custody regression.",
+        include_ocr_warning=False,
+        parse_config_hash=parse_cfg,
+    ).model_copy(
+        update={
+            "parser_version": DoclingPdfParser.version,
+            "parsed_artifact_id": source_entry.parsed_artifact_id,
+            "metadata": {"parser_stack": parser_stack},
+            "document": _parsed_pdf(
+                path=pdf,
+                document_id=source_entry.document_id,
+                content_hash=source_entry.source_content_hash,
+                body="Native source text for a custody regression.",
+                include_ocr_warning=False,
+                parse_config_hash=parse_cfg,
+            ).document.model_copy(
+                update={
+                    "parser_version": DoclingPdfParser.version,
+                    "metadata": {"parser_stack": parser_stack},
+                }
+            ),
+        }
+    )
+    parsed_sha256 = hashlib.sha256(parsed.model_dump_json().encode()).hexdigest()
+    sidecar = load_docling_native_structure_sidecar(
+        settings.paths.processed,
+        source_entry.native_structure_sidecar_id,
+        parsed,
+        parsed_sha256=parsed_sha256,
+    )
+    receipt = load_native_capture_receipt(
+        settings.paths.processed, source_entry.native_capture_receipt_id, sidecar
+    )
+    assert receipt.conversion_warning_count == 1
+    assert receipt.conversion_warning_classes == {"FixtureWarning": 1}
+    manifest_path = settings.paths.manifests / f"{first.corpus_id}.json"
+    manifest = load_corpus_manifest(manifest_path)
+    assert manifest.documents[0].native_structure_sidecar_id == sidecar.sidecar_id
+
+    second = run_ingestion(
+        settings=settings,
+        inputs=[pdf],
+        corpus_name="native-capture",
+        capture_docling_native_structure=True,
+    )
+    assert second.status is IngestionStatus.NO_OP
+    assert calls == 1
