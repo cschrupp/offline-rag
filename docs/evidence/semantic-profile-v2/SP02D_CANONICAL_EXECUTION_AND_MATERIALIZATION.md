@@ -97,3 +97,24 @@ and pinned custody. The main ingestion loop shrank by 187 lines. The two
 semantic policies retain separate stage-specific retry and completion
 decisions around the common attempt store and decoder. They have different
 accepted normalization and reporting contracts.
+
+## C6 residual correction
+
+SOL accepted C1–C5 and C7 on `f9aa37e3` within the provider-free qualification
+boundary. The residual successor preserves incomplete terminology discovery
+even when every source context was presented and the candidate inventory was
+accounted for. Explicit terminology omissions reach the identifier inventories.
+Discovery partitions that declare completion still exclude their explicitly
+omitted contexts from completed inspection and retain the omission evidence.
+
+The completed task snapshot retains the submitted model and the immutable
+execution identity used by the existing checkpoint. Materialization checks
+provider, model and digest, configuration, and selected experimental arm
+across every contributing result. No profile schema or checkpoint storage
+format was added. The integrated regression includes incomplete and
+unavailable terminology, contradictory completion with an explicit
+omission, and cross-arm, mixed-model and provenance mismatch rejection.
+SP02E remains gated pending independent review. G1 remains withheld.
+
+Qualification: 85 focused tests passed, including the integrated provider-free
+acceptance case. Ruff lint, formatting and Git whitespace checks passed.

@@ -95,6 +95,7 @@ def _task_spec(
             "provider": "scripted-test-provider",
             "model_digest": "sha256:" + "a" * 64,
             "configuration_sha256": "b" * 64,
+            "arm": "scripted",
         },
     )
 
@@ -181,6 +182,7 @@ def test_sp02_executor_identity_changes_do_not_reuse_a_cache_entry(
             "provider": "another-provider",
             "model_digest": "sha256:" + "a" * 64,
             "configuration_sha256": "b" * 64,
+            "arm": "scripted",
         }
     )
     second = _execute(changed, generator, store)
@@ -523,8 +525,8 @@ def _materialization_inputs(parsed: ParsedDocument):
         response_schema_sha256="2" * 64,
         deterministic_seed_contract=seed.extractor_contract,
         provider_identity="scripted-test-provider",
-        model_identity="test-model@sha256:" + "3" * 64,
-        model_configuration_sha256="4" * 64,
+        model_identity="test-model@sha256:" + "a" * 64,
+        model_configuration_sha256="b" * 64,
         normalization_contract=None,
     )
     return parsed_sha256, seed, discovery, navigation, terminology, provenance
@@ -819,6 +821,34 @@ def test_unresolved_identifier_kind_keeps_taxonomy_inventories_partial() -> None
         IdentifierKind.UNCLASSIFIED_CANDIDATE
     )
 
+    classified = unresolved_kind.model_copy(
+        update={"identifier_kind": supported(IdentifierKind.ACRONYM)}
+    )
+    for status, expected in (
+        (InventoryStatus.INSPECTED_NOT_FOUND, InventoryStatus.COMPLETE),
+        (InventoryStatus.PARTIAL, InventoryStatus.PARTIAL),
+        (InventoryStatus.UNAVAILABLE, InventoryStatus.PARTIAL),
+    ):
+        classified_response = response.model_copy(
+            update={
+                "senses": [classified],
+                "newly_discovered_terms": response.newly_discovered_terms.model_copy(
+                    update={"status": status},
+                ),
+            }
+        )
+        projected = _project_profile(
+            parsed,
+            parsed_sha256=parsed_sha256,
+            seed=seed,
+            discovery=discovery,
+            navigation_batches=(navigation,),
+            provenance=provenance,
+            terminology_batches=(replace(terminology, response=classified_response),),
+        )
+        assert len(projected.terminology.acronyms.items) == 1
+        assert projected.terminology.acronyms.status is expected
+
 
 def qualify_profile_lineage(parsed: ParsedDocument, tmp_path: Path) -> None:
     """Exercise the real task contracts from a canonically ingested fixture."""
@@ -896,7 +926,7 @@ def qualify_profile_lineage(parsed: ParsedDocument, tmp_path: Path) -> None:
             planned_input_tokens=planned,
             effective_context_tokens=16000,
             safety_margin_tokens=16,
-            maximum_provider_calls=12,
+            maximum_provider_calls=24,
         )
         assert generator.requests == [build_task_request(task_spec)]
         assert completed.observation.input_tokens == _measure(generator.requests[0])
@@ -964,13 +994,14 @@ def qualify_profile_lineage(parsed: ParsedDocument, tmp_path: Path) -> None:
         terminology.response,
     )
 
-    def profile(results):
+    def profile(results, declared=provenance, arm="scripted"):
         return materialize_semantic_discovery_profile(
             parsed,
             parsed_sha256=parsed_sha,
             seed=seed,
             results=results,
-            provenance=provenance,
+            experimental_arm=arm,
+            provenance=declared,
         )
 
     result = profile((*initial, rollup, synthesis, term))
@@ -995,3 +1026,80 @@ def qualify_profile_lineage(parsed: ParsedDocument, tmp_path: Path) -> None:
         .status
         is InventoryStatus.PARTIAL
     )
+
+    omitted_response = partition_responses[0]
+    omission = tasks.TaskOmissionV2(
+        reason="An explicit inspection gap",
+        source_context_ids=[contexts[0].context_id],
+    )
+    omitted = execute(
+        replace(specs[0], task_id="explicit-omission"),
+        omitted_response.model_copy(
+            update={
+                "observations": omitted_response.observations.model_copy(
+                    update={"omissions": [omission]}
+                ),
+            }
+        ),
+        measured[0],
+    )
+    coverage = profile((omitted, initial[1], rollup, synthesis, term)).quality.coverage[
+        0
+    ]
+    assert coverage.status is InventoryStatus.PARTIAL
+    assert omission.reason in [item.reason for item in coverage.omissions]
+
+    for status in (
+        InventoryStatus.PARTIAL,
+        InventoryStatus.UNAVAILABLE,
+        InventoryStatus.INSPECTED_NOT_FOUND,
+    ):
+        term_with_gap = execute(
+            replace(base, task_id=f"term-{status}", input_model=terminology.task_input),
+            terminology.response.model_copy(
+                update={
+                    "newly_discovered_terms": terminology.response.newly_discovered_terms.model_copy(
+                        update={
+                            "status": status,
+                            "omissions": [omission]
+                            if status is InventoryStatus.INSPECTED_NOT_FOUND
+                            else [],
+                        },
+                    ),
+                }
+            ),
+        )
+        projected = profile((*initial, rollup, synthesis, term_with_gap)).terminology
+        for inventory in (
+            projected.acronyms,
+            projected.mnemonics,
+            projected.other_identifiers,
+        ):
+            assert inventory.status is InventoryStatus.PARTIAL
+            if status is InventoryStatus.INSPECTED_NOT_FOUND:
+                assert inventory.omissions[0].reason == omission.reason
+
+    for change in (
+        {"provider_identity": "other"},
+        {"model_identity": "other-model"},
+        {"model_configuration_sha256": "c" * 64},
+    ):
+        with pytest.raises(ValueError, match="differs from profile provenance or arm"):
+            profile(
+                (*initial, rollup, synthesis, term),
+                provenance.model_copy(update=change),
+            )
+    with pytest.raises(ValueError, match="differs from profile provenance or arm"):
+        profile((*initial, rollup, synthesis, term), arm="different")
+    for changed in (
+        replace(
+            base, execution_identity={**base.execution_identity, "arm": "different"}
+        ),
+        replace(base, model="different-model"),
+    ):
+        mixed = execute(
+            replace(changed, task_id="mixed", input_model=terminology.task_input),
+            terminology.response,
+        )
+        with pytest.raises(ValueError, match="differs from profile provenance or arm"):
+            profile((*initial, rollup, synthesis, mixed))

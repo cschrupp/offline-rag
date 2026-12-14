@@ -141,6 +141,8 @@ class SemanticProfileTaskResult:
     _input_json: str
     _response_json: str
     _input_type: type[BaseModel]
+    model: str
+    execution_identity: tuple[tuple[str, str], ...]
 
     @property
     def task_input(self) -> BaseModel:
@@ -220,9 +222,15 @@ def execute_semantic_profile_task(
         raise ValueError("SP02 task identity and stage are required")
     if not tokenizer_identity:
         raise ValueError("SP02 tokenizer identity is required")
-    if not spec.execution_identity or any(
+    identity = dict(spec.execution_identity)
+    if not {
+        "provider",
+        "model_digest",
+        "configuration_sha256",
+        "arm",
+    } <= identity.keys() or any(
         not isinstance(key, str) or not key or not isinstance(value, str) or not value
-        for key, value in spec.execution_identity.items()
+        for key, value in identity.items()
     ):
         raise ValueError("SP02 task requires a complete execution identity")
     if effective_context_tokens <= 0 or safety_margin_tokens < 0:
@@ -270,7 +278,7 @@ def execute_semantic_profile_task(
                 "contract": SP02_TASK_CACHE_CONTRACT,
                 "task_id": spec.task_id,
                 "request": request_hash,
-                "execution": dict(spec.execution_identity),
+                "execution": identity,
                 "tokenizer": tokenizer_identity,
                 "input_tokens": input_tokens,
                 "context": effective_context_tokens,
@@ -348,6 +356,8 @@ def execute_semantic_profile_task(
             request.messages[-1].content,
             parsed.model_dump_json(),
             type(task_input),
+            request.model,
+            tuple(sorted(identity.items())),
         )
 
     cached = checkpoint_store.load(call_key)
@@ -376,7 +386,7 @@ def execute_semantic_profile_task(
                 "tokenizer_identity": tokenizer_identity,
                 "request_sha256": request_hash,
                 "execution_identity_sha256": hashlib.sha256(
-                    _canonical_bytes(dict(spec.execution_identity or {}))
+                    _canonical_bytes(identity)
                 ).hexdigest(),
             },
             normalization_policy=None,

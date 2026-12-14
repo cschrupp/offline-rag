@@ -1119,6 +1119,7 @@ def _terminology_product(
     conflicts: list[ConflictRecordV1] = []
     omissions: list[InventoryOmissionV1] = []
     taxonomy_uncertainties: list[InventoryOmissionV1] = []
+    discovery_incomplete = False
 
     for batch_index, batch in enumerate(batches, start=1):
         if batch.response.partition_id != batch.task_input.partition_id:
@@ -1347,14 +1348,18 @@ def _terminology_product(
             omissions.append(uncertainty)
             taxonomy_uncertainties.append(uncertainty)
 
-        task_omissions = batch.response.newly_discovered_terms.omissions
-        for omission in task_omissions:
-            omissions.append(
-                InventoryOmissionV1(
-                    reason=omission.reason,
-                    evidence=_context_locators(omission.source_context_ids, contexts),
-                )
+        discovery = batch.response.newly_discovered_terms
+        discovery_incomplete |= bool(discovery.omissions) or discovery.status not in {
+            InventoryStatus.COMPLETE,
+            InventoryStatus.INSPECTED_NOT_FOUND,
+        }
+        for omission in discovery.omissions:
+            item = InventoryOmissionV1(
+                reason=omission.reason,
+                evidence=_context_locators(omission.source_context_ids, contexts),
             )
+            omissions.append(item)
+            taxonomy_uncertainties.append(item)
         for new_index, item in enumerate(
             batch.response.newly_discovered_terms.items, start=1
         ):
@@ -1505,17 +1510,19 @@ def _terminology_product(
         block.id for block in parsed.blocks if block.id in inspected_blocks
     ]
 
+    semantic_complete = coverage_complete and not discovery_incomplete
+
     def term_inventory(
         items: list[Any], extra_omissions: list[InventoryOmissionV1] | None = None
     ):
         combined_omissions = list(extra_omissions or [])
         status = (
             InventoryStatus.COMPLETE
-            if items and not combined_omissions and coverage_complete
+            if items and not combined_omissions and semantic_complete
             else InventoryStatus.PARTIAL
             if items or combined_omissions
             else InventoryStatus.INSPECTED_NOT_FOUND
-            if coverage_complete
+            if semantic_complete
             else InventoryStatus.PARTIAL
         )
         return EvidenceInventory(
@@ -1557,6 +1564,7 @@ def _project_profile(
     provenance: ProfileExecutionProvenanceV1,
     discovery_processed: set[str] | None = None,
     execution_keys: tuple[str, ...] = (),
+    discovery_omissions: list[InventoryOmissionV1] | None = None,
 ) -> SemanticDiscoveryProfileV1:
     """Project source-bound SP02 outputs into a sealed and validated SP01 profile."""
     validate_seed_source_binding(seed, parsed, parsed_sha256=parsed_sha256)
@@ -1711,7 +1719,7 @@ def _project_profile(
     )
 
     coverage = [
-        _coverage("discovery", parsed, discovery_processed),
+        _coverage("discovery", parsed, discovery_processed, discovery_omissions),
         _coverage("navigation", parsed, navigation_processed),
         _coverage("terminology", parsed, terminology_processed),
         _coverage("quality", parsed, all_block_ids),
@@ -1751,8 +1759,25 @@ def materialize_semantic_discovery_profile(
     seed: DeterministicDiscoverySeedV1,
     results: tuple[SemanticProfileTaskResult, ...],
     provenance: ProfileExecutionProvenanceV1,
+    experimental_arm: str,
 ) -> SemanticDiscoveryProfileV1:
     """Project completed stage results and verify discovery lineage in task order."""
+    if not experimental_arm:
+        raise ValueError("materialization requires a selected experimental arm")
+    for result in results:
+        identity = dict(result.execution_identity)
+        if (
+            identity.get("arm") != experimental_arm
+            or identity.get("provider") != provenance.provider_identity
+            or f"{result.model}@{identity.get('model_digest')}"
+            != provenance.model_identity
+            or identity.get("configuration_sha256")
+            != provenance.model_configuration_sha256
+            or result.execution_identity != results[0].execution_identity
+        ):
+            raise ValueError(
+                "SP02 execution identity differs from profile provenance or arm"
+            )
     source_contexts, private = tasks.create_task_contexts(parsed)
     canonical = {item.context_id: item for item in source_contexts}
     bindings = {item.context_id: item for item in private}
@@ -1775,6 +1800,8 @@ def materialize_semantic_discovery_profile(
     )
     inspected: set[str] = set()
     completed: set[str] = set()
+    omitted: set[str] = set()
+    discovery_omissions: list[InventoryOmissionV1] = []
     validated_topics: set[bytes] = set()
     topics: list[DocumentTopicObservationV2] = []
     partition_ids: set[str] = set()
@@ -1795,6 +1822,18 @@ def materialize_semantic_discovery_profile(
                 InventoryStatus.INSPECTED_NOT_FOUND,
             }:
                 completed.update(presented)
+            omitted.update(
+                context_id
+                for omission in response.observations.omissions
+                for context_id in omission.source_context_ids
+            )
+            discovery_omissions.extend(
+                InventoryOmissionV1(
+                    reason=omission.reason,
+                    evidence=_context_locators(omission.source_context_ids, bindings),
+                )
+                for omission in response.observations.omissions
+            )
             topics.extend(response.observations.items)
             validated_topics.update(
                 _canonical(item.model_dump(mode="json"))
@@ -1900,7 +1939,10 @@ def materialize_semantic_discovery_profile(
         navigation_batches=tuple(navigation),
         terminology_batches=tuple(terminology),
         provenance=provenance,
-        discovery_processed={bindings[key].source_block_id for key in completed},
+        discovery_processed={
+            bindings[key].source_block_id for key in completed - omitted
+        },
+        discovery_omissions=discovery_omissions,
         execution_keys=tuple(
             _identity(
                 "spexec",
