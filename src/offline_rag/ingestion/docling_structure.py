@@ -7,14 +7,11 @@ blocks, passage text, locators, or index identity.
 
 from __future__ import annotations
 
-import errno
 import hashlib
 import json
 import os
 import re
-import stat
 import time
-import uuid
 from pathlib import Path, PurePosixPath
 from typing import Annotated, Any, Literal
 
@@ -25,6 +22,12 @@ from offline_rag.domain.blocks import ParsedDocument
 from offline_rag.ingestion.docling_artifacts import (
     ARTIFACT_MANIFEST_NAME,
     artifact_manifest_path,
+)
+from offline_rag.ingestion.io import (
+    open_artifact_root,
+    publish_immutable_bytes_at,
+    read_pinned_artifact,
+    read_regular_file_at,
 )
 from offline_rag.ingestion.semantic_profile_discovery import (
     Sha256,
@@ -202,73 +205,6 @@ def _sha256_file(path: Path) -> str:
         for chunk in iter(lambda: stream.read(1024 * 1024), b""):
             digest.update(chunk)
     return digest.hexdigest()
-
-
-def _open_artifact_root(root: Path) -> tuple[Path, int]:
-    """Open the caller-authorized artifact root without following later paths."""
-    candidate = Path(root).expanduser()
-    if candidate.is_symlink():
-        raise ValueError("native artifact root cannot be a symlink")
-    resolved = candidate.resolve(strict=True)
-    flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_CLOEXEC", 0)
-    descriptor = os.open(resolved, flags)
-    return resolved, descriptor
-
-
-def _read_regular_file_at(root_fd: int, filename: str) -> bytes:
-    """Read one non-symlink regular file relative to an already-open root."""
-    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0)
-    try:
-        descriptor = os.open(filename, flags, dir_fd=root_fd)
-    except OSError as exc:
-        if exc.errno in {errno.ELOOP, errno.ENOTDIR}:
-            raise ValueError("native artifact path is not a regular file") from exc
-        raise
-    try:
-        info = os.fstat(descriptor)
-        if not stat.S_ISREG(info.st_mode):
-            raise ValueError("native artifact must be a regular file")
-        chunks: list[bytes] = []
-        while chunk := os.read(descriptor, 1024 * 1024):
-            chunks.append(chunk)
-        return b"".join(chunks)
-    finally:
-        os.close(descriptor)
-
-
-def _publish_immutable_bytes_at(root_fd: int, filename: str, data: bytes) -> None:
-    """Publish a file without replacement, safely handling concurrent writers."""
-    temp_name = f".{filename}.{uuid.uuid4().hex}.tmp"
-    flags = (
-        os.O_WRONLY
-        | os.O_CREAT
-        | os.O_EXCL
-        | getattr(os, "O_NOFOLLOW", 0)
-        | getattr(os, "O_CLOEXEC", 0)
-    )
-    descriptor = os.open(temp_name, flags, 0o600, dir_fd=root_fd)
-    try:
-        with os.fdopen(descriptor, "wb", closefd=False) as stream:
-            stream.write(data)
-            stream.flush()
-            os.fsync(stream.fileno())
-        try:
-            os.link(
-                temp_name,
-                filename,
-                src_dir_fd=root_fd,
-                dst_dir_fd=root_fd,
-                follow_symlinks=False,
-            )
-        except FileExistsError:
-            return
-        os.fsync(root_fd)
-    finally:
-        os.close(descriptor)
-        try:
-            os.unlink(temp_name, dir_fd=root_fd)
-        except FileNotFoundError:
-            pass
 
 
 def fingerprint_docling_artifacts(artifacts_path: Path) -> DoclingModelArtifactsV1:
@@ -566,15 +502,15 @@ def write_docling_native_structure_sidecar(
         )
     destination_root = Path(root).expanduser()
     destination_root.mkdir(parents=True, exist_ok=True)
-    resolved_root, root_fd = _open_artifact_root(destination_root)
+    resolved_root, root_fd = open_artifact_root(destination_root)
     filename = f"{sidecar.sidecar_id}.json"
     try:
         publication_started = time.perf_counter()
         try:
-            _publish_immutable_bytes_at(root_fd, filename, data)
+            publish_immutable_bytes_at(root_fd, filename, data)
         except FileExistsError:
             pass
-        existing = _read_regular_file_at(root_fd, filename)
+        existing = read_regular_file_at(root_fd, filename)
         if artifact_bytes_hash(existing) != digest:
             raise RuntimeError(
                 "immutable native structure sidecar path has different bytes"
@@ -595,16 +531,12 @@ def load_docling_native_structure_sidecar(
     *,
     parsed_sha256: str,
     model_artifact_root: Path | None = None,
+    expected_digest: str | None = None,
 ) -> DoclingNativeStructureSidecarV1:
     """Load an exact sidecar ID and verify it against its immutable parsed source."""
     if re.fullmatch(r"docstruct_[a-f0-9]{64}", sidecar_id) is None:
         raise ValueError("invalid native structure sidecar ID")
-    _, root_fd = _open_artifact_root(Path(root))
-    filename = f"{sidecar_id}.json"
-    try:
-        data = _read_regular_file_at(root_fd, filename)
-    finally:
-        os.close(root_fd)
+    data = read_pinned_artifact(root, f"{sidecar_id}.json", expected_digest)
     sidecar = DoclingNativeStructureSidecarV1.model_validate_json(data)
     if sidecar.sidecar_id != sidecar_id:
         raise ValueError(
@@ -619,64 +551,10 @@ def load_docling_native_structure_sidecar(
     return sidecar
 
 
-def write_native_capture_receipt(
-    root: Path,
+def _validate_capture_receipt(
     receipt: NativeStructureCaptureReceiptV1,
     sidecar: DoclingNativeStructureSidecarV1,
-) -> tuple[Path, str]:
-    """Persist immutable, content-free capture telemetry beside parsed custody."""
-    if receipt.receipt_id != native_capture_receipt_identity(receipt):
-        raise ValueError("native capture receipt identity is invalid")
-    sidecar_bytes = sidecar.model_dump_json().encode("utf-8")
-    if receipt.sidecar_id != sidecar.sidecar_id:
-        raise ValueError("native capture receipt references another sidecar")
-    if receipt.sidecar_sha256 != hashlib.sha256(sidecar_bytes).hexdigest():
-        raise ValueError("native capture receipt sidecar checksum is invalid")
-    if receipt.source_sha256 != sidecar.source_identity.source_sha256:
-        raise ValueError("native capture receipt source checksum is invalid")
-    if receipt.parsed_sha256 != sidecar.source_identity.parsed_sha256:
-        raise ValueError("native capture receipt parsed checksum is invalid")
-    if receipt.parse_config_hash != sidecar.parser_stack.parse_config_hash:
-        raise ValueError("native capture receipt parse configuration is invalid")
-    if receipt.model_artifact_tree_sha256 != sidecar.model_artifacts.tree_sha256:
-        raise ValueError("native capture receipt model identity is invalid")
-
-    destination_root = Path(root).expanduser()
-    destination_root.mkdir(parents=True, exist_ok=True)
-    resolved_root, root_fd = _open_artifact_root(destination_root)
-    filename = f"{receipt.receipt_id}.capture.json"
-    data = receipt.model_dump_json().encode("utf-8")
-    digest = artifact_bytes_hash(data)
-    try:
-        try:
-            _publish_immutable_bytes_at(root_fd, filename, data)
-        except FileExistsError:
-            pass
-        existing = _read_regular_file_at(root_fd, filename)
-        if artifact_bytes_hash(existing) != digest:
-            raise RuntimeError("immutable native capture receipt conflicts")
-        return resolved_root / filename, digest
-    finally:
-        os.close(root_fd)
-
-
-def load_native_capture_receipt(
-    root: Path,
-    receipt_id: str,
-    sidecar: DoclingNativeStructureSidecarV1,
-) -> NativeStructureCaptureReceiptV1:
-    """Load a receipt and verify its identity and exact sidecar binding."""
-    if re.fullmatch(r"doccap_[a-f0-9]{64}", receipt_id) is None:
-        raise ValueError("invalid native capture receipt ID")
-    _, root_fd = _open_artifact_root(Path(root))
-    filename = f"{receipt_id}.capture.json"
-    try:
-        data = _read_regular_file_at(root_fd, filename)
-    finally:
-        os.close(root_fd)
-    receipt = NativeStructureCaptureReceiptV1.model_validate_json(data)
-    if receipt.receipt_id != receipt_id:
-        raise ValueError("native capture receipt filename does not match identity")
+) -> None:
     sidecar_bytes = sidecar.model_dump_json().encode("utf-8")
     if (
         receipt.receipt_id != native_capture_receipt_identity(receipt)
@@ -688,4 +566,48 @@ def load_native_capture_receipt(
         or receipt.model_artifact_tree_sha256 != sidecar.model_artifacts.tree_sha256
     ):
         raise ValueError("native capture receipt binding is invalid")
+
+
+def write_native_capture_receipt(
+    root: Path,
+    receipt: NativeStructureCaptureReceiptV1,
+    sidecar: DoclingNativeStructureSidecarV1,
+) -> tuple[Path, str]:
+    """Persist immutable, content-free capture telemetry beside parsed custody."""
+    _validate_capture_receipt(receipt, sidecar)
+
+    destination_root = Path(root).expanduser()
+    destination_root.mkdir(parents=True, exist_ok=True)
+    resolved_root, root_fd = open_artifact_root(destination_root)
+    filename = f"{receipt.receipt_id}.capture.json"
+    data = receipt.model_dump_json().encode("utf-8")
+    digest = artifact_bytes_hash(data)
+    try:
+        try:
+            publish_immutable_bytes_at(root_fd, filename, data)
+        except FileExistsError:
+            pass
+        existing = read_regular_file_at(root_fd, filename)
+        if artifact_bytes_hash(existing) != digest:
+            raise RuntimeError("immutable native capture receipt conflicts")
+        return resolved_root / filename, digest
+    finally:
+        os.close(root_fd)
+
+
+def load_native_capture_receipt(
+    root: Path,
+    receipt_id: str,
+    sidecar: DoclingNativeStructureSidecarV1,
+    *,
+    expected_digest: str | None = None,
+) -> NativeStructureCaptureReceiptV1:
+    """Load a receipt and verify its identity and exact sidecar binding."""
+    if re.fullmatch(r"doccap_[a-f0-9]{64}", receipt_id) is None:
+        raise ValueError("invalid native capture receipt ID")
+    data = read_pinned_artifact(root, f"{receipt_id}.capture.json", expected_digest)
+    receipt = NativeStructureCaptureReceiptV1.model_validate_json(data)
+    if receipt.receipt_id != receipt_id:
+        raise ValueError("native capture receipt filename does not match identity")
+    _validate_capture_receipt(receipt, sidecar)
     return receipt

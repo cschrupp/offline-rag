@@ -13,6 +13,7 @@ from typing import Any
 from pydantic import BaseModel, ConfigDict, Field
 
 from offline_rag.chunking.tokenize import TiktokenTokenCounter
+from offline_rag.generation.protocol import GeneratorRequest
 
 QWEN4_ENCODING = "qwen4-verified-base"
 QWEN4_TOKENIZER_ID = "qwen4-official-tokenizer-v1"
@@ -194,6 +195,16 @@ class Qwen4ChatTokenCounter:
                 enable_thinking=False,
             )
         )
+
+    def measure_request_input(self, request: GeneratorRequest) -> int:
+        """Count rendered chat input plus the existing structured-output charge."""
+        if request.response_format is None:
+            raise ValueError("Qwen4 structured request requires its response format")
+        measurement = self.measure_prompt(
+            [{"role": msg.role, "content": msg.content} for msg in request.messages],
+            response_format=request.response_format,
+        )
+        return measurement.input_tokens + measurement.structured_output_tokens
 
     def measure_prompt(
         self,

@@ -1244,14 +1244,9 @@ def plan_discovery_aggregation(
     )
 
 
-def validate_task_context_references(
-    response: BaseModel,
-    *,
-    allowed_context_ids: set[str],
-    allowed_candidate_ids: set[str] | None = None,
-) -> None:
-    """Reject response references outside the exact task payload."""
-    payload = response.model_dump(mode="python")
+def task_references(task: BaseModel) -> tuple[set[str], set[str]]:
+    """Collect compact references from the canonical serialized task."""
+    payload = task.model_dump(mode="python")
     context_keys = {
         "evidence_context_ids",
         "source_context_ids",
@@ -1262,6 +1257,8 @@ def validate_task_context_references(
         "candidate_ids",
         "candidate_id",
         "input_observation_ids",
+        "observation_id",
+        "topic_observation_ids",
         "non_identifier_candidate_ids",
         "unresolved_candidate_ids",
     }
@@ -1292,6 +1289,17 @@ def validate_task_context_references(
                 visit(nested, parent_key)
 
     visit(payload)
+    return observed_contexts, observed_candidates
+
+
+def validate_task_context_references(
+    response: BaseModel,
+    *,
+    allowed_context_ids: set[str],
+    allowed_candidate_ids: set[str] | None = None,
+) -> None:
+    """Reject response references outside the exact task payload."""
+    observed_contexts, observed_candidates = task_references(response)
     if not observed_contexts.issubset(allowed_context_ids):
         raise ValueError("response references a context outside its task input")
     if allowed_candidate_ids is not None and not observed_candidates.issubset(

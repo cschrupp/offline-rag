@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import hashlib
 import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
@@ -13,7 +12,6 @@ from typing import TYPE_CHECKING
 from offline_rag.config.models import AppSettings
 from offline_rag.core.ids import (
     PARSER_SCHEMA_VERSION,
-    artifact_bytes_hash,
     content_hash_from_path,
     corpus_id_from_entries,
     new_execution_id,
@@ -43,15 +41,8 @@ from offline_rag.ingestion.discovery import (
     validate_corpus_name,
 )
 from offline_rag.ingestion.docling_parser import DoclingPdfParser
-from offline_rag.ingestion.docling_structure import (
-    NativeStructureCaptureReceiptV1,
-    load_docling_native_structure_sidecar,
-    load_native_capture_receipt,
-    seal_native_capture_receipt,
-    write_docling_native_structure_sidecar,
-    write_native_capture_receipt,
-)
 from offline_rag.ingestion.markdown_parser import MarkdownParser
+from offline_rag.ingestion.native_capture import retain_native_capture
 from offline_rag.ingestion.persistence import (
     corpus_state_path,
     load_corpus_state,
@@ -123,10 +114,6 @@ def _source_entry_from_parsed(
     parsed: ParsedDocument,
     content_hash: str,
     artifact_hash: str,
-    native_structure_sidecar_id: str | None = None,
-    native_structure_sidecar_hash: str | None = None,
-    native_capture_receipt_id: str | None = None,
-    native_capture_receipt_hash: str | None = None,
 ) -> CorpusSourceEntry:
     assert parsed.parsed_artifact_id
     assert parsed.parse_config_hash
@@ -144,10 +131,6 @@ def _source_entry_from_parsed(
         block_count=len(parsed.blocks),
         processed_artifact_hash=artifact_hash,
         warnings_count=len(parsed.warnings),
-        native_structure_sidecar_id=native_structure_sidecar_id,
-        native_structure_sidecar_hash=native_structure_sidecar_hash,
-        native_capture_receipt_id=native_capture_receipt_id,
-        native_capture_receipt_hash=native_capture_receipt_hash,
     )
 
 
@@ -346,11 +329,20 @@ def run_ingestion(
                 )
             artifact_id = parsed_artifact_id(doc_id, cfg_hash)
 
+            prior_source_entry = previous_sources.get(source.source_path)
             reused = try_load_reusable_artifact(
                 settings.paths.processed,
                 artifact_id,
                 expected_document_id=doc_id,
                 expected_parse_config_hash=cfg_hash,
+                expected_digest=(
+                    prior_source_entry.processed_artifact_hash
+                    if capture_docling_native_structure
+                    and isinstance(parser, DoclingPdfParser)
+                    and prior_source_entry is not None
+                    and prior_source_entry.parsed_artifact_id == artifact_id
+                    else None
+                ),
             )
             published_empty = (published_empty_parses or {}).get(doc_id)
             if published_empty is not None and (
@@ -368,13 +360,6 @@ def run_ingestion(
                 raise DocumentIngestionError(
                     "published non-searchable artifact failed verification"
                 )
-            prior_source_entry = previous_sources.get(source.source_path)
-            native_sidecar = None
-            native_sidecar_id: str | None = None
-            native_sidecar_hash: str | None = None
-            native_receipt_id: str | None = None
-            native_receipt_hash: str | None = None
-            native_receipt_metadata: dict[str, object] | None = None
             native_capture_result = None
             parsed_persistence_ms = 0
             if reused is not None:
@@ -383,91 +368,6 @@ def run_ingestion(
                     _reject_empty_ocr_required_pdf(parsed)
                 status = FileIngestionStatus.REUSED
                 reused_count += 1
-                if capture_docling_native_structure and isinstance(
-                    parser, DoclingPdfParser
-                ):
-                    try:
-                        parsed_sha256 = hashlib.sha256(
-                            parsed.model_dump_json().encode("utf-8")
-                        ).hexdigest()
-                        has_bound_sidecar = bool(
-                            prior_source_entry is not None
-                            and prior_source_entry.parsed_artifact_id == artifact_id
-                            and prior_source_entry.native_structure_sidecar_id
-                            and prior_source_entry.native_structure_sidecar_hash
-                            and prior_source_entry.native_capture_receipt_id
-                            and prior_source_entry.native_capture_receipt_hash
-                        )
-                        if has_bound_sidecar:
-                            assert prior_source_entry is not None
-                            native_sidecar = load_docling_native_structure_sidecar(
-                                settings.paths.processed,
-                                prior_source_entry.native_structure_sidecar_id,
-                                parsed,
-                                parsed_sha256=parsed_sha256,
-                                model_artifact_root=settings.paths.docling_artifacts,
-                            )
-                            expected_sidecar_hash = (
-                                "art_"
-                                + hashlib.sha256(
-                                    native_sidecar.model_dump_json().encode("utf-8")
-                                ).hexdigest()
-                            )
-                            if (
-                                prior_source_entry.native_structure_sidecar_hash
-                                != expected_sidecar_hash
-                            ):
-                                raise ValueError(
-                                    "native sidecar checksum does not match corpus state"
-                                )
-                            receipt = load_native_capture_receipt(
-                                settings.paths.processed,
-                                prior_source_entry.native_capture_receipt_id,
-                                native_sidecar,
-                            )
-                            receipt_hash = artifact_bytes_hash(
-                                receipt.model_dump_json().encode("utf-8")
-                            )
-                            if (
-                                prior_source_entry.native_capture_receipt_hash
-                                != receipt_hash
-                            ):
-                                raise ValueError(
-                                    "native capture receipt checksum does not match corpus state"
-                                )
-                            native_sidecar_id = native_sidecar.sidecar_id
-                            native_sidecar_hash = expected_sidecar_hash
-                            native_receipt_id = receipt.receipt_id
-                            native_receipt_hash = receipt_hash
-                            native_receipt_metadata = {
-                                "status": "reused",
-                                "sidecar_id": native_sidecar_id,
-                                "sidecar_hash": native_sidecar_hash,
-                                "receipt_id": native_receipt_id,
-                                "receipt_hash": native_receipt_hash,
-                            }
-                        else:
-                            # An existing ParsedDocument can receive its first
-                            # sidecar through one verified conversion. Existing
-                            # sidecars are reused above without reconversion.
-                            native_capture_result = parser.parse_with_native_structure(
-                                source.absolute_path,
-                                document_id=doc_id,
-                                content_hash=content_hash,
-                            )
-                            captured_parsed = native_capture_result.parsed_document
-                            if (
-                                captured_parsed.model_dump_json()
-                                != parsed.model_dump_json()
-                            ):
-                                raise ValueError(
-                                    "native capture conversion differs from the reusable parsed artifact"
-                                )
-                            native_sidecar = native_capture_result.sidecar
-                    except Exception as exc:
-                        raise InternalIngestionError(
-                            "native structure reuse or capture validation failed"
-                        ) from exc
             else:
                 try:
                     if isinstance(parser, DoclingPdfParser):
@@ -478,7 +378,6 @@ def run_ingestion(
                                 content_hash=content_hash,
                             )
                             parsed = native_capture_result.parsed_document
-                            native_sidecar = native_capture_result.sidecar
                         else:
                             parsed = parser.parse(
                                 source.absolute_path,
@@ -515,112 +414,44 @@ def run_ingestion(
                 )
                 _reject_empty_ocr_required_pdf(parsed)
                 try:
-                    persistence_started = time.perf_counter()
+                    if native_capture_result is not None:
+                        persistence_started = time.perf_counter()
                     _, artifact_hash = write_parsed_document(
                         settings.paths.processed, parsed
                     )
-                    parsed_persistence_ms = max(
-                        0, int((time.perf_counter() - persistence_started) * 1000)
-                    )
+                    if native_capture_result is not None:
+                        parsed_persistence_ms = max(
+                            0, int((time.perf_counter() - persistence_started) * 1000)
+                        )
                 except Exception as exc:
                     raise InternalIngestionError("artifact persistence failed") from exc
                 status = FileIngestionStatus.PARSED
                 parsed_count += 1
-
-            if native_sidecar is not None and native_capture_result is not None:
-                parsed_sha256 = hashlib.sha256(
-                    parsed.model_dump_json().encode("utf-8")
-                ).hexdigest()
-                native_timing = dict(native_capture_result.telemetry.stage_durations_ms)
-                native_timing["parsed_artifact_persistence"] = parsed_persistence_ms
-                try:
-                    sidecar_path, native_sidecar_hash = (
-                        write_docling_native_structure_sidecar(
-                            settings.paths.processed,
-                            native_sidecar,
-                            parsed,
-                            parsed_sha256=parsed_sha256,
-                            timing_sink_ms=native_timing,
-                        )
-                    )
-                except Exception as exc:
-                    raise InternalIngestionError(
-                        "native structure sidecar publication failed"
-                    ) from exc
-                native_sidecar_id = native_sidecar.sidecar_id
-                receipt = seal_native_capture_receipt(
-                    NativeStructureCaptureReceiptV1(
-                        schema_version="docling-native-capture-receipt-v1",
-                        receipt_id="doccap_" + "0" * 64,
-                        sidecar_id=native_sidecar_id,
-                        sidecar_sha256=hashlib.sha256(
-                            native_sidecar.model_dump_json().encode("utf-8")
-                        ).hexdigest(),
-                        source_sha256=content_hash,
-                        parsed_sha256=parsed_sha256,
-                        parse_config_hash=cfg_hash,
-                        model_artifact_tree_sha256=(
-                            native_sidecar.model_artifacts.tree_sha256
-                        ),
-                        stage_durations_ms=native_timing,
-                        conversion_warning_count=(
-                            native_capture_result.telemetry.conversion_warning_count
-                        ),
-                        conversion_warning_classes=(
-                            native_capture_result.telemetry.conversion_warning_classes
-                        ),
-                        table_markdown_fallback_count=(
-                            native_capture_result.telemetry.table_markdown_fallback_count
-                        ),
-                        unsupported_label_count=(
-                            native_capture_result.telemetry.unsupported_label_count
-                        ),
-                    )
-                )
-                try:
-                    receipt_path, receipt_hash = write_native_capture_receipt(
-                        settings.paths.processed, receipt, native_sidecar
-                    )
-                except Exception as exc:
-                    raise InternalIngestionError(
-                        "native structure telemetry publication failed"
-                    ) from exc
-                native_receipt_id = receipt.receipt_id
-                native_receipt_hash = receipt_hash
-                native_receipt_metadata = {
-                    "status": "captured",
-                    "sidecar_id": native_sidecar_id,
-                    "sidecar_hash": native_sidecar_hash,
-                    "receipt_id": native_receipt_id,
-                    "receipt_hash": native_receipt_hash,
-                    "receipt_path": receipt_path.relative_to(
-                        settings.paths.processed
-                    ).as_posix(),
-                    "sidecar_path": sidecar_path.relative_to(
-                        settings.paths.processed
-                    ).as_posix(),
-                }
-
-            if (
-                native_sidecar is None
-                and prior_source_entry is not None
-                and prior_source_entry.parsed_artifact_id == artifact_id
-            ):
-                native_sidecar_id = prior_source_entry.native_structure_sidecar_id
-                native_sidecar_hash = prior_source_entry.native_structure_sidecar_hash
-                native_receipt_id = prior_source_entry.native_capture_receipt_id
-                native_receipt_hash = prior_source_entry.native_capture_receipt_hash
 
             entry = _source_entry_from_parsed(
                 source=source,
                 parsed=parsed,
                 content_hash=content_hash,
                 artifact_hash=artifact_hash,
-                native_structure_sidecar_id=native_sidecar_id,
-                native_structure_sidecar_hash=native_sidecar_hash,
-                native_capture_receipt_id=native_receipt_id,
-                native_capture_receipt_hash=native_receipt_hash,
             )
+            native_receipt_metadata = None
+            if isinstance(parser, DoclingPdfParser):
+                try:
+                    entry, native_receipt_metadata = retain_native_capture(
+                        settings.paths.processed,
+                        source.absolute_path,
+                        parser,
+                        parsed,
+                        entry,
+                        prior_source_entry,
+                        enabled=capture_docling_native_structure,
+                        result=native_capture_result,
+                        persistence_ms=parsed_persistence_ms,
+                    )
+                except Exception as exc:
+                    raise InternalIngestionError(
+                        "native structure capture custody failed"
+                    ) from exc
             semantic_profile_status = "available"
             semantic_profile_failure: str | None = None
             semantic_profile_coverage: dict[str, object] | None = None
@@ -901,14 +732,6 @@ def run_ingestion(
                     "parsed_artifact_id": entry.parsed_artifact_id,
                     "parse_config_hash": entry.parse_config_hash,
                     "processed_artifact_hash": entry.processed_artifact_hash,
-                    **(
-                        {
-                            "native_structure_sidecar_id": entry.native_structure_sidecar_id,
-                            "native_structure_sidecar_hash": entry.native_structure_sidecar_hash,
-                        }
-                        if entry.native_structure_sidecar_id is not None
-                        else {}
-                    ),
                 }
                 for entry in sorted(
                     candidate_sources.values(), key=lambda e: e.document_id
@@ -924,14 +747,6 @@ def run_ingestion(
             "source_content_hash": entry.source_content_hash,
             "processed_artifact_hash": entry.processed_artifact_hash,
             "parsed_artifact_id": entry.parsed_artifact_id,
-            **(
-                {
-                    "native_structure_sidecar_id": entry.native_structure_sidecar_id,
-                    "native_structure_sidecar_hash": entry.native_structure_sidecar_hash,
-                }
-                if entry.native_structure_sidecar_id is not None
-                else {}
-            ),
         }
         for entry in candidate_sources.values()
     ]
@@ -957,8 +772,6 @@ def run_ingestion(
             parsed_artifact_id=entry.parsed_artifact_id,
             parse_config_hash=entry.parse_config_hash,
             warnings_count=entry.warnings_count,
-            native_structure_sidecar_id=entry.native_structure_sidecar_id,
-            native_structure_sidecar_hash=entry.native_structure_sidecar_hash,
         )
         for entry in sorted(candidate_sources.values(), key=lambda e: e.source_path)
     ]

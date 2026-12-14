@@ -47,6 +47,8 @@ def _settings(tmp_path: Path):
                     "processed": tmp_path / "processed",
                     "manifests": tmp_path / "manifests",
                     "corpora": tmp_path / "corpora",
+                    "chunks": tmp_path / "chunks",
+                    "chunk_manifests": tmp_path / "chunk_manifests",
                     "docling_artifacts": tmp_path / "docling",
                 }
             )
@@ -303,6 +305,11 @@ def test_native_structure_capture_uses_ingestion_custody_and_reuses_receipt(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    from test_semantic_profile_sp02_execution import qualify_profile_lineage
+
+    from offline_rag.chunking.pipeline import chunking_status_for_corpus, run_chunking
+    from offline_rag.chunking.tokenize import FakeTokenCounter
+    from offline_rag.domain.chunking import ChunkingStatus
     from offline_rag.ingestion import docling_structure
 
     docs = tmp_path / "docs"
@@ -345,6 +352,19 @@ def test_native_structure_capture_uses_ingestion_custody_and_reuses_receipt(
         )
         parsed = parsed.model_copy(
             update={
+                "blocks": [
+                    parsed.blocks[0].model_copy(
+                        update={"section_path": ["First section"]}
+                    ),
+                    parsed.blocks[0].model_copy(
+                        update={
+                            "id": f"{document_id}_block_1",
+                            "order": 1,
+                            "section_path": ["Second section"],
+                            "text": "Another example has no initialism.",
+                        }
+                    ),
+                ],
                 "parser_version": DoclingPdfParser.version,
                 "parsed_artifact_id": parsed_artifact_id(document_id, parse_cfg),
                 "metadata": {"parser_stack": parser_stack},
@@ -403,6 +423,27 @@ def test_native_structure_capture_uses_ingestion_custody_and_reuses_receipt(
         lambda _root: model_artifacts,
     )
 
+    monkeypatch.setattr(
+        DoclingPdfParser,
+        "parse",
+        lambda self, *args, **kwargs: (
+            parse_with_structure(self, *args, **kwargs).parsed_document
+        ),
+    )
+    baseline = run_ingestion(
+        settings=settings, inputs=[pdf], corpus_name="native-capture"
+    )
+    manifest_path = settings.paths.manifests / f"{baseline.corpus_id}.json"
+    manifest_bytes = manifest_path.read_bytes()
+    assert (
+        run_chunking(
+            settings=settings,
+            corpus_name="native-capture",
+            token_counter=FakeTokenCounter(),
+        ).status
+        is ChunkingStatus.SUCCESS
+    )
+
     first = run_ingestion(
         settings=settings,
         inputs=[pdf],
@@ -410,39 +451,20 @@ def test_native_structure_capture_uses_ingestion_custody_and_reuses_receipt(
         capture_docling_native_structure=True,
     )
     assert first.status is IngestionStatus.SUCCESS
-    assert calls == 1
+    assert calls == 2
+    assert first.corpus_id == baseline.corpus_id
+    assert manifest_path.read_bytes() == manifest_bytes
+    assert chunking_status_for_corpus(settings, "native-capture") == "CURRENT"
 
     state_path = settings.paths.corpora / "native-capture" / "state.json"
     state = load_corpus_state(state_path)
     source_entry = next(iter(state.sources.values()))
     assert source_entry.native_structure_sidecar_id
     assert source_entry.native_capture_receipt_id
-    parsed = _parsed_pdf(
-        path=pdf,
-        document_id=source_entry.document_id,
-        content_hash=source_entry.source_content_hash,
-        body="Native source text for a custody regression.",
-        include_ocr_warning=False,
-        parse_config_hash=parse_cfg,
-    ).model_copy(
-        update={
-            "parser_version": DoclingPdfParser.version,
-            "parsed_artifact_id": source_entry.parsed_artifact_id,
-            "metadata": {"parser_stack": parser_stack},
-            "document": _parsed_pdf(
-                path=pdf,
-                document_id=source_entry.document_id,
-                content_hash=source_entry.source_content_hash,
-                body="Native source text for a custody regression.",
-                include_ocr_warning=False,
-                parse_config_hash=parse_cfg,
-            ).document.model_copy(
-                update={
-                    "parser_version": DoclingPdfParser.version,
-                    "metadata": {"parser_stack": parser_stack},
-                }
-            ),
-        }
+    parsed = ParsedDocument.model_validate_json(
+        (
+            settings.paths.processed / f"{source_entry.parsed_artifact_id}.json"
+        ).read_bytes()
     )
     parsed_sha256 = hashlib.sha256(parsed.model_dump_json().encode()).hexdigest()
     sidecar = load_docling_native_structure_sidecar(
@@ -458,7 +480,7 @@ def test_native_structure_capture_uses_ingestion_custody_and_reuses_receipt(
     assert receipt.conversion_warning_classes == {"FixtureWarning": 1}
     manifest_path = settings.paths.manifests / f"{first.corpus_id}.json"
     manifest = load_corpus_manifest(manifest_path)
-    assert manifest.documents[0].native_structure_sidecar_id == sidecar.sidecar_id
+    assert manifest.documents[0].native_structure_sidecar_id is None
 
     second = run_ingestion(
         settings=settings,
@@ -467,4 +489,24 @@ def test_native_structure_capture_uses_ingestion_custody_and_reuses_receipt(
         capture_docling_native_structure=True,
     )
     assert second.status is IngestionStatus.NO_OP
-    assert calls == 1
+    assert calls == 2
+
+    qualify_profile_lineage(parsed, tmp_path)
+    for filename in (
+        f"{sidecar.sidecar_id}.json",
+        f"{receipt.receipt_id}.capture.json",
+        f"{parsed.parsed_artifact_id}.json",
+    ):
+        path = settings.paths.processed / filename
+        original = path.read_bytes()
+        path.write_bytes(original + b"\n")
+        rejected = run_ingestion(
+            settings=settings,
+            inputs=[pdf],
+            corpus_name="native-capture",
+            capture_docling_native_structure=True,
+        )
+        assert rejected.status is IngestionStatus.FAILED
+        assert state_path.read_bytes() == state.model_dump_json().encode()
+        path.write_bytes(original)
+    assert calls == 2

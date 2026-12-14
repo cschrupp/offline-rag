@@ -805,8 +805,7 @@ authority. See
 ### SSC01–SSC05 — Semantic source catalog and corpus-aware retrieval
 
 **Status:** SSC01 complete; SP01 deterministic contract accepted; SP02D
-provider-free implementation complete on the research branch; SP02E
-tool-assisted harness proposed; G1 live execution withheld; SSC05 planned
+corrective candidate pending independent review; SP02E gated; G1 live execution withheld; SSC05 planned
 **Beads:** `seneca-4ip` (linked from `seneca-cw2` and `seneca-8yh`)
 **Scope:** [`SEMANTIC_SOURCE_CATALOG.md`](SEMANTIC_SOURCE_CATALOG.md)
 

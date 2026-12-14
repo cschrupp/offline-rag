@@ -16,6 +16,7 @@ from typing import Any
 from pydantic import BaseModel
 
 from offline_rag.domain.blocks import ParsedDocument
+from offline_rag.ingestion import semantic_profile_tasks as tasks
 from offline_rag.ingestion.semantic_profile_discovery import (
     ApplicabilityV1,
     ConceptRecordV1,
@@ -50,6 +51,7 @@ from offline_rag.ingestion.semantic_profile_discovery import (
     validate_profile_source_binding,
     validate_seed_source_binding,
 )
+from offline_rag.ingestion.semantic_profile_execution import SemanticProfileTaskResult
 from offline_rag.ingestion.semantic_profile_tasks import (
     ContextualClaimV2,
     DocumentDiscoveryFieldsV2,
@@ -70,7 +72,6 @@ from offline_rag.ingestion.semantic_profile_tasks import (
     resolve_navigation_destination,
     resolve_new_literal_occurrence,
     unaccounted_term_candidate_ids,
-    validate_navigation_response_bindings,
     validate_task_context_references,
 )
 
@@ -84,7 +85,6 @@ class DiscoveryTaskBinding:
     response: DocumentDiscoveryFieldsV2
     source_contexts: tuple[TaskSourceContextV2, ...]
     context_bindings: tuple[PrivateContextBindingV2, ...]
-    processed_source_block_ids: tuple[str, ...]
 
 
 @dataclass(frozen=True)
@@ -306,23 +306,15 @@ def _coverage(
             reason="source block was not included in the validated product tasks",
             evidence=[
                 EvidenceLocatorV1(
-                    block_id=block_id,
-                    page_number=next(
-                        block.page_number
-                        for block in parsed.blocks
-                        if block.id == block_id
-                    ),
+                    block_id=block.id,
+                    page_number=block.page_number,
                     char_start=None,
                     char_end=None,
                 )
             ],
         )
-        for block_id in sorted(
-            omitted,
-            key=lambda item: next(
-                block.order for block in parsed.blocks if block.id == item
-            ),
-        )
+        for block in parsed.blocks
+        if block.id in omitted
     )
     status = InventoryStatus.COMPLETE if not omitted else InventoryStatus.PARTIAL
     return ProductCoverageV1(
@@ -533,7 +525,7 @@ def _validate_navigation_binding(
     seed: DeterministicDiscoverySeedV1,
     task: NavigationTaskBinding,
     canonical_rows: tuple[StructuralRowV1, ...],
-) -> dict[str, PrivateContextBindingV2]:
+) -> tuple[dict[str, PrivateContextBindingV2], dict[str, str]]:
     """Verify navigation inputs, rows, sections, and private source bindings."""
     contexts = _validate_context_bindings(
         parsed,
@@ -552,7 +544,7 @@ def _validate_navigation_binding(
     for row in task.source_rows:
         if canonical_by_id.get(row.row_id) != row:
             raise ValueError("navigation row differs from the deterministic source row")
-    _row_bindings(task)
+    _, row_map = _row_bindings(task)
 
     context_by_block = {
         binding.source_block_id: binding.context_id for binding in task.context_bindings
@@ -604,38 +596,15 @@ def _validate_navigation_binding(
             raise ValueError(
                 "section description cites evidence outside its section context"
             )
-    return contexts
-
-
-def _expected_candidate_bindings(
-    seed: DeterministicDiscoverySeedV1,
-    parsed: ParsedDocument,
-) -> dict[str, tuple[str, int]]:
-    """Recreate host-issued candidate IDs and ordinals from the immutable seed."""
-    block_by_id = {block.id: block for block in parsed.blocks}
-    candidates = sorted(
-        seed.candidate_occurrences,
-        key=lambda item: (
-            block_by_id[item.locator.block_id].order,
-            item.locator.char_start or 0,
-            item.locator.char_end or 0,
-            item.occurrence_id,
-        ),
-    )
-    ordinals: dict[tuple[str, str], int] = defaultdict(int)
-    expected: dict[str, tuple[str, int]] = {}
-    for index, candidate in enumerate(candidates, start=1):
-        block_id = candidate.locator.block_id
-        key = (block_id, candidate.observed_spelling)
-        ordinals[key] += 1
-        expected[f"cand_{index}"] = (candidate.occurrence_id, ordinals[key])
-    return expected
+    return contexts, row_map
 
 
 def _validate_terminology_binding(
     parsed: ParsedDocument,
     seed: DeterministicDiscoverySeedV1,
     task: TerminologyTaskBinding,
+    expected_cues: dict[str, tasks.TermCandidateCueV2],
+    expected_occurrences: dict[str, str],
 ) -> dict[str, PrivateContextBindingV2]:
     """Verify every terminology handle maps to its exact source occurrence."""
     contexts = _validate_context_bindings(
@@ -645,7 +614,6 @@ def _validate_terminology_binding(
     )
     if {item.context_id for item in task.task_input.source_contexts} != set(contexts):
         raise ValueError("terminology source contexts do not match host bindings")
-    expected = _expected_candidate_bindings(seed, parsed)
     seed_by_id = {item.occurrence_id: item for item in seed.candidate_occurrences}
     candidate_ids = {item.candidate_id for item in task.task_input.candidates}
     if len(candidate_ids) != len(task.task_input.candidates):
@@ -653,21 +621,16 @@ def _validate_terminology_binding(
     if set(task.candidate_id_to_occurrence_id) != candidate_ids:
         raise ValueError("terminology candidate binding is incomplete")
     for cue in task.task_input.candidates:
-        expected_identity = expected.get(cue.candidate_id)
         occurrence_id = task.candidate_id_to_occurrence_id[cue.candidate_id]
         candidate = seed_by_id.get(occurrence_id)
-        if expected_identity is None or expected_identity[0] != occurrence_id:
+        if expected_occurrences.get(cue.candidate_id) != occurrence_id:
             raise ValueError("terminology candidate ID does not match the seed")
         if candidate is None:
             raise ValueError("terminology candidate maps outside the seed")
         binding = contexts.get(cue.context_id)
         if binding is None or binding.source_block_id != candidate.locator.block_id:
             raise ValueError("terminology candidate context does not match its source")
-        if (
-            cue.observed_spelling != candidate.observed_spelling
-            or cue.recognition_rule != candidate.recognition_rule
-            or cue.occurrence_ordinal_in_context != expected_identity[1]
-        ):
+        if cue != expected_cues[cue.candidate_id]:
             raise ValueError("terminology candidate cue differs from the seed")
     validate_task_context_references(
         task.task_input,
@@ -686,49 +649,24 @@ def _navigation_product(
     parsed: ParsedDocument,
     seed: DeterministicDiscoverySeedV1,
     batches: tuple[NavigationTaskBinding, ...],
+    row_maps: list[dict[str, str]],
+    seed_rows: tuple[StructuralRowV1, ...],
     inspected_blocks: set[str],
     *,
     coverage_complete: bool,
     navigation_id: str,
 ) -> NavigationProductV1:
-    seed_rows = extract_structural_rows(parsed, seed.explicit_structure_candidates)
-    row_by_id = {row.row_id: row for row in seed_rows.rows}
+    row_by_id = {row.row_id: row for row in seed_rows}
     responses_by_section: dict[str, SectionDescriptionResponseV2] = {}
     omitted_sections: dict[str, str] = {}
     resolved_entries: list[NavigationEntryV1] = []
     navigation_omissions: list[InventoryOmissionV1] = []
     accounted_row_ids: set[str] = set()
 
-    for batch in batches:
-        _, row_map = _row_bindings(batch)
+    for batch, row_map in zip(batches, row_maps, strict=True):
         expected_sections = {
             item.section_candidate_id for item in batch.task_input.section_candidates
         }
-        validate_navigation_response_bindings(
-            batch.response,
-            expected_section_candidate_ids=expected_sections,
-            source_rows=list(seed_rows.rows),
-            row_candidate_id_to_row_id=row_map,
-        )
-        validate_task_context_references(
-            batch.response,
-            allowed_context_ids={
-                item.context_id for item in batch.task_input.source_contexts
-            }
-            | {
-                context_id
-                for item in batch.task_input.topic_observations
-                for context_id in (
-                    *item.topic.evidence_context_ids,
-                    *item.description.evidence_context_ids,
-                )
-            }
-            | {item.context_id for item in batch.task_input.source_rows},
-            allowed_candidate_ids=(
-                expected_sections
-                | {item.row_candidate_id for item in batch.task_input.source_rows}
-            ),
-        )
         for item in batch.response.section_descriptions:
             previous = responses_by_section.get(item.section_candidate_id)
             if previous is not None and previous != item:
@@ -743,7 +681,7 @@ def _navigation_product(
         bound = bind_navigation_references(
             batch.response,
             expected_section_candidate_ids=expected_sections,
-            source_rows=list(seed_rows.rows),
+            source_rows=list(seed_rows),
             row_candidate_id_to_row_id=row_map,
         )
         for reference in bound:
@@ -766,7 +704,7 @@ def _navigation_product(
                 continue
             resolution = resolve_navigation_destination(
                 reference,
-                source_rows=list(seed_rows.rows),
+                source_rows=list(seed_rows),
                 parsed=parsed,
             )
             if resolution.status != "resolved":
@@ -918,7 +856,7 @@ def _navigation_product(
             )
         )
 
-    toc_rows = [row for row in seed_rows.rows if "table_of_contents" in row.roles]
+    toc_rows = [row for row in seed_rows if "table_of_contents" in row.roles]
     for row in toc_rows:
         if row.row_id not in accounted_row_ids:
             navigation_omissions.append(
@@ -947,7 +885,7 @@ def _navigation_product(
                 )
             ],
         )
-        for row in seed_rows.rows
+        for row in seed_rows
         if "glossary" in row.roles
     ]
     index_omissions = [
@@ -962,7 +900,7 @@ def _navigation_product(
                 )
             ],
         )
-        for row in seed_rows.rows
+        for row in seed_rows
         if "source_index" in row.roles
     ]
 
@@ -1608,7 +1546,7 @@ def _terminology_product(
     )
 
 
-def materialize_semantic_discovery_profile(
+def _project_profile(
     parsed: ParsedDocument,
     *,
     parsed_sha256: str,
@@ -1617,6 +1555,8 @@ def materialize_semantic_discovery_profile(
     navigation_batches: tuple[NavigationTaskBinding, ...],
     terminology_batches: tuple[TerminologyTaskBinding, ...],
     provenance: ProfileExecutionProvenanceV1,
+    discovery_processed: set[str] | None = None,
+    execution_keys: tuple[str, ...] = (),
 ) -> SemanticDiscoveryProfileV1:
     """Project source-bound SP02 outputs into a sealed and validated SP01 profile."""
     validate_seed_source_binding(seed, parsed, parsed_sha256=parsed_sha256)
@@ -1637,24 +1577,16 @@ def materialize_semantic_discovery_profile(
         allowed_context_ids=set(discovery_bindings),
     )
     all_block_ids = {block.id for block in parsed.blocks}
-    discovery_processed = set(discovery.processed_source_block_ids)
-    if len(discovery_processed) != len(discovery.processed_source_block_ids):
-        raise ValueError("discovery coverage block IDs must be unique")
+    if discovery_processed is None:
+        discovery_processed = {
+            binding.source_block_id for binding in discovery.context_bindings
+        }
     if not discovery_processed.issubset(all_block_ids):
         raise ValueError("discovery coverage references an unknown source block")
-    if {
-        binding.source_block_id for binding in discovery.context_bindings
-    } != discovery_processed:
-        raise ValueError("discovery contexts do not exactly match declared coverage")
     if {context.context_id for context in discovery.source_contexts} != set(
         discovery_bindings
     ):
         raise ValueError("discovery model contexts do not match host bindings")
-    if {
-        discovery_bindings[context.context_id].source_block_id
-        for context in discovery.source_contexts
-    } != discovery_processed:
-        raise ValueError("discovery model contexts do not match declared coverage")
     discovery_coverage_complete = (
         discovery_processed == all_block_ids and not seed.omitted_source_block_ids
     )
@@ -1664,22 +1596,15 @@ def materialize_semantic_discovery_profile(
         extract_structural_rows(parsed, seed.explicit_structure_candidates).rows
     )
     navigation_task_inputs: list[dict[str, Any]] = []
+    navigation_row_maps: list[dict[str, str]] = []
     for batch in navigation_batches:
-        contexts = _validate_navigation_binding(parsed, seed, batch, canonical_rows)
+        contexts, row_map = _validate_navigation_binding(
+            parsed, seed, batch, canonical_rows
+        )
+        navigation_row_maps.append(row_map)
         navigation_processed.update(
-            contexts[context_id].source_block_id
-            for context_id in (
-                {item.context_id for item in batch.task_input.source_contexts}
-                | {
-                    context_id
-                    for observation in batch.task_input.topic_observations
-                    for context_id in (
-                        *observation.topic.evidence_context_ids,
-                        *observation.description.evidence_context_ids,
-                    )
-                }
-                | {item.context_id for item in batch.task_input.source_rows}
-            )
+            contexts[item.context_id].source_block_id
+            for item in batch.task_input.source_contexts
         )
         navigation_task_inputs.append(
             {
@@ -1696,8 +1621,20 @@ def materialize_semantic_discovery_profile(
     terminology_processed: set[str] = set()
     assigned_occurrences: set[str] = set()
     terminology_task_inputs: list[dict[str, Any]] = []
+    cues, _, _, expected_occurrences = tasks.build_compact_term_candidate_cues(
+        parsed,
+        seed,
+        parsed_sha256=parsed_sha256,
+    )
+    expected_cues = {cue.candidate_id: cue for cue in cues}
     for batch in terminology_batches:
-        contexts = _validate_terminology_binding(parsed, seed, batch)
+        contexts = _validate_terminology_binding(
+            parsed,
+            seed,
+            batch,
+            expected_cues,
+            expected_occurrences,
+        )
         occurrence_ids = set(batch.candidate_id_to_occurrence_id.values())
         if assigned_occurrences & occurrence_ids:
             raise ValueError(
@@ -1742,6 +1679,7 @@ def materialize_semantic_discovery_profile(
         {
             "source": expected_source.model_dump(mode="json"),
             "provenance": provenance.model_dump(mode="json"),
+            "execution_keys": execution_keys,
         },
     )
     discovery_product = _discovery_product(
@@ -1757,6 +1695,8 @@ def materialize_semantic_discovery_profile(
         parsed,
         seed,
         navigation_batches,
+        navigation_row_maps,
+        canonical_rows,
         navigation_processed,
         coverage_complete=navigation_coverage_complete,
         navigation_id=navigation_id,
@@ -1792,7 +1732,7 @@ def materialize_semantic_discovery_profile(
             quality_id=quality_id,
             coverage=coverage,
             field_status=field_status,
-            validation="schema_validated",
+            validation="source_bound",
             source_support_review="unreviewed",
         ),
         provenance=provenance.model_copy(
@@ -1801,20 +1741,171 @@ def materialize_semantic_discovery_profile(
     )
     profile = seal_profile_identity(profile)
     validate_profile_source_binding(profile, parsed, parsed_sha256=parsed_sha256)
-    profile = profile.model_copy(
-        update={
-            "quality": profile.quality.model_copy(update={"validation": "source_bound"})
-        }
-    )
-    profile = seal_profile_identity(profile)
-    validate_profile_source_binding(profile, parsed, parsed_sha256=parsed_sha256)
     return profile
 
 
-__all__ = [
-    "MATERIALIZATION_CONTRACT",
-    "DiscoveryTaskBinding",
-    "NavigationTaskBinding",
-    "TerminologyTaskBinding",
-    "materialize_semantic_discovery_profile",
-]
+def materialize_semantic_discovery_profile(
+    parsed: ParsedDocument,
+    *,
+    parsed_sha256: str,
+    seed: DeterministicDiscoverySeedV1,
+    results: tuple[SemanticProfileTaskResult, ...],
+    provenance: ProfileExecutionProvenanceV1,
+) -> SemanticDiscoveryProfileV1:
+    """Project completed stage results and verify discovery lineage in task order."""
+    source_contexts, private = tasks.create_task_contexts(parsed)
+    canonical = {item.context_id: item for item in source_contexts}
+    bindings = {item.context_id: item for item in private}
+
+    def verified(contexts: list[TaskSourceContextV2]) -> set[str]:
+        ids = {item.context_id for item in contexts}
+        if len(ids) != len(contexts) or any(
+            canonical.get(item.context_id) != item for item in contexts
+        ):
+            raise ValueError("executed task context differs from host-issued source")
+        return ids
+
+    rows = tasks.extract_structural_rows(
+        parsed, seed.explicit_structure_candidates
+    ).rows
+    _, _, _, occurrence_ids = tasks.build_compact_term_candidate_cues(
+        parsed,
+        seed,
+        parsed_sha256=parsed_sha256,
+    )
+    inspected: set[str] = set()
+    completed: set[str] = set()
+    validated_topics: set[bytes] = set()
+    topics: list[DocumentTopicObservationV2] = []
+    partition_ids: set[str] = set()
+    navigation: list[NavigationTaskBinding] = []
+    terminology: list[TerminologyTaskBinding] = []
+    discovery: DiscoveryTaskBinding | None = None
+    for result in results:
+        task = result.task_input
+        response = result.response
+        if isinstance(task, tasks.DocumentTopicPartitionTaskInputV2):
+            if discovery is not None or task.partition_id in partition_ids:
+                raise ValueError("invalid discovery partition order or identity")
+            partition_ids.add(task.partition_id)
+            presented = verified(task.source_contexts)
+            inspected.update(presented)
+            if response.observations.status in {
+                InventoryStatus.COMPLETE,
+                InventoryStatus.INSPECTED_NOT_FOUND,
+            }:
+                completed.update(presented)
+            topics.extend(response.observations.items)
+            validated_topics.update(
+                _canonical(item.model_dump(mode="json"))
+                for item in response.observations.items
+            )
+        elif isinstance(task, tasks.DocumentTopicRollupTaskInputV2):
+            if discovery is not None:
+                raise ValueError("rollup follows final discovery")
+            cues, _ = tasks.build_topic_observation_cues(topics)
+            current = {cue.observation_id: cue for cue in cues}
+            if any(
+                current.get(cue.observation_id) != cue
+                for cue in task.topic_observations
+            ):
+                raise ValueError("rollup input is outside completed discovery lineage")
+            consumed = {cue.observation_id for cue in task.topic_observations}
+            topics = [
+                item
+                for cue, item in zip(cues, topics, strict=True)
+                if cue.observation_id not in consumed
+            ]
+            rolled = [
+                DocumentTopicObservationV2(
+                    topic=item.topic, description=item.description
+                )
+                for item in response.observations
+            ]
+            topics.extend(rolled)
+            validated_topics.update(
+                _canonical(item.model_dump(mode="json")) for item in rolled
+            )
+        elif isinstance(
+            task,
+            (
+                tasks.DocumentDiscoveryWholeTaskInputV2,
+                tasks.DocumentDiscoverySynthesisTaskInputV2,
+            ),
+        ):
+            if discovery is not None:
+                raise ValueError("only one final discovery result can be materialized")
+            if isinstance(task, tasks.DocumentDiscoveryWholeTaskInputV2):
+                if partition_ids:
+                    raise ValueError(
+                        "whole and partitioned discovery cannot be combined"
+                    )
+                available = verified(task.source_contexts)
+                inspected.update(available)
+                completed.update(available)
+            else:
+                cues, _ = tasks.build_topic_observation_cues(topics)
+                if task.topic_observations != cues:
+                    raise ValueError(
+                        "synthesis input differs from completed discovery lineage"
+                    )
+                direct = verified(task.source_identity_contexts)
+                available = direct | tasks.task_references(task)[0]
+                if not available.issubset(inspected | direct):
+                    raise ValueError("synthesis evidence is outside inspected source")
+            discovery = DiscoveryTaskBinding(
+                response,
+                tuple(canonical[key] for key in canonical if key in available),
+                tuple(bindings[key] for key in bindings if key in available),
+            )
+        elif isinstance(task, tasks.NavigationTaskInputV2):
+            for cue in task.topic_observations:
+                content = cue.model_dump(mode="json", exclude={"observation_id"})
+                if _canonical(content) not in validated_topics:
+                    raise ValueError(
+                        "navigation topic lacks validated discovery lineage"
+                    )
+            verified(task.source_contexts)
+            contexts = tasks.navigation_allowed_context_ids(task)
+            navigation.append(
+                NavigationTaskBinding(
+                    task,
+                    response,
+                    tuple(bindings[key] for key in bindings if key in contexts),
+                    tuple(rows),
+                )
+            )
+        elif isinstance(task, tasks.TerminologyTaskInputV2):
+            contexts = verified(task.source_contexts)
+            terminology.append(
+                TerminologyTaskBinding(
+                    task,
+                    response,
+                    tuple(bindings[key] for key in bindings if key in contexts),
+                    {
+                        cue.candidate_id: occurrence_ids[cue.candidate_id]
+                        for cue in task.candidates
+                    },
+                )
+            )
+        else:
+            raise TypeError("unknown completed SP02 task")
+    if discovery is None:
+        raise ValueError("materialization requires completed document discovery")
+    return _project_profile(
+        parsed,
+        parsed_sha256=parsed_sha256,
+        seed=seed,
+        discovery=discovery,
+        navigation_batches=tuple(navigation),
+        terminology_batches=tuple(terminology),
+        provenance=provenance,
+        discovery_processed={bindings[key].source_block_id for key in completed},
+        execution_keys=tuple(
+            _identity(
+                "spexec",
+                [result.observation.call_key, result.response.model_dump(mode="json")],
+            )
+            for result in results
+        ),
+    )

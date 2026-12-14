@@ -18,7 +18,12 @@ from offline_rag.config.models import (
     SemanticEnrichmentSettings,
 )
 from offline_rag.domain.blocks import ContentType, ParsedDocument
-from offline_rag.generation.protocol import ChatMessage, Generator, GeneratorRequest
+from offline_rag.generation.protocol import (
+    ChatMessage,
+    Generator,
+    GeneratorRequest,
+    GeneratorResponse,
+)
 from offline_rag.ingestion.io import atomic_write_text
 from offline_rag.ingestion.semantic_catalog import (
     SEMANTIC_ENRICHED_PROFILE_CONTRACT,
@@ -1017,6 +1022,22 @@ class SemanticEnrichmentOutputValidationError(ValueError):
         self.failure_codes = failure_codes or []
 
 
+def _decode_structured_response(
+    response: GeneratorResponse,
+    *,
+    output_limit_reasons: frozenset[str] = frozenset({"length"}),
+) -> dict[str, Any]:
+    """Reject truncation before decoding a structured semantic response."""
+    if response.finish_reason in output_limit_reasons:
+        raise SemanticEnrichmentOutputTruncatedError(
+            f"provider reported finish_reason={response.finish_reason}"
+        )
+    payload = json.loads(response.content)
+    if not isinstance(payload, dict):
+        raise TypeError("response must be a JSON object")
+    return payload
+
+
 def _structured_output_rejection(exc: Exception) -> dict[str, Any] | None:
     """Identify the provider's explicit structured-output rejection response."""
     status = getattr(exc, "http_status", None)
@@ -1571,29 +1592,27 @@ def _generate(
 
         validation_error: Exception | None = None
         normalization_provenance: dict[str, Any] | None = None
-        if response.finish_reason == "length":
-            validation_error = SemanticEnrichmentOutputTruncatedError(
-                "provider reported finish_reason=length"
-            )
-        else:
+        try:
+            raw_output = _decode_structured_response(response)
             try:
-                raw_output = json.loads(response.content)
-                if not isinstance(raw_output, dict):
-                    raise TypeError("response must be a JSON object")
-                try:
-                    validated = output_model.model_validate(raw_output)
-                except ValidationError as exc:
-                    normalized = _normalize_keyword_overflow(
-                        raw_output,
-                        stage=stage,
-                        output_model=output_model,
-                        validation_error=exc,
-                    )
-                    if normalized is None:
-                        raise
-                    validated, normalization_provenance = normalized
-            except (json.JSONDecodeError, TypeError, ValidationError) as exc:
-                validation_error = exc
+                validated = output_model.model_validate(raw_output)
+            except ValidationError as exc:
+                normalized = _normalize_keyword_overflow(
+                    raw_output,
+                    stage=stage,
+                    output_model=output_model,
+                    validation_error=exc,
+                )
+                if normalized is None:
+                    raise
+                validated, normalization_provenance = normalized
+        except (
+            SemanticEnrichmentOutputTruncatedError,
+            json.JSONDecodeError,
+            TypeError,
+            ValidationError,
+        ) as exc:
+            validation_error = exc
         if validation_error is None:
             if normalization_provenance is None:
                 checkpoint_store.finish_attempt(

@@ -27,8 +27,12 @@ class CorpusDocumentEntry(BaseModel):
     parsed_artifact_id: NonEmptyStr
     parse_config_hash: NonEmptyStr
     warnings_count: NonNegativeInt = 0
-    native_structure_sidecar_id: NonEmptyStr | None = None
-    native_structure_sidecar_hash: NonEmptyStr | None = None
+    native_structure_sidecar_id: NonEmptyStr | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    native_structure_sidecar_hash: NonEmptyStr | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
     @model_validator(mode="after")
     def validate_native_structure_binding(self) -> CorpusDocumentEntry:

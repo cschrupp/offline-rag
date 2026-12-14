@@ -13,25 +13,22 @@ import json
 import re
 import time
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from typing import Any
 
 from pydantic import BaseModel, ValidationError
 
-from offline_rag.chunking.tokenize import TokenCounter
-from offline_rag.generation.protocol import Generator, GeneratorRequest
+from offline_rag.generation.protocol import ChatMessage, Generator, GeneratorRequest
+from offline_rag.ingestion import semantic_profile_tasks as tasks
 from offline_rag.ingestion.semantic_enrichment import (
     SemanticEnrichmentCallBudgetExceeded,
-    _count_messages,
-    _count_response_schema,
+    SemanticEnrichmentOutputTruncatedError,
+    _decode_structured_response,
     _EnrichmentCheckpointStore,
 )
-from offline_rag.ingestion.semantic_profile_tasks import (
-    validate_task_context_references,
-)
 
-SP02_EXECUTION_CONTRACT = "semantic-profile-shared-task-execution-v1"
-SP02_TASK_CACHE_CONTRACT = "semantic-profile-task-cache-key-v1"
+SP02_EXECUTION_CONTRACT = "semantic-profile-shared-task-execution-v2"
+SP02_TASK_CACHE_CONTRACT = "semantic-profile-task-cache-key-v2"
 _SAFE_PROVIDER_LABEL = re.compile(r"^[A-Za-z0-9_.:-]{1,80}$")
 
 
@@ -51,20 +48,69 @@ class SemanticProfileInvalidOutput(SemanticProfileExecutionError):
     """The response failed structured-output or task-binding validation."""
 
 
+# The input type owns the response schema. The scheduler supplies only stage
+# instructions and runtime settings, never independent messages or allowlists.
+_TASKS = {
+    tasks.DocumentDiscoveryWholeTaskInputV2: tasks.DocumentDiscoveryWholeResponseV2,
+    tasks.DocumentTopicPartitionTaskInputV2: tasks.DocumentTopicPartitionResponseV2,
+    tasks.DocumentTopicRollupTaskInputV2: tasks.DocumentTopicRollupResponseV2,
+    tasks.DocumentDiscoverySynthesisTaskInputV2: tasks.DocumentDiscoverySynthesisResponseV2,
+    tasks.NavigationTaskInputV2: tasks.NavigationTaskResponseV2,
+    tasks.TerminologyTaskInputV2: tasks.TerminologyTaskResponseV2,
+}
+
+
 @dataclass(frozen=True)
 class SemanticProfileTaskSpec:
-    """One exact task request and the host-owned references it may use."""
+    """Canonical task payload and provider configuration."""
 
     task_id: str
-    stage: str
-    request: GeneratorRequest
-    response_model: type[BaseModel]
-    allowed_context_ids: frozenset[str]
-    allowed_candidate_ids: frozenset[str] | None = None
-    input_model: BaseModel | None = None
-    additional_validator: Callable[[BaseModel], None] | None = None
-    additional_validation_contract: str | None = None
-    execution_identity: Mapping[str, str] | None = None
+    input_model: BaseModel
+    instructions: str
+    model: str
+    max_output_tokens: int
+    execution_identity: Mapping[str, str]
+    temperature: float = 0
+
+
+def build_task_request(spec: SemanticProfileTaskSpec) -> GeneratorRequest:
+    """Render the same canonical request for planning and execution."""
+    response_model = _TASKS.get(type(spec.input_model))
+    if response_model is None:
+        raise ValueError("unknown SP02 task contract")
+    if not spec.instructions.strip() or not spec.model or spec.max_output_tokens <= 0:
+        raise ValueError(
+            "SP02 instructions, model and positive output limit are required"
+        )
+    task_input = type(spec.input_model).model_validate_json(
+        spec.input_model.model_dump_json()
+    )
+    if (
+        isinstance(
+            task_input,
+            (
+                tasks.DocumentDiscoveryWholeTaskInputV2,
+                tasks.DocumentTopicPartitionTaskInputV2,
+                tasks.TerminologyTaskInputV2,
+            ),
+        )
+        and not task_input.source_contexts
+    ):
+        raise ValueError("SP02 source inspection requires source contexts")
+    schema = response_model.model_json_schema()
+    return GeneratorRequest(
+        messages=(
+            ChatMessage("system", spec.instructions),
+            ChatMessage("user", task_input.model_dump_json()),
+        ),
+        model=spec.model,
+        temperature=spec.temperature,
+        max_output_tokens=spec.max_output_tokens,
+        response_format={
+            "type": "json_schema",
+            "json_schema": {"name": schema["title"], "schema": schema, "strict": True},
+        },
+    )
 
 
 @dataclass(frozen=True)
@@ -74,6 +120,7 @@ class SemanticProfileTaskObservation:
     task_id: str
     stage: str
     call_key: str
+    request_sha256: str
     cache_hit: bool
     submitted: bool
     status: str
@@ -90,8 +137,18 @@ class SemanticProfileTaskObservation:
 class SemanticProfileTaskResult:
     """Validated typed response paired with its execution observation."""
 
-    response: BaseModel
     observation: SemanticProfileTaskObservation
+    _input_json: str
+    _response_json: str
+    _input_type: type[BaseModel]
+
+    @property
+    def task_input(self) -> BaseModel:
+        return self._input_type.model_validate_json(self._input_json)
+
+    @property
+    def response(self) -> BaseModel:
+        return _TASKS[self._input_type].model_validate_json(self._response_json)
 
 
 def _canonical_bytes(value: object) -> bytes:
@@ -104,55 +161,7 @@ def _canonical_bytes(value: object) -> bytes:
     ).encode("utf-8")
 
 
-def _schema_identity(request: GeneratorRequest) -> tuple[str, dict[str, Any]]:
-    response_format = request.response_format
-    if (
-        not isinstance(response_format, dict)
-        or response_format.get("type") != "json_schema"
-    ):
-        raise ValueError("SP02 tasks require a JSON-schema response contract")
-    schema_binding = response_format.get("json_schema")
-    if not isinstance(schema_binding, dict):
-        raise TypeError("SP02 JSON-schema binding is malformed")
-    name = schema_binding.get("name")
-    schema = schema_binding.get("schema")
-    if not isinstance(name, str) or not name or not isinstance(schema, dict):
-        raise ValueError("SP02 JSON-schema name and object schema are required")
-    return name, schema
-
-
-def _request_input_tokens(
-    request: GeneratorRequest,
-    *,
-    token_counter: TokenCounter,
-    schema_name: str,
-    schema: dict[str, Any],
-) -> int:
-    messages = tuple(
-        {"role": message.role, "content": message.content}
-        for message in request.messages
-    )
-    return _count_messages(messages, token_counter) + _count_response_schema(
-        schema_name, schema, token_counter
-    )
-
-
-def _validation_failure_codes(exc: ValidationError) -> list[dict[str, str]]:
-    """Retain locations and error classes without copying source values."""
-    failures: list[dict[str, str]] = []
-    for error in exc.errors(include_url=False):
-        location = ".".join(str(part) for part in error.get("loc", ()))
-        failures.append(
-            {
-                "location": location[:240],
-                "type": str(error.get("type", "validation_error"))[:120],
-            }
-        )
-    return failures
-
-
-def _response_usage(response: Any) -> dict[str, Any]:
-    usage = response.usage if isinstance(response.usage, dict) else {}
+def _response_usage(usage: dict[str, Any]) -> dict[str, Any]:
     # Retain only numeric counters and safe field names; never copy provider
     # strings that could contain prompts, responses, or credential material.
     return {
@@ -187,57 +196,14 @@ def _count_or_none(usage: Mapping[str, Any], *keys: str) -> int | None:
     return None
 
 
-def _call_key(
-    spec: SemanticProfileTaskSpec,
-    *,
-    schema_name: str,
-    schema: dict[str, Any],
-    input_tokens: int,
-    effective_context_tokens: int,
-    safety_margin_tokens: int,
-    tokenizer_identity: str,
-    allowed_context_ids: frozenset[str],
-    allowed_candidate_ids: frozenset[str] | None,
-    input_payload: dict[str, Any] | None,
-    validation_model_identity: str,
-    additional_validation_contract: str | None,
-) -> str:
-    identity = {
-        "contract": SP02_TASK_CACHE_CONTRACT,
-        "task_id": spec.task_id,
-        "stage": spec.stage,
-        "model": spec.request.model,
-        "temperature": spec.request.temperature,
-        "max_output_tokens": spec.request.max_output_tokens,
-        "messages": [
-            {"role": item.role, "content": item.content}
-            for item in spec.request.messages
-        ],
-        "schema_name": schema_name,
-        "schema": schema,
-        "execution_identity": dict(spec.execution_identity or {}),
-        "input_tokens": input_tokens,
-        "effective_context_tokens": effective_context_tokens,
-        "safety_margin_tokens": safety_margin_tokens,
-        "tokenizer_identity": tokenizer_identity,
-        "allowed_context_ids": sorted(allowed_context_ids),
-        "allowed_candidate_ids": (
-            sorted(allowed_candidate_ids) if allowed_candidate_ids is not None else None
-        ),
-        "input_payload": input_payload,
-        "validation_model_identity": validation_model_identity,
-        "additional_validation_contract": additional_validation_contract,
-    }
-    return hashlib.sha256(_canonical_bytes(identity)).hexdigest()
-
-
 def execute_semantic_profile_task(
     spec: SemanticProfileTaskSpec,
     *,
     generator: Generator,
     checkpoint_store: _EnrichmentCheckpointStore,
-    token_counter: TokenCounter,
+    measure_input_tokens: Callable[[GeneratorRequest], int],
     tokenizer_identity: str,
+    planned_input_tokens: int | None = None,
     effective_context_tokens: int,
     safety_margin_tokens: int,
     maximum_provider_calls: int,
@@ -250,17 +216,10 @@ def execute_semantic_profile_task(
     provider call already in progress is allowed to finish and its validated
     response is checkpointed for safe resumption.
     """
-    if not spec.task_id or not spec.stage:
+    if not spec.task_id:
         raise ValueError("SP02 task identity and stage are required")
     if not tokenizer_identity:
         raise ValueError("SP02 tokenizer identity is required")
-    if (
-        spec.additional_validator is not None
-        and not spec.additional_validation_contract
-    ):
-        raise ValueError(
-            "SP02 additional validators require a versioned validation identity"
-        )
     if not spec.execution_identity or any(
         not isinstance(key, str) or not key or not isinstance(value, str) or not value
         for key, value in spec.execution_identity.items()
@@ -270,96 +229,133 @@ def execute_semantic_profile_task(
         raise ValueError("SP02 context limits are invalid")
     if maximum_provider_calls < 0:
         raise ValueError("SP02 provider-call ceiling cannot be negative")
-    schema_name, schema = _schema_identity(spec.request)
-    input_payload = (
-        spec.input_model.model_dump(mode="json")
-        if spec.input_model is not None
-        else None
+    request = build_task_request(spec)
+    task_input = type(spec.input_model).model_validate_json(
+        request.messages[-1].content
     )
-    if spec.input_model is not None:
-        validate_task_context_references(
-            spec.input_model,
-            allowed_context_ids=set(spec.allowed_context_ids),
-            allowed_candidate_ids=(
-                set(spec.allowed_candidate_ids)
-                if spec.allowed_candidate_ids is not None
-                else None
-            ),
-        )
-    validation_model_identity = (
-        f"{spec.response_model.__module__}.{spec.response_model.__qualname__}:"
-        f"{hashlib.sha256(_canonical_bytes(spec.response_model.model_json_schema())).hexdigest()}"
-    )
-    input_tokens = _request_input_tokens(
-        spec.request,
-        token_counter=token_counter,
-        schema_name=schema_name,
-        schema=schema,
-    )
-    reserved = input_tokens + spec.request.max_output_tokens + safety_margin_tokens
-    if reserved > effective_context_tokens:
+    response_model = _TASKS[type(task_input)]
+    stage = str(task_input.schema_version)
+    contexts, candidates = tasks.task_references(task_input)
+    if isinstance(task_input, tasks.TerminologyTaskInputV2):
+        direct_contexts = {context.context_id for context in task_input.source_contexts}
+        if contexts != direct_contexts:
+            raise ValueError("terminology handles require supplied source context")
+    # Sections and navigation rows use distinct handle fields.
+    sections = {
+        item.section_candidate_id
+        for item in getattr(task_input, "section_candidates", ())
+    }
+    rows = {
+        item.row_candidate_id: item for item in getattr(task_input, "source_rows", ())
+    }
+    request_bytes = _canonical_bytes(asdict(request))
+    input_tokens = measure_input_tokens(request)
+    if _canonical_bytes(asdict(request)) != request_bytes:
+        raise ValueError("measurement changed the outbound request")
+    if type(input_tokens) is not int or input_tokens <= 0:
+        raise ValueError("SP02 requires positive rendered input measurement")
+    if planned_input_tokens is not None and input_tokens != planned_input_tokens:
+        raise ValueError("SP02 rendered input differs from planned measurement")
+    if (
+        input_tokens + request.max_output_tokens + safety_margin_tokens
+        > effective_context_tokens
+    ):
         raise SemanticProfileContextBudgetExceeded(
             "SP02 task exceeds its framed model-context budget"
         )
-    call_key = _call_key(
-        spec,
-        schema_name=schema_name,
-        schema=schema,
-        input_tokens=input_tokens,
-        effective_context_tokens=effective_context_tokens,
-        safety_margin_tokens=safety_margin_tokens,
-        tokenizer_identity=tokenizer_identity,
-        allowed_context_ids=spec.allowed_context_ids,
-        allowed_candidate_ids=spec.allowed_candidate_ids,
-        input_payload=input_payload,
-        validation_model_identity=validation_model_identity,
-        additional_validation_contract=spec.additional_validation_contract,
-    )
+    request_hash = hashlib.sha256(request_bytes).hexdigest()
+    call_key = hashlib.sha256(
+        _canonical_bytes(
+            {
+                "contract": SP02_TASK_CACHE_CONTRACT,
+                "task_id": spec.task_id,
+                "request": request_hash,
+                "execution": dict(spec.execution_identity),
+                "tokenizer": tokenizer_identity,
+                "input_tokens": input_tokens,
+                "context": effective_context_tokens,
+                "margin": safety_margin_tokens,
+            }
+        )
+    ).hexdigest()
 
     def validate_payload(payload: dict[str, Any]) -> BaseModel:
-        try:
-            parsed = spec.response_model.model_validate(payload)
-        except ValidationError as exc:
-            raise SemanticProfileInvalidOutput(
-                "cached SP02 response no longer satisfies its response contract"
-            ) from exc
-        validate_task_context_references(
+        parsed = response_model.model_validate_json(_canonical_bytes(payload))
+        tasks.validate_task_context_references(
             parsed,
-            allowed_context_ids=set(spec.allowed_context_ids),
-            allowed_candidate_ids=(
-                set(spec.allowed_candidate_ids)
-                if spec.allowed_candidate_ids is not None
-                else None
-            ),
+            allowed_context_ids=contexts,
+            allowed_candidate_ids=candidates,
         )
-        if spec.additional_validator is not None:
-            spec.additional_validator(parsed)
+        for field in ("partition_id", "rollup_id"):
+            if hasattr(task_input, field) and getattr(task_input, field) != getattr(
+                parsed, field
+            ):
+                raise ValueError("SP02 response task identity differs from the request")
+        if isinstance(parsed, tasks.NavigationTaskResponseV2):
+            decided = {
+                item.section_candidate_id
+                for item in (
+                    *parsed.section_descriptions,
+                    *parsed.omitted_section_descriptions,
+                )
+            }
+            if decided != sections:
+                raise ValueError("navigation response differs from supplied sections")
+            for reference in parsed.source_navigation_references:
+                row = rows.get(reference.source_row_candidate_id)
+                if row is None or reference.label not in row.raw_row:
+                    raise ValueError("navigation label is outside supplied rows")
+                if (
+                    reference.printed_page_label is not None
+                    and reference.printed_page_label not in row.raw_row
+                ):
+                    raise ValueError("navigation page label is outside supplied rows")
+        if isinstance(parsed, tasks.DocumentTopicRollupResponseV2):
+            tasks.validate_topic_rollup_bindings(
+                parsed,
+                expected_rollup_id=task_input.rollup_id,
+                input_observations=task_input.topic_observations,
+                allowed_context_ids=contexts,
+            )
         return parsed
+
+    def result_from(
+        parsed: BaseModel,
+        usage: dict[str, Any],
+        *,
+        submitted: bool,
+        elapsed_ms: int,
+    ) -> SemanticProfileTaskResult:
+        return SemanticProfileTaskResult(
+            SemanticProfileTaskObservation(
+                task_id=spec.task_id,
+                stage=stage,
+                call_key=call_key,
+                request_sha256=request_hash,
+                cache_hit=not submitted,
+                submitted=submitted,
+                status="completed_validated" if submitted else "validated_cache_reuse",
+                input_tokens=input_tokens,
+                output_reservation_tokens=request.max_output_tokens,
+                output_tokens=_count_or_none(
+                    usage, "completion_tokens", "output_tokens"
+                ),
+                elapsed_ms=elapsed_ms,
+                http_status=_count_or_none(usage, "http_status"),
+                finish_reason=_safe_provider_label(usage.get("finish_reason")),
+                usage=_response_usage(usage),
+            ),
+            request.messages[-1].content,
+            parsed.model_dump_json(),
+            type(task_input),
+        )
 
     cached = checkpoint_store.load(call_key)
     if cached is not None:
         payload, usage = cached
-        parsed = validate_payload(payload)
-        observation = SemanticProfileTaskObservation(
-            task_id=spec.task_id,
-            stage=spec.stage,
-            call_key=call_key,
-            cache_hit=True,
-            submitted=False,
-            status="validated_cache_reuse",
-            input_tokens=input_tokens,
-            output_reservation_tokens=spec.request.max_output_tokens,
-            output_tokens=_count_or_none(usage, "completion_tokens", "output_tokens"),
-            elapsed_ms=0,
-            http_status=(
-                usage.get("http_status")
-                if isinstance(usage.get("http_status"), int)
-                else None
-            ),
-            finish_reason=_safe_provider_label(usage.get("finish_reason")),
-            usage=usage,
+        return result_from(
+            validate_payload(payload), usage, submitted=False, elapsed_ms=0
         )
-        return SemanticProfileTaskResult(parsed, observation)
 
     if cancelled is not None and cancelled():
         raise SemanticProfileExecutionCancelled(
@@ -368,28 +364,17 @@ def execute_semantic_profile_task(
     try:
         attempt_path = checkpoint_store.start_attempt(
             call_key=call_key,
-            stage=f"sp02.{spec.stage}",
+            stage=f"sp02.{stage}",
             attempt_number=1,
             maximum_attempts=maximum_provider_calls,
             section_index=None,
-            output_reservation_tokens=spec.request.max_output_tokens,
+            output_reservation_tokens=request.max_output_tokens,
             additional_context_margin_tokens=safety_margin_tokens,
             request_configuration_id=SP02_EXECUTION_CONTRACT,
             generation_contracts={
                 "execution_contract": SP02_EXECUTION_CONTRACT,
                 "tokenizer_identity": tokenizer_identity,
-                "response_schema_name": schema_name,
-                "response_schema_sha256": hashlib.sha256(
-                    _canonical_bytes(schema)
-                ).hexdigest(),
-                "request_sha256": hashlib.sha256(
-                    _canonical_bytes(
-                        [
-                            {"role": item.role, "content": item.content}
-                            for item in spec.request.messages
-                        ]
-                    )
-                ).hexdigest(),
+                "request_sha256": request_hash,
                 "execution_identity_sha256": hashlib.sha256(
                     _canonical_bytes(dict(spec.execution_identity or {}))
                 ).hexdigest(),
@@ -404,7 +389,7 @@ def execute_semantic_profile_task(
 
     started = time.perf_counter()
     try:
-        generated = generator.generate(spec.request)
+        generated = generator.generate(request)
     except Exception as exc:
         elapsed_ms = max(0, int((time.perf_counter() - started) * 1000))
         checkpoint_store.finish_attempt(
@@ -414,43 +399,36 @@ def execute_semantic_profile_task(
             provider_observation={
                 "elapsed_ms": elapsed_ms,
                 "input_tokens": input_tokens,
-                "output_reservation_tokens": spec.request.max_output_tokens,
+                "output_reservation_tokens": request.max_output_tokens,
                 "http_status": _http_status(exc),
             },
         )
-        observation = SemanticProfileTaskObservation(
-            task_id=spec.task_id,
-            stage=spec.stage,
-            call_key=call_key,
-            cache_hit=False,
-            submitted=True,
-            status="provider_error",
-            input_tokens=input_tokens,
-            output_reservation_tokens=spec.request.max_output_tokens,
-            output_tokens=None,
-            elapsed_ms=elapsed_ms,
-            http_status=_http_status(exc),
-            finish_reason=None,
-            usage={},
-        )
         raise SemanticProfileExecutionError(
-            f"SP02 provider failed during {spec.stage}"
+            f"SP02 provider failed during {stage}"
         ) from exc
 
     elapsed_ms = max(0, int((time.perf_counter() - started) * 1000))
-    usage = _response_usage(generated)
+    usage = _response_usage(generated.usage)
     http_status = _http_status(generated)
     finish_reason = _safe_provider_label(generated.finish_reason)
     provider_observation = {
         "elapsed_ms": elapsed_ms,
         "input_tokens": input_tokens,
-        "output_reservation_tokens": spec.request.max_output_tokens,
+        "output_reservation_tokens": request.max_output_tokens,
         "output_tokens": _count_or_none(usage, "completion_tokens", "output_tokens"),
         "http_status": http_status,
         "finish_reason": finish_reason,
         "usage": usage,
     }
-    if generated.finish_reason in {"length", "max_tokens", "max_output_tokens"}:
+    try:
+        decoded = _decode_structured_response(
+            generated,
+            output_limit_reasons=frozenset(
+                {"length", "max_tokens", "max_output_tokens"}
+            ),
+        )
+        parsed = validate_payload(decoded)
+    except SemanticEnrichmentOutputTruncatedError as exc:
         checkpoint_store.finish_attempt(
             attempt_path,
             status="incomplete_output",
@@ -459,17 +437,20 @@ def execute_semantic_profile_task(
         )
         raise SemanticProfileInvalidOutput(
             "SP02 provider response ended at its output limit"
-        )
-    try:
-        decoded = json.loads(generated.content)
-        if not isinstance(decoded, dict):
-            raise TypeError("structured response root must be an object")
-        parsed = validate_payload(decoded)
+        ) from exc
     except (json.JSONDecodeError, TypeError, ValueError, ValidationError) as exc:
         failures = (
-            _validation_failure_codes(exc)
+            [
+                {"type": code}
+                for code in sorted(
+                    {
+                        issue["type"]
+                        for issue in exc.errors(include_url=False, include_input=False)
+                    }
+                )
+            ]
             if isinstance(exc, ValidationError)
-            else [{"location": "$", "type": type(exc).__name__[:120]}]
+            else [{"type": type(exc).__name__}]
         )
         checkpoint_store.finish_attempt(
             attempt_path,
@@ -479,21 +460,8 @@ def execute_semantic_profile_task(
             provider_observation=provider_observation,
         )
         raise SemanticProfileInvalidOutput(
-            f"SP02 response failed validation during {spec.stage}"
+            f"SP02 response failed validation during {stage}"
         ) from exc
-    except Exception as exc:
-        failures = [{"location": "$", "type": type(exc).__name__[:120]}]
-        checkpoint_store.finish_attempt(
-            attempt_path,
-            status="invalid_output",
-            failure_codes=failures,
-            raw_schema_conformance=False,
-            provider_observation=provider_observation,
-        )
-        raise SemanticProfileInvalidOutput(
-            f"SP02 response binding failed during {spec.stage}"
-        ) from exc
-
     usage_with_finish = {
         **usage,
         "finish_reason": finish_reason,
@@ -506,22 +474,7 @@ def execute_semantic_profile_task(
         raw_schema_conformance=True,
         provider_observation=provider_observation,
     )
-    observation = SemanticProfileTaskObservation(
-        task_id=spec.task_id,
-        stage=spec.stage,
-        call_key=call_key,
-        cache_hit=False,
-        submitted=True,
-        status="completed_validated",
-        input_tokens=input_tokens,
-        output_reservation_tokens=spec.request.max_output_tokens,
-        output_tokens=_count_or_none(usage, "completion_tokens", "output_tokens"),
-        elapsed_ms=elapsed_ms,
-        http_status=http_status,
-        finish_reason=finish_reason,
-        usage=usage,
-    )
-    return SemanticProfileTaskResult(parsed, observation)
+    return result_from(parsed, usage_with_finish, submitted=True, elapsed_ms=elapsed_ms)
 
 
 __all__ = [
@@ -533,5 +486,6 @@ __all__ = [
     "SemanticProfileTaskObservation",
     "SemanticProfileTaskResult",
     "SemanticProfileTaskSpec",
+    "build_task_request",
     "execute_semantic_profile_task",
 ]

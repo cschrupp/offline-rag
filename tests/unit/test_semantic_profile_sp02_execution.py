@@ -10,16 +10,14 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from pydantic import BaseModel, ConfigDict, StrictStr
 
-from offline_rag.chunking.tokenize import FakeTokenCounter
 from offline_rag.domain.blocks import ContentBlock, ContentType, ParsedDocument
 from offline_rag.domain.documents import Document
 from offline_rag.generation.protocol import (
-    ChatMessage,
     GeneratorRequest,
     GeneratorResponse,
 )
+from offline_rag.ingestion import semantic_profile_tasks as tasks
 from offline_rag.ingestion.semantic_enrichment import _EnrichmentCheckpointStore
 from offline_rag.ingestion.semantic_profile_discovery import (
     DerivationMethod,
@@ -42,7 +40,7 @@ from offline_rag.ingestion.semantic_profile_materializer import (
     DiscoveryTaskBinding,
     NavigationTaskBinding,
     TerminologyTaskBinding,
-    materialize_semantic_discovery_profile,
+    _project_profile,
 )
 from offline_rag.ingestion.semantic_profile_tasks import (
     ApplicabilityClaimsV2,
@@ -59,19 +57,6 @@ from offline_rag.ingestion.semantic_profile_tasks import (
     create_task_contexts,
     extract_structural_rows,
 )
-
-
-class _InputRef(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    context_id: StrictStr
-
-
-class _Output(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    label: StrictStr
-    context_id: StrictStr
 
 
 class _ScriptedGenerator:
@@ -93,29 +78,18 @@ class _ScriptedGenerator:
 def _task_spec(
     *,
     execution_identity: dict[str, str] | None = None,
-    context_id: str = "ctx_1",
 ) -> SemanticProfileTaskSpec:
-    schema = _Output.model_json_schema()
-    request = GeneratorRequest(
-        messages=(
-            ChatMessage(role="system", content="Use only the supplied source."),
-            ChatMessage(role="user", content="Source handle: ctx_1"),
-        ),
-        model="test-model",
-        temperature=0,
-        max_output_tokens=64,
-        response_format={
-            "type": "json_schema",
-            "json_schema": {"name": "sp02_output", "strict": True, "schema": schema},
-        },
-    )
+    contexts, _ = tasks.create_task_contexts(_parsed_document())
     return SemanticProfileTaskSpec(
         task_id="task-1",
-        stage="discovery",
-        request=request,
-        response_model=_Output,
-        allowed_context_ids=frozenset({"ctx_1"}),
-        input_model=_InputRef(context_id=context_id),
+        instructions="Use only the supplied source.",
+        input_model=tasks.DocumentTopicPartitionTaskInputV2(
+            schema_version=tasks.DOCUMENT_TOPIC_TASK_INPUT_CONTRACT,
+            partition_id="part_1",
+            source_contexts=contexts,
+        ),
+        model="test-model",
+        max_output_tokens=64,
         execution_identity=execution_identity
         or {
             "provider": "scripted-test-provider",
@@ -125,20 +99,27 @@ def _task_spec(
     )
 
 
+def _measure(request: GeneratorRequest) -> int:
+    # The synthetic provider's framing contract is one byte per token.
+    return sum(len(message.content.encode()) + 1 for message in request.messages) + len(
+        json.dumps(request.response_format, sort_keys=True).encode()
+    )
+
+
 def _execute(
     spec: SemanticProfileTaskSpec,
     generator: _ScriptedGenerator,
     store: _EnrichmentCheckpointStore,
     *,
     maximum_calls: int = 4,
-    context_tokens: int = 4096,
+    context_tokens: int = 16000,
     cancelled=None,
 ):
     return execute_semantic_profile_task(
         spec,
         generator=generator,
         checkpoint_store=store,
-        token_counter=FakeTokenCounter(),
+        measure_input_tokens=_measure,
         tokenizer_identity="fake-whitespace-v1",
         effective_context_tokens=context_tokens,
         safety_margin_tokens=16,
@@ -149,7 +130,11 @@ def _execute(
 
 def _valid_response() -> GeneratorResponse:
     return GeneratorResponse(
-        content=json.dumps({"label": "validated", "context_id": "ctx_1"}),
+        content=tasks.DocumentTopicPartitionResponseV2(
+            schema_version=tasks.DOCUMENT_TOPIC_PARTITION_CONTRACT,
+            partition_id="part_1",
+            observations=_empty_task_inventory(),
+        ).model_dump_json(),
         usage={
             "completion_tokens": 5,
             "prompt_tokens": 17,
@@ -170,7 +155,7 @@ def test_sp02_executor_validates_caches_and_records_content_free_usage(
     first = _execute(spec, generator, store)
     second = _execute(spec, generator, store)
 
-    assert first.response == _Output(label="validated", context_id="ctx_1")
+    assert first.response.model_dump_json() == _valid_response().content
     assert first.observation.submitted is True
     assert first.observation.http_status == 200
     assert first.observation.output_tokens == 5
@@ -207,12 +192,27 @@ def test_sp02_executor_identity_changes_do_not_reuse_a_cache_entry(
 def test_sp02_executor_rejects_unbound_handles_and_records_failure(
     tmp_path: Path,
 ) -> None:
+    unbound = ContextualClaimV2[str](
+        value="secret source phrase",
+        status=ValueStatus.EXPLICIT_SOURCE,
+        evidence_context_ids=["ctx_9"],
+        derivation_method=DerivationMethod.SOURCE_QUOTE,
+    )
+    response = tasks.DocumentTopicPartitionResponseV2(
+        schema_version=tasks.DOCUMENT_TOPIC_PARTITION_CONTRACT,
+        partition_id="part_1",
+        observations=TaskInventoryV2(
+            status=InventoryStatus.COMPLETE,
+            omissions=[],
+            items=[
+                tasks.DocumentTopicObservationV2(topic=unbound, description=unbound)
+            ],
+        ),
+    )
     generator = _ScriptedGenerator(
         [
             GeneratorResponse(
-                content=json.dumps(
-                    {"label": "secret source phrase", "context_id": "ctx_9"}
-                ),
+                content=response.model_dump_json(),
                 usage={"completion_tokens": 3},
                 finish_reason="stop",
                 http_status=200,
@@ -228,6 +228,21 @@ def test_sp02_executor_rejects_unbound_handles_and_records_failure(
     serialized = json.dumps(attempt)
     assert "secret source phrase" not in serialized
     assert "ctx_9" not in serialized
+    valid = _ScriptedGenerator([_valid_response()])
+    assert _execute(_task_spec(), valid, store).observation.submitted
+    empty = _task_spec()
+    with pytest.raises(ValueError, match="requires source contexts"):
+        _execute(
+            replace(
+                empty,
+                input_model=empty.input_model.model_copy(
+                    update={"source_contexts": []},
+                ),
+            ),
+            valid,
+            store,
+        )
+    assert len(valid.requests) == 1
 
 
 def test_sp02_executor_rejects_truncation_and_context_overflow(
@@ -289,7 +304,7 @@ def test_sp02_executor_requires_identity_and_rejects_malformed_json(
     tmp_path: Path,
 ) -> None:
     store = _EnrichmentCheckpointStore(tmp_path, scope_hash="scope-invalid")
-    no_identity = replace(_task_spec(), execution_identity=None)
+    no_identity = replace(_task_spec(), execution_identity={})
     generator = _ScriptedGenerator([_valid_response()])
     with pytest.raises(ValueError, match="complete execution identity"):
         _execute(no_identity, generator, store)
@@ -437,9 +452,6 @@ def _materialization_inputs(parsed: ParsedDocument):
         response=discovery_response,
         source_contexts=tuple(model_contexts),
         context_bindings=tuple(private_bindings),
-        processed_source_block_ids=tuple(
-            item.source_block_id for item in private_bindings
-        ),
     )
 
     context_id_by_block = {
@@ -523,7 +535,7 @@ def test_materializer_preserves_unknowns_and_partial_product_coverage() -> None:
     parsed_sha256, seed, discovery, navigation, terminology, provenance = (
         _materialization_inputs(parsed)
     )
-    profile = materialize_semantic_discovery_profile(
+    profile = _project_profile(
         parsed,
         parsed_sha256=parsed_sha256,
         seed=seed,
@@ -565,7 +577,7 @@ def test_materializer_rejects_private_context_drift() -> None:
         source_rows=navigation.source_rows,
     )
     with pytest.raises(ValueError, match="does not match its parsed source block"):
-        materialize_semantic_discovery_profile(
+        _project_profile(
             parsed,
             parsed_sha256=parsed_sha256,
             seed=seed,
@@ -593,10 +605,9 @@ def test_materializer_rejects_discovery_context_handle_outside_input() -> None:
         ),
         source_contexts=discovery.source_contexts,
         context_bindings=discovery.context_bindings,
-        processed_source_block_ids=discovery.processed_source_block_ids,
     )
     with pytest.raises(ValueError, match="outside its task input"):
-        materialize_semantic_discovery_profile(
+        _project_profile(
             parsed,
             parsed_sha256=parsed_sha256,
             seed=seed,
@@ -626,7 +637,7 @@ def test_materializer_rejects_candidate_identity_substitution() -> None:
         candidate_id_to_occurrence_id=changed_map,
     )
     with pytest.raises(ValueError, match="candidate ID does not match the seed"):
-        materialize_semantic_discovery_profile(
+        _project_profile(
             parsed,
             parsed_sha256=parsed_sha256,
             seed=seed,
@@ -715,7 +726,7 @@ def test_materializer_retains_ambiguous_competing_definitions() -> None:
         candidate_id_to_occurrence_id=terminology.candidate_id_to_occurrence_id,
     )
 
-    profile = materialize_semantic_discovery_profile(
+    profile = _project_profile(
         parsed,
         parsed_sha256=parsed_sha256,
         seed=seed,
@@ -792,7 +803,7 @@ def test_unresolved_identifier_kind_keeps_taxonomy_inventories_partial() -> None
         candidate_id_to_occurrence_id=terminology.candidate_id_to_occurrence_id,
     )
 
-    profile = materialize_semantic_discovery_profile(
+    profile = _project_profile(
         parsed,
         parsed_sha256=parsed_sha256,
         seed=seed,
@@ -806,4 +817,181 @@ def test_unresolved_identifier_kind_keeps_taxonomy_inventories_partial() -> None
     assert profile.terminology.mnemonics.status is InventoryStatus.PARTIAL
     assert profile.terminology.occurrences.items[0].identifier_kind is (
         IdentifierKind.UNCLASSIFIED_CANDIDATE
+    )
+
+
+def qualify_profile_lineage(parsed: ParsedDocument, tmp_path: Path) -> None:
+    """Exercise the real task contracts from a canonically ingested fixture."""
+    from offline_rag.ingestion.semantic_profile_execution import build_task_request
+    from offline_rag.ingestion.semantic_profile_materializer import (
+        materialize_semantic_discovery_profile,
+    )
+
+    parsed_sha, seed, discovery, _, terminology, provenance = _materialization_inputs(
+        parsed
+    )
+    contexts, bindings = create_task_contexts(parsed)
+    context_for_block = {
+        binding.source_block_id: context
+        for binding, context in zip(bindings, contexts, strict=True)
+    }
+    store = _EnrichmentCheckpointStore(tmp_path, scope_hash="integrated-profile")
+    base = _task_spec()
+
+    def partition(block_ids: list[str]) -> SemanticProfileTaskSpec:
+        ordinal = (
+            parsed.blocks.index(
+                next(block for block in parsed.blocks if block.id == block_ids[0])
+            )
+            + 1
+        )
+        return replace(
+            base,
+            task_id=f"partition-{ordinal}",
+            input_model=tasks.DocumentTopicPartitionTaskInputV2(
+                schema_version=tasks.DOCUMENT_TOPIC_TASK_INPUT_CONTRACT,
+                partition_id=f"part_{ordinal}",
+                source_contexts=[context_for_block[block_id] for block_id in block_ids],
+            ),
+        )
+
+    def planner_measure(_arm, block_ids):
+        return _measure(build_task_request(partition(block_ids)))
+
+    partition_budget = max(
+        planner_measure("scripted", [block.id]) for block in parsed.blocks
+    )
+    plan = tasks.plan_source_partitions(
+        parsed,
+        arm_input_budgets={"scripted": partition_budget},
+        measure_input_tokens=planner_measure,
+    )
+    assert len(plan.partitions) == 2
+    specs = [partition(list(block_ids)) for block_ids in plan.partitions]
+    measured = plan.measured_input_tokens_by_arm[0][1]
+
+    def source_topic(context):
+        claim = ContextualClaimV2[str](
+            value=context.source_text,
+            status=ValueStatus.EXPLICIT_SOURCE,
+            evidence_context_ids=[context.context_id],
+            derivation_method=DerivationMethod.SOURCE_QUOTE,
+        )
+        return tasks.DocumentTopicObservationV2(topic=claim, description=claim)
+
+    topics = [source_topic(context) for context in contexts]
+    topic = topics[0]
+    claim = topic.topic
+
+    def execute(task_spec, output, planned=None):
+        generator = _ScriptedGenerator(
+            [GeneratorResponse(content=output.model_dump_json())]
+        )
+        completed = execute_semantic_profile_task(
+            task_spec,
+            generator=generator,
+            checkpoint_store=store,
+            measure_input_tokens=_measure,
+            tokenizer_identity="scripted-byte-framing-v1",
+            planned_input_tokens=planned,
+            effective_context_tokens=16000,
+            safety_margin_tokens=16,
+            maximum_provider_calls=12,
+        )
+        assert generator.requests == [build_task_request(task_spec)]
+        assert completed.observation.input_tokens == _measure(generator.requests[0])
+        return completed
+
+    partition_responses = [
+        tasks.DocumentTopicPartitionResponseV2(
+            schema_version=tasks.DOCUMENT_TOPIC_PARTITION_CONTRACT,
+            partition_id=f"part_{index}",
+            observations=TaskInventoryV2(
+                status=InventoryStatus.COMPLETE,
+                items=[item],
+                omissions=[],
+            ),
+        )
+        for index, item in enumerate(topics, start=1)
+    ]
+    initial = tuple(
+        execute(spec, response, count)
+        for spec, response, count in zip(
+            specs, partition_responses, measured, strict=True
+        )
+    )
+    with pytest.raises(ValueError, match="differs from planned"):
+        execute(specs[0], partition_responses[0], measured[0] + 1)
+
+    cues, _ = tasks.build_topic_observation_cues(topics)
+    rollup_input = tasks.DocumentTopicRollupTaskInputV2(
+        schema_version=tasks.DOCUMENT_TOPIC_ROLLUP_INPUT_CONTRACT,
+        rollup_id="rollup_1",
+        topic_observations=cues,
+    )
+    rollup_response = tasks.DocumentTopicRollupResponseV2(
+        schema_version=tasks.DOCUMENT_TOPIC_ROLLUP_CONTRACT,
+        rollup_id="rollup_1",
+        observations=[
+            tasks.TopicRollupObservationV2(
+                input_observation_ids=["obs_1", "obs_2"],
+                topic=claim,
+                description=claim,
+            )
+        ],
+    )
+    rollup = execute(
+        replace(base, task_id="rollup", input_model=rollup_input), rollup_response
+    )
+    rolled_cues, _ = tasks.build_topic_observation_cues([topic])
+    synthesis_input = tasks.DocumentDiscoverySynthesisTaskInputV2(
+        schema_version=tasks.DOCUMENT_DISCOVERY_SYNTHESIS_INPUT_CONTRACT,
+        topic_observations=rolled_cues,
+        source_identity_contexts=[],
+        omissions=[],
+    )
+    synthesis_response = tasks.DocumentDiscoverySynthesisResponseV2(
+        schema_version=tasks.DOCUMENT_DISCOVERY_SYNTHESIS_CONTRACT,
+        **discovery.response.model_dump(),
+    )
+    synthesis = execute(
+        replace(base, task_id="synthesis", input_model=synthesis_input),
+        synthesis_response,
+    )
+    assert not terminology.task_input.candidates
+    term = execute(
+        replace(base, task_id="term", input_model=terminology.task_input),
+        terminology.response,
+    )
+
+    def profile(results):
+        return materialize_semantic_discovery_profile(
+            parsed,
+            parsed_sha256=parsed_sha,
+            seed=seed,
+            results=results,
+            provenance=provenance,
+        )
+
+    result = profile((*initial, rollup, synthesis, term))
+    assert result.quality.coverage[0].status is InventoryStatus.COMPLETE
+    assert result.quality.coverage[2].status is InventoryStatus.COMPLETE
+    with pytest.raises(ValueError, match="outside completed discovery lineage"):
+        profile((rollup, synthesis, term))
+    partial = execute(
+        replace(specs[0], task_id="partial"),
+        partition_responses[0].model_copy(
+            update={
+                "observations": partition_responses[0].observations.model_copy(
+                    update={"status": InventoryStatus.PARTIAL},
+                ),
+            }
+        ),
+        measured[0],
+    )
+    assert (
+        profile((partial, initial[1], rollup, synthesis, term))
+        .quality.coverage[0]
+        .status
+        is InventoryStatus.PARTIAL
     )
