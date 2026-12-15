@@ -395,3 +395,48 @@ The Human authorized one resubmission with an experiment-local per-request HTTP 
 Before network submission, canonical task preparation reconstructed the failed first request and verified its exact request SHA-256 `e9b42f017a3a72f526b5a4dc2a8e4e60e2bfab4c75e0f247161f5d523ce0175d`, call key, and 57,298-token measured input. The second attempt used that same request identity and remained within the original call ceiling. PolyStrata returned HTTP 502 after 166,519 ms; the attempt is durably recorded as `provider_error`, with 4,096 output tokens reserved and no validated response. No server-side cause is inferred.
 
 The fixed arm stopped after two charged submissions out of at most 37. No further retry occurred, no profile was materialized, and the adaptive arm was not started. The timeout amendment, both attempts, and exact request remain in the original private checkpoint scope; no checkpoint was reset. The scope and attempt files retain mode `0700` and `0600` respectively. This failure ends the authorized G1 execution; no further inference is authorized by the completed timeout amendment.
+
+## G1 output-limit diagnosis and smaller discovery preflight — 2026-12-15
+
+The original fixed G1 run remains **incomplete**, with two charged provider failures, no materialized profile, and no adaptive-arm execution. The original request was not retried again. Its two attempt records and request artifact remain in the original private checkpoint scope unchanged.
+
+### Bounded PolyStrata telemetry review
+
+The retained PolyStrata `/metrics` request observation correlated to the second attempt by its timestamp and exact prompt/output counts (request ID `116203e16d78`; request time `2026-12-15T18:14:38.381Z`) reports:
+
+| Observation | Value |
+| --- | ---: |
+| Prompt tokens read / total | 57,273 / 57,273 |
+| Prompt processing | 67,127 ms |
+| First engine token | 67.136 s |
+| Generated tokens / configured maximum | 4,096 / 4,096 |
+| Decode duration / throughput | 99,262 ms / 41.3 tokens/s |
+| Total provider duration / finish | 166.4 s / `length` |
+| Reused prompt tokens | 0 |
+| Reasoning recovery events | 0 |
+
+This observation is consistent with the attempt-level HTTP 502 after 166,519 ms. It confirms that prompt processing completed and decoding reached the complete 4,096-token output reservation before ending with `finish=length`. Output-limit exhaustion is therefore established; the response was truncated and was not a validated semantic-profile result. The available observation does not retain the HTTP error body, a provider error code, or a grammar/schema failure field. Thus the exact server-side mapping from the `length` finish to HTTP 502 is unavailable; a grammar-specific failure is not independently evidenced.
+
+No event-correlated memory-allocation failure or internal deadline is recorded. The 1,800-second client timeout was not reached. The attempt record retains HTTP 502 and the exception class, while its safe detail, provider error type/code, and response excerpt are absent. The later `/metrics` snapshot reported the runtime idle and exposed only a 60-sample hardware history; its scrape was 1,201.7 seconds after the failed request. Its free-VRAM and hardware-history values therefore cannot establish memory utilization during that decode. No unavailable server internals were pursued.
+
+### Separate smaller discovery request prepared, not submitted
+
+A source-bound request was rebuilt through the accepted SP02 task builder from the exact retained G1 task, prompt, response schema, model, and tokenizer. The original request was revalidated byte-for-byte and its source contexts were checked against the authorized source-block export and deterministic seed. The new request uses the largest source-order contiguous prefix that fits the 8,192-token measured-input ceiling: contexts `ctx_1`–`ctx_20`, source-block ordinals 0–19, physical pages 1–4. The next context would raise the measured input to 8,199 tokens, so it is excluded without content-based selection.
+
+| Prepared identity or limit | Value |
+| --- | --- |
+| Diagnostic run ID | `sp02-g1-small-discovery-qwen4-v1` |
+| Request SHA-256 | `7d721db5d1d9f2f422e6df4bc0a79960d4decc91c11619d01af044f2a1af4a64` |
+| Exact measured input, including the frozen 64-token framing guard | 7,177 tokens |
+| Stage output reservation / safety margin | 4,096 / 4,096 tokens |
+| Effective context / reserved total | 65,536 / 15,369 tokens |
+| Timeout | 1,800 seconds, run-local |
+| Provider submissions / attempt records | 0 / 0 |
+
+The system prompt SHA-256 remains `3e757d0aadd3b700ccc9ecae5b8380f7a05e7fc5509ea86878325e8bb09ace05`; the response-schema SHA-256 remains `ff97b5774697bef3bc850d9f3fd13cee4036c7eeb9c30fe12eb955aa53012c3c`. The request preserves model `qwen4-35b-a3b-ud-q4_k_xl`, temperature 0, `enable_thinking=false`, and the 4,096-token output reservation. The reported model artifact bytes remain unverified.
+
+The exact source-bearing request and its immutable preflight manifest are retained privately at `/home/user/.local/share/seneca/qualifications/semantic-profile-v2/diagnostics/sp02-g1-small-discovery-qwen4-v1` (directory mode `0700`, files mode `0600`). The manifest records configuration SHA-256 `bd44f342388c5da87e703595b6c8d965c4544d1f0886b636ab686ff8a1826617`. This is a separate diagnostic identity; the original G1 run configuration, request, and two charged attempts are unchanged. The request has **not** been submitted. It requires explicit Human authorization and is limited to one provider submission, after which execution stops regardless of outcome.
+
+### Output-length sensitivity boundary
+
+The server observation conclusively establishes exhaustion of the original 4,096-token output reservation, but the exact HTTP 502 error body was not retained. The prepared smaller request keeps the output reservation at 4,096, as authorized for the one-shot feasibility diagnostic. A separate output-length sensitivity comparison would use the same smaller request with reservations 4,096, then 2,048, then 1,024 only if the preceding authorized attempt ends at the output limit. That comparison is **not** part of the prepared one-shot authorization; each further submission requires separate Human authorization. No output-budget variant was submitted.
