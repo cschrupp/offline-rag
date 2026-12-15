@@ -76,6 +76,7 @@ class SemanticProfileTaskSpec:
     response_validator: Callable[[BaseModel], None] | None = None
     response_validator_identity: str | None = None
     additional_messages: tuple[ChatMessage, ...] = ()
+    tool_interaction_ids: tuple[str, ...] = ()
 
 
 def build_task_request(spec: SemanticProfileTaskSpec) -> GeneratorRequest:
@@ -421,6 +422,14 @@ def execute_semantic_profile_task(
 
     cached = checkpoint_store.load(call_key)
     if cached is not None:
+        if not checkpoint_store.has_request_for_call(call_key, request_hash):
+            raise ValueError("SP02 cached response has no retained request custody")
+        for interaction_id in spec.tool_interaction_ids:
+            checkpoint_store.bind_tool_interaction_to_request(
+                interaction_id,
+                call_key=call_key,
+                request_sha256=request_hash,
+            )
         payload, usage = cached
         return result_from(
             validate_payload(payload), usage, submitted=False, elapsed_ms=0
@@ -431,6 +440,23 @@ def execute_semantic_profile_task(
             "SP02 execution cancelled before provider submission"
         )
     try:
+        generation_contracts = {
+            "execution_contract": SP02_EXECUTION_CONTRACT,
+            "response_validator_identity": (
+                spec.response_validator_identity
+                or "canonical-semantic-profile-response-v1"
+            ),
+            "tokenizer_identity": tokenizer_identity,
+            "request_sha256": request_hash,
+            "execution_identity_sha256": hashlib.sha256(
+                _canonical_bytes(identity)
+            ).hexdigest(),
+        }
+        run_configuration_sha256 = getattr(
+            checkpoint_store, "execution_configuration_sha256", None
+        )
+        if isinstance(run_configuration_sha256, str):
+            generation_contracts["run_configuration_sha256"] = run_configuration_sha256
         attempt_path = checkpoint_store.start_attempt(
             call_key=call_key,
             stage=f"sp02.{stage}",
@@ -440,18 +466,7 @@ def execute_semantic_profile_task(
             output_reservation_tokens=request.max_output_tokens,
             additional_context_margin_tokens=safety_margin_tokens,
             request_configuration_id=SP02_EXECUTION_CONTRACT,
-            generation_contracts={
-                "execution_contract": SP02_EXECUTION_CONTRACT,
-                "response_validator_identity": (
-                    spec.response_validator_identity
-                    or "canonical-semantic-profile-response-v1"
-                ),
-                "tokenizer_identity": tokenizer_identity,
-                "request_sha256": request_hash,
-                "execution_identity_sha256": hashlib.sha256(
-                    _canonical_bytes(identity)
-                ).hexdigest(),
-            },
+            generation_contracts=generation_contracts,
             normalization_policy=None,
             record_job_state=False,
             maximum_stage_attempts=maximum_stage_calls,
@@ -460,6 +475,19 @@ def execute_semantic_profile_task(
         raise SemanticProfileExecutionError(
             "SP02 shared provider-call budget is exhausted"
         ) from exc
+
+    checkpoint_store.persist_request_for_attempt(
+        attempt_path,
+        call_key=call_key,
+        request_bytes=request_bytes,
+        request_sha256=request_hash,
+    )
+    for interaction_id in spec.tool_interaction_ids:
+        checkpoint_store.bind_tool_interaction_to_request(
+            interaction_id,
+            call_key=call_key,
+            request_sha256=request_hash,
+        )
 
     started = time.perf_counter()
     try:

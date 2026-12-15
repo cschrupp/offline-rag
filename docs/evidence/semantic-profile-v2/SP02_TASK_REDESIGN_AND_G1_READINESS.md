@@ -150,3 +150,38 @@ The private bundle includes the source-only reference protocol and blank audit t
 ### G1-P disposition
 
 **Not ready; stop before the first live inference request.** Blocking items are: (1) the LAN Qwen4 metadata endpoint is unreachable, leaving the current model/runtime identity and effective context unverified; (2) the exact Qwen4 tokenizer/chat-template artifacts are unavailable, preventing exact full-request accounting, route selection and numerical partition/call ceilings; (3) checkpoint resumption does not bind selected ceilings immutably; and (4) exact requests and tool-interaction receipts are not durably retained under the existing SP02 checkpoint mechanism. The read-only source and seed identities are verified. Do not substitute the ordinary workstation Qwen3.6 setting or reuse historical Qwen4 identity as current evidence.
+
+## G1-P bounded readiness corrections — 2026-12-14
+
+The Human authorized P-C1–P-C4 provider-free corrections from starting commit `cec6ea1fdbc0f99d6cb19617a72053d4811297d4`. This addendum preserves the historical preflight above. No generation, source transmission, retrieval, reindexing, workspace mutation or Gold Lab operation was performed.
+
+### Immutable run configuration and durable custody
+
+Each SP02 run now requires a caller-issued `checkpoint_run_id`. Its existing private checkpoint scope stores a write-once, checksum-verified `sp02-run-configuration-v1` record binding the run ID, source and deterministic seed identities, strategy and arm, provider/model/configuration identities, generator adapter, tokenizer and measurement callable identities, context and safety margin, overall and per-stage submission ceilings, output reservations, tool limits, prompt hashes, stage schemas and execution contracts. The immutable configuration digest is included in every provider-attempt record. A mismatch or a missing manifest beside prior attempts, response checkpoints, request artifacts or tool receipts fails before provider submission. Failed and interrupted attempt records continue to consume the same durable counters; there are no implicit retries.
+
+Before `Generator.generate` is called, the existing checkpoint store now retains the exact canonical `GeneratorRequest` object bytes passed across that interface, its SHA-256 and byte length, and the association in the already durable attempt record. This is the canonical application request, not a captured HTTP wire body: provider adapters may serialize it and add runtime-specific framing. Validated responses continue to use the existing response checkpoint. Tool receipts durably retain the exact validated action, host-issued handles, source-derived result and result digest, with links to the triggering request and the subsequent request that contains the tool result. On reload, both links are checked against retained attempts and request bytes. Requests, responses, tool results and run configuration remain in the private checkpoint scope; no credentials or source-derived payloads are copied into Git or ordinary logs.
+
+### Accepted call ceilings
+
+`build_sp02_call_budget` now computes the accepted stage limits and overall ceiling from the selected discovery route and deterministic per-arm counts `P` (discovery partitions) and `T` (terminology partitions). Unused discovery stages are zero. Navigation is output-dependent but capped at the accepted stage ceiling. The fixed arm uses no tool actions; the adaptive arm permits at most two actions per eligible task and at most three provider submissions for that task. The ceiling arithmetic is:
+
+| Discovery route | Fixed overall ceiling | Adaptive overall ceiling |
+| --- | --- | --- |
+| Whole document | `1 + 16 + T` | `3 + 32 + 3T` |
+| Partitioned | `P + 8 + 1 + 16 + T` | `3P + 8 + 3 + 32 + 3T` |
+
+The eight rollup submissions are the maximum in either arm; they are not multiplied by three. Stage limits must sum to the overall ceiling and are sealed with it. No numerical `P`, `T`, route selection or overall ceilings are claimed because exact Qwen4 request measurement is still unavailable. UTF-8 byte measurements above remain byte measurements, not token estimates.
+
+### Current non-generative Qwen4 preflight
+
+The LAN server is reachable for read-only metadata checks. `GET /health` and `GET /v1/models` returned HTTP 200 and reported service `strata`, model ID `qwen4-35b-a3b-ud-q4_k_xl`, loaded status and context fields of 65,536 tokens. The HTTP `Server` header reports `BaseHTTP/0.6 Python/3.12.3`. These are endpoint claims, not independent verification of model artifact digest, quantization, effective runtime context or inference behavior. `/version`, `/openapi.json`, `/docs` and the tested GET tokenizer routes returned 404; the service metadata does not expose provider build/version, model artifact digest, tokenizer, chat template, thinking/reasoning setting, structured-output enforcement or generation parameters. The ordinary workstation application configuration still points to local Qwen3.6; it was not changed.
+
+The pinned Qwen4 tokenizer artifacts required by the repository counter (`tiktoken.model`, `tokenizer_config.json` and `encoding_qwen4.py`) were not found in the project, local Seneca model/tokenizer stores, Hugging Face cache or inspected Downloads path. No exact Qwen4 token count, provider framing charge, directory-only token count, request fit decision or numerical `P`/`T` can be reported. The 65,536 value is metadata-reported and cannot yet be used as a verified context ceiling. If the exact tokenizer/template and framing cannot be established by metadata or available artifacts, the next step is a separately authorized, source-free calibration; it was not run here.
+
+### Source custody and qualification
+
+Read-only verification rehashed the private bundle manifest (`96f87e0c36bbd34f1f40df3435ba5d72697e2f5fe0c240b530cee93112c1a488`) and all 15 listed files, checked their recorded sizes and modes, and validated the Rev D PDF SHA-256 `006510a0fcbf13aece059ce7b50b34928e358531d9c4e7672607e7d8f83d941b`, parsed artifact ID `parsed_6854b1153db4491d55e4729a05d97e219386a8b395e8d3f2c9d4a2233eb64833` / SHA-256 `fe121d271a1f4560316f9ad6a34f3decc9580cee50802299ce1e6638c9aabe1`, and deterministic seed ID `spseed_04203f87cbf9ef801a318f3e0e234763c3737155b05466d4cf04d3227075c778`. The seed passed source binding validation and accounts for 1,537 of 1,537 parsed blocks with zero omissions. No conversion was repeated; private source-derived files remain outside the repository.
+
+Focused provider-free qualification passed **104 tests** across SP02 execution and workflow, semantic enrichment, task contracts, catalog profiles and discovery. It covers immutable overall/stage/tool/output ceilings and runtime/source/arm bindings across resumption, missing manifests, failed/interrupted attempt accounting, request persistence before generator invocation, exact canonical request digests and file modes, private tool action/result custody and linked requests after resumption, budget formulae, and existing fixed/tool-assisted workflows. Ruff check, format check, Python compilation and `git diff --check` passed.
+
+**G1 remains blocked.** The endpoint is back for metadata access, but exact model artifact identity and exact Qwen4 token/framing accounting are unavailable. No G1 request or source transmission is authorized by this readiness work.

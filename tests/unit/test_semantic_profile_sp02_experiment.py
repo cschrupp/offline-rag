@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import stat
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import Any
@@ -19,6 +20,7 @@ from test_semantic_profile_sp02_execution import (
 from offline_rag.generation.protocol import GeneratorRequest, GeneratorResponse
 from offline_rag.ingestion import semantic_profile_experiment
 from offline_rag.ingestion import semantic_profile_tasks as tasks
+from offline_rag.ingestion.semantic_enrichment import _EnrichmentCheckpointStore
 from offline_rag.ingestion.semantic_profile_discovery import (
     DerivationMethod,
     InventoryStatus,
@@ -37,6 +39,7 @@ from offline_rag.ingestion.semantic_profile_experiment import (
     _dispatch_tool,
     _InspectSourceBlocks,
     _turn_model,
+    build_sp02_call_budget,
     run_semantic_profile_experiment,
 )
 
@@ -150,7 +153,7 @@ def _settings(
     maximum_provider_calls: int = 24,
     effective_context_tokens: int = 32_000,
     cancelled=None,
-    maximum_tool_calls_per_task: int = 3,
+    maximum_tool_calls_per_task: int = 2,
     measure_input_tokens=_measure,
 ) -> SemanticProfileWorkflowSettings:
     stages = (
@@ -161,9 +164,14 @@ def _settings(
         "navigation",
         "terminology",
     )
+    stage_call_ceilings = {stage: 0 for stage in stages}
+    quotient, remainder = divmod(maximum_provider_calls, len(stages))
+    for index, stage in enumerate(stages):
+        stage_call_ceilings[stage] = quotient + (1 if index < remainder else 0)
     return SemanticProfileWorkflowSettings(
         generator=generator,
         checkpoint_root=tmp_path / "shared-checkpoints",
+        checkpoint_run_id=f"test-run-{arm}",
         execution_identity={
             "provider": "scripted-provider",
             "model_digest": "sha256:" + "a" * 64,
@@ -182,6 +190,7 @@ def _settings(
         measure_input_tokens=measure_input_tokens,
         cancelled=cancelled,
         maximum_tool_calls_per_task=maximum_tool_calls_per_task,
+        stage_call_ceilings=stage_call_ceilings,
     )
 
 
@@ -255,6 +264,82 @@ def test_fixed_and_tool_assisted_workflows_materialize_isolated_profiles(
         context.context_id
         for context in assisted.task_results[0].task_input.source_contexts
     }
+
+
+def test_sp02_call_budget_uses_the_accepted_fixed_and_adaptive_ceilings() -> None:
+    fixed_whole = build_sp02_call_budget(
+        "fixed",
+        discovery_path="whole",
+        discovery_partition_count=0,
+        terminology_partition_count=2,
+    )
+    assert fixed_whole.stage_call_ceilings == {
+        "discovery_whole": 1,
+        "discovery_partition": 0,
+        "discovery_rollup": 0,
+        "discovery_synthesis": 0,
+        "navigation": 16,
+        "terminology": 2,
+    }
+    assert fixed_whole.maximum_provider_calls == 19
+    assert fixed_whole.maximum_tool_calls_per_task == 0
+
+    fixed_partitioned = build_sp02_call_budget(
+        "fixed",
+        discovery_path="partitioned",
+        discovery_partition_count=5,
+        terminology_partition_count=2,
+    )
+    assert fixed_partitioned.stage_call_ceilings == {
+        "discovery_whole": 0,
+        "discovery_partition": 5,
+        "discovery_rollup": 8,
+        "discovery_synthesis": 1,
+        "navigation": 16,
+        "terminology": 2,
+    }
+    assert fixed_partitioned.maximum_provider_calls == 32
+
+    adaptive_whole = build_sp02_call_budget(
+        "tool_assisted",
+        discovery_path="whole",
+        discovery_partition_count=0,
+        terminology_partition_count=4,
+    )
+    assert adaptive_whole.stage_call_ceilings == {
+        "discovery_whole": 3,
+        "discovery_partition": 0,
+        "discovery_rollup": 0,
+        "discovery_synthesis": 0,
+        "navigation": 32,
+        "terminology": 12,
+    }
+    assert adaptive_whole.maximum_provider_calls == 47
+
+    adaptive_partitioned = build_sp02_call_budget(
+        "tool_assisted",
+        discovery_path="partitioned",
+        discovery_partition_count=5,
+        terminology_partition_count=4,
+    )
+    assert adaptive_partitioned.stage_call_ceilings == {
+        "discovery_whole": 0,
+        "discovery_partition": 15,
+        "discovery_rollup": 8,
+        "discovery_synthesis": 3,
+        "navigation": 32,
+        "terminology": 12,
+    }
+    assert adaptive_partitioned.maximum_provider_calls == 70
+    assert adaptive_partitioned.maximum_tool_calls_per_task == 2
+
+    with pytest.raises(ValueError, match="at least one partition"):
+        build_sp02_call_budget(
+            "fixed",
+            discovery_path="partitioned",
+            discovery_partition_count=0,
+            terminology_partition_count=1,
+        )
 
 
 def test_tool_contract_rejects_unknown_operations_handles_and_extra_fields(
@@ -416,6 +501,22 @@ def test_tool_call_ceiling_and_context_budget_fail_before_unbounded_execution(
         )
     assert len(tool_limited.requests) == 2
 
+    over_limit = _WorkflowGenerator(responses, repeat_tool_requests=True)
+    with pytest.raises(ValueError, match="tool-action ceiling"):
+        run_semantic_profile_experiment(
+            parsed,
+            parsed_sha256=parsed_sha256,
+            seed=seed,
+            settings=_settings(
+                tmp_path / "over-tool-ceiling",
+                arm="over-tool-ceiling-arm",
+                generator=over_limit,
+                maximum_tool_calls_per_task=3,
+            ),
+            strategy="tool_assisted",
+        )
+    assert over_limit.requests == []
+
     context_limited = _WorkflowGenerator(responses)
     with pytest.raises((SemanticProfileContextBudgetExceeded, ValueError)):
         run_semantic_profile_experiment(
@@ -480,6 +581,36 @@ def test_tool_interaction_resumes_from_the_shared_checkpoint(tmp_path: Path) -> 
         )
     assert len(first_generator.requests) == 1
 
+    cache_scope = next(
+        (tmp_path / "shared-checkpoints" / "semantic-enrichment-cache").iterdir()
+    )
+    first_store = _EnrichmentCheckpointStore(
+        tmp_path / "shared-checkpoints", scope_hash=cache_scope.name
+    )
+    retained_interactions = first_store.load_tool_interactions()
+    assert len(retained_interactions) == 1
+    retained_receipt = retained_interactions[0]
+    assert retained_receipt["followup_request"] is None
+    assert retained_receipt["action"]["context_ids"] == ["ctx_2"]
+    assert retained_receipt["tool_result"]["source_contexts"][0]["source_text"]
+    assert (
+        hashlib.sha256(
+            json.dumps(
+                retained_receipt["tool_result"],
+                sort_keys=True,
+                separators=(",", ":"),
+                ensure_ascii=False,
+                allow_nan=False,
+            ).encode("utf-8")
+        ).hexdigest()
+        == retained_receipt["tool_result_sha256"]
+    )
+    interaction_path = (
+        cache_scope / "tool-interactions" / f"{retained_receipt['interaction_id']}.json"
+    )
+    assert stat.S_IMODE(interaction_path.stat().st_mode) == 0o600
+    assert stat.S_IMODE((cache_scope / "tool-interactions").stat().st_mode) == 0o700
+
     resumed_generator = _WorkflowGenerator(responses, tool_first_discovery=True)
     resumed = run_semantic_profile_experiment(
         parsed,
@@ -499,6 +630,205 @@ def test_tool_interaction_resumes_from_the_shared_checkpoint(tmp_path: Path) -> 
         resumed.observations[1].request_sha256
     )
     assert resumed.provider_attempt_count == len(resumed_generator.requests) + 1
+    resumed_store = _EnrichmentCheckpointStore(
+        tmp_path / "shared-checkpoints", scope_hash=resumed.checkpoint_scope_sha256
+    )
+    resumed_receipt = resumed_store.load_tool_interactions()[0]
+    assert resumed_receipt["followup_request"] == {
+        "call_key": resumed.observations[1].call_key,
+        "request_sha256": resumed.observations[1].request_sha256,
+    }
+    followup_attempt = next(
+        attempt
+        for attempt in range(1, resumed_store.count_attempts() + 1)
+        if resumed_store.load_attempt(attempt)["call_key"]
+        == resumed.observations[1].call_key
+    )
+    assert b"NMR instrument context" in resumed_store.load_request_for_attempt(
+        followup_attempt
+    )
+
+    followup_artifact = resumed_store.load_attempt(followup_attempt)["request_artifact"]
+    (cache_scope / followup_artifact["path"]).unlink()
+    with pytest.raises(ValueError, match="outbound request file is invalid"):
+        resumed_store.load_tool_interactions()
+
+
+def test_checkpoint_run_rejects_increased_or_changed_stage_limits_on_resume(
+    tmp_path: Path,
+) -> None:
+    parsed = _parsed_document()
+    parsed_sha256, seed, responses = _workflow_responses(parsed)
+    initial_generator = _WorkflowGenerator(responses)
+    initial_settings = _settings(
+        tmp_path,
+        arm="immutable-budget-arm",
+        generator=initial_generator,
+        maximum_provider_calls=1,
+    )
+    with pytest.raises(SemanticProfileExecutionError, match="budget is exhausted"):
+        run_semantic_profile_experiment(
+            parsed,
+            parsed_sha256=parsed_sha256,
+            seed=seed,
+            settings=initial_settings,
+            strategy="fixed",
+        )
+    assert len(initial_generator.requests) == 1
+    cache_scope = next(
+        (tmp_path / "shared-checkpoints" / "semantic-enrichment-cache").iterdir()
+    )
+    configuration_path = cache_scope / "sp02-run-configuration.json"
+    assert stat.S_IMODE(configuration_path.stat().st_mode) == 0o600
+    pinned_configuration = json.loads(configuration_path.read_bytes())
+    assert pinned_configuration["configuration"]["maximum_provider_calls"] == 1
+    assert "NMR instrument" not in configuration_path.read_text(encoding="utf-8")
+    attempt = _EnrichmentCheckpointStore(
+        tmp_path / "shared-checkpoints", scope_hash=cache_scope.name
+    ).load_attempt(1)
+    assert (
+        attempt["generation_contracts"]["run_configuration_sha256"]
+        == (pinned_configuration["configuration_sha256"])
+    )
+
+    incoherent_generator = _WorkflowGenerator(responses)
+    with pytest.raises(ValueError, match="sum to the overall ceiling"):
+        run_semantic_profile_experiment(
+            parsed,
+            parsed_sha256=parsed_sha256,
+            seed=seed,
+            settings=replace(
+                initial_settings,
+                generator=incoherent_generator,
+                maximum_provider_calls=2,
+            ),
+            strategy="fixed",
+        )
+    assert incoherent_generator.requests == []
+
+    increased_generator = _WorkflowGenerator(responses)
+    increased_settings = _settings(
+        tmp_path,
+        arm="immutable-budget-arm",
+        generator=increased_generator,
+        maximum_provider_calls=2,
+    )
+    with pytest.raises(ValueError, match="configuration mismatch"):
+        run_semantic_profile_experiment(
+            parsed,
+            parsed_sha256=parsed_sha256,
+            seed=seed,
+            settings=increased_settings,
+            strategy="fixed",
+        )
+    assert increased_generator.requests == []
+
+    redistributed_ceilings = dict(initial_settings.stage_call_ceilings or {})
+    redistributed_ceilings["discovery_whole"] = 0
+    redistributed_ceilings["navigation"] = 1
+    changed_generator = _WorkflowGenerator(responses)
+    changed_settings = replace(
+        initial_settings,
+        generator=changed_generator,
+        stage_call_ceilings=redistributed_ceilings,
+    )
+    with pytest.raises(ValueError, match="configuration mismatch"):
+        run_semantic_profile_experiment(
+            parsed,
+            parsed_sha256=parsed_sha256,
+            seed=seed,
+            settings=changed_settings,
+            strategy="fixed",
+        )
+    assert changed_generator.requests == []
+
+    runtime_changes = (
+        replace(increased_settings, model="different-model"),
+        replace(
+            increased_settings,
+            effective_context_tokens=increased_settings.effective_context_tokens + 1,
+        ),
+        replace(
+            increased_settings,
+            execution_identity={
+                **increased_settings.execution_identity,
+                "configuration_sha256": "c" * 64,
+            },
+        ),
+        replace(
+            increased_settings,
+            execution_identity={
+                **increased_settings.execution_identity,
+                "arm": "different-arm",
+            },
+        ),
+    )
+    for index, changed_runtime in enumerate(runtime_changes):
+        changed_runtime_generator = _WorkflowGenerator(responses)
+        with pytest.raises(ValueError, match="configuration mismatch"):
+            run_semantic_profile_experiment(
+                parsed,
+                parsed_sha256=parsed_sha256,
+                seed=seed,
+                settings=replace(changed_runtime, generator=changed_runtime_generator),
+                strategy="fixed",
+            )
+        assert changed_runtime_generator.requests == [], index
+
+    changed_source_generator = _WorkflowGenerator(responses)
+    with pytest.raises(ValueError, match="configuration mismatch"):
+        run_semantic_profile_experiment(
+            parsed,
+            parsed_sha256="d" * 64,
+            seed=seed,
+            settings=replace(initial_settings, generator=changed_source_generator),
+            strategy="fixed",
+        )
+    assert changed_source_generator.requests == []
+
+    changed_reservations = dict(initial_settings.output_reservations_by_stage)
+    changed_reservations["discovery_whole"] += 1
+    changed_reservation_generator = _WorkflowGenerator(responses)
+    with pytest.raises(ValueError, match="configuration mismatch"):
+        run_semantic_profile_experiment(
+            parsed,
+            parsed_sha256=parsed_sha256,
+            seed=seed,
+            settings=replace(
+                initial_settings,
+                generator=changed_reservation_generator,
+                output_reservations_by_stage=changed_reservations,
+            ),
+            strategy="fixed",
+        )
+    assert changed_reservation_generator.requests == []
+
+    changed_tool_limit_generator = _WorkflowGenerator(responses)
+    with pytest.raises(ValueError, match="configuration mismatch"):
+        run_semantic_profile_experiment(
+            parsed,
+            parsed_sha256=parsed_sha256,
+            seed=seed,
+            settings=replace(
+                initial_settings,
+                generator=changed_tool_limit_generator,
+                maximum_tool_calls_per_task=1,
+            ),
+            strategy="fixed",
+        )
+    assert changed_tool_limit_generator.requests == []
+
+    configuration_path.unlink()
+    missing_manifest_generator = _WorkflowGenerator(responses)
+    with pytest.raises(ValueError, match="configuration is missing"):
+        run_semantic_profile_experiment(
+            parsed,
+            parsed_sha256=parsed_sha256,
+            seed=seed,
+            settings=replace(increased_settings, generator=missing_manifest_generator),
+            strategy="fixed",
+        )
+    assert missing_manifest_generator.requests == []
 
 
 def test_cancellation_prevents_tool_dispatch_and_resumes_cached_turn(
@@ -834,6 +1164,7 @@ def test_stage_ceiling_counts_tool_turns_across_resume(tmp_path: Path) -> None:
         stage_call_ceilings={
             stage: 1 for stage in settings.output_reservations_by_stage
         },
+        maximum_provider_calls=len(settings.output_reservations_by_stage),
     )
     for _ in range(2):
         with pytest.raises(SemanticProfileExecutionError, match="budget is exhausted"):

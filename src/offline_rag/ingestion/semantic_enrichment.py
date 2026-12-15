@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import stat
 from collections import OrderedDict
 from pathlib import Path
 from typing import Any
@@ -294,11 +295,15 @@ class _EnrichmentCheckpointStore:
         cache_root = root / "semantic-enrichment-cache"
         self.root = cache_root / scope_hash
         self.scope_hash = scope_hash
+        self.execution_configuration_sha256: str | None = None
         if cache_root.exists() and cache_root.is_symlink():
             raise ValueError("semantic enrichment cache must not be a symlink")
         if self.root.exists() and self.root.is_symlink():
             raise ValueError("semantic enrichment cache scope must not be a symlink")
-        self.root.mkdir(parents=True, exist_ok=True)
+        cache_root.mkdir(mode=0o700, parents=True, exist_ok=True)
+        self._require_private_directory(cache_root, "semantic enrichment cache")
+        self.root.mkdir(mode=0o700, exist_ok=True)
+        self._require_private_directory(self.root, "semantic enrichment cache scope")
         processed_root = root.resolve(strict=True)
         resolved_root = self.root.resolve(strict=True)
         if processed_root not in resolved_root.parents:
@@ -306,13 +311,66 @@ class _EnrichmentCheckpointStore:
         self.attempts_root = self.root / "attempts"
         if self.attempts_root.exists() and self.attempts_root.is_symlink():
             raise ValueError("semantic enrichment attempts must not be a symlink")
-        self.attempts_root.mkdir(exist_ok=True)
+        self.attempts_root.mkdir(mode=0o700, exist_ok=True)
+        self._require_private_directory(
+            self.attempts_root, "semantic enrichment attempts"
+        )
         if processed_root not in self.attempts_root.resolve(strict=True).parents:
             raise ValueError("semantic enrichment attempts escape processed root")
         self.job_state_path = self.root / "job-state.json"
         if self.job_state_path.is_symlink():
             raise ValueError("semantic enrichment job state must not be a symlink")
         self._mark_interrupted_attempts()
+
+    @staticmethod
+    def _require_private_directory(path: Path, label: str) -> None:
+        if path.is_symlink() or not path.is_dir():
+            raise ValueError(f"{label} directory is invalid")
+        permissions = stat.S_IMODE(path.stat(follow_symlinks=False).st_mode)
+        if permissions & 0o077:
+            raise ValueError(f"{label} directory must be private")
+
+    @staticmethod
+    def _require_private_file(path: Path, label: str) -> None:
+        if path.is_symlink() or not path.is_file():
+            raise ValueError(f"{label} file is invalid")
+        permissions = stat.S_IMODE(path.stat(follow_symlinks=False).st_mode)
+        if permissions & 0o077:
+            raise ValueError(f"{label} file must be private")
+
+    def _private_child_directory(self, name: str) -> Path:
+        if name not in {"requests", "tool-interactions"}:
+            raise ValueError("semantic enrichment private directory name is invalid")
+        path = self.root / name
+        if path.is_symlink():
+            raise ValueError(
+                "semantic enrichment private directory must not be a symlink"
+            )
+        path.mkdir(mode=0o700, exist_ok=True)
+        self._require_private_directory(path, "semantic enrichment private data")
+        if self.root.resolve(strict=True) not in path.resolve(strict=True).parents:
+            raise ValueError("semantic enrichment private data escapes its scope")
+        return path
+
+    @staticmethod
+    def _write_immutable_private_file(path: Path, content: bytes, label: str) -> None:
+        if path.is_symlink():
+            raise ValueError(f"{label} must not be a symlink")
+        try:
+            descriptor = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+        except FileExistsError:
+            _EnrichmentCheckpointStore._require_private_file(path, label)
+            if path.read_bytes() != content:
+                raise ValueError(f"{label} conflicts with the pinned identity")
+            return
+        try:
+            with os.fdopen(descriptor, "wb") as stream:
+                stream.write(content)
+                stream.flush()
+                os.fsync(stream.fileno())
+        except Exception:
+            path.unlink(missing_ok=True)
+            raise
 
     def _path(self, key: str) -> Path:
         return self.root / f"{key}.json"
@@ -376,7 +434,9 @@ class _EnrichmentCheckpointStore:
         return sum(
             1
             for path in self.root.glob("*.json")
-            if path.name != self.job_state_path.name and not path.is_symlink()
+            if len(path.stem) == 64
+            and all(character in "0123456789abcdef" for character in path.stem)
+            and not path.is_symlink()
         )
 
     def count_attempts(self) -> int:
@@ -392,6 +452,7 @@ class _EnrichmentCheckpointStore:
         path = self.attempts_root / f"{sequence:04d}.json"
         if path.is_symlink() or not path.is_file():
             raise ValueError("semantic enrichment attempt record is unavailable")
+        self._require_private_file(path, "semantic enrichment attempt")
         try:
             record = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError) as exc:
@@ -399,6 +460,279 @@ class _EnrichmentCheckpointStore:
         if record.get("sequence") != sequence:
             raise ValueError("semantic enrichment attempt sequence does not match")
         return record
+
+    def bind_immutable_run_configuration(self, configuration: dict[str, Any]) -> str:
+        """Pin a run's source, arm, runtime and limits within this checkpoint scope."""
+        configuration_bytes = _canonical(configuration)
+        configuration_sha256 = hashlib.sha256(configuration_bytes).hexdigest()
+        path = self.root / "sp02-run-configuration.json"
+        record = {
+            "schema_version": "sp02-run-configuration-v1",
+            "scope_hash": self.scope_hash,
+            "configuration": configuration,
+            "configuration_sha256": configuration_sha256,
+        }
+        encoded = _canonical(record)
+        if path.is_symlink():
+            raise ValueError("SP02 run configuration must not be a symlink")
+        if path.exists():
+            self._require_private_file(path, "SP02 run configuration")
+            try:
+                existing = json.loads(path.read_bytes())
+            except (OSError, json.JSONDecodeError) as exc:
+                raise ValueError("SP02 run configuration is invalid") from exc
+            existing_configuration = existing.get("configuration")
+            existing_digest = hashlib.sha256(
+                _canonical(existing_configuration)
+            ).hexdigest()
+            if (
+                existing.get("schema_version") != "sp02-run-configuration-v1"
+                or existing.get("scope_hash") != self.scope_hash
+                or existing.get("configuration_sha256") != existing_digest
+                or existing_configuration != configuration
+            ):
+                raise ValueError("SP02 checkpoint run configuration mismatch")
+            self.execution_configuration_sha256 = configuration_sha256
+            return configuration_sha256
+
+        # A missing manifest beside prior attempts/checkpoints must fail closed;
+        # otherwise a resumed run could silently receive a new budget.
+        has_prior_state = (
+            self.count_attempts() > 0
+            or any(
+                item.is_file() and item.suffix == ".json"
+                for item in self.root.glob("*.json")
+            )
+            or any(
+                directory.is_dir() and any(directory.iterdir())
+                for directory in (
+                    self.root / "requests",
+                    self.root / "tool-interactions",
+                )
+            )
+        )
+        if has_prior_state:
+            raise ValueError("SP02 checkpoint run configuration is missing")
+        self._write_immutable_private_file(path, encoded, "SP02 run configuration")
+        self.execution_configuration_sha256 = configuration_sha256
+        return configuration_sha256
+
+    def persist_request_for_attempt(
+        self,
+        attempt_path: Path,
+        *,
+        call_key: str,
+        request_bytes: bytes,
+        request_sha256: str,
+    ) -> None:
+        """Persist exact canonical request bytes and link them before submission."""
+        calculated_digest = hashlib.sha256(request_bytes).hexdigest()
+        if calculated_digest != request_sha256:
+            raise ValueError("SP02 outbound request digest mismatch")
+        if attempt_path.is_symlink() or attempt_path.parent.resolve(
+            strict=True
+        ) != self.attempts_root.resolve(strict=True):
+            raise ValueError("SP02 attempt path is invalid")
+        record = self.load_attempt(int(attempt_path.stem))
+        if record.get("call_key") != call_key:
+            raise ValueError("SP02 request does not match its attempt")
+        contracts = record.get("generation_contracts")
+        if (
+            not isinstance(contracts, dict)
+            or contracts.get("request_sha256") != request_sha256
+        ):
+            raise ValueError("SP02 request does not match its recorded contract")
+
+        requests_root = self._private_child_directory("requests")
+        request_path = requests_root / f"{request_sha256}.json"
+        self._write_immutable_private_file(
+            request_path, request_bytes, "SP02 outbound request"
+        )
+        artifact = {
+            "path": f"requests/{request_sha256}.json",
+            "sha256": request_sha256,
+            "byte_length": len(request_bytes),
+        }
+        existing_artifact = record.get("request_artifact")
+        if existing_artifact is not None and existing_artifact != artifact:
+            raise ValueError("SP02 attempt request artifact conflicts")
+        record["request_artifact"] = artifact
+        atomic_write_text(
+            attempt_path,
+            json.dumps(record, sort_keys=True, separators=(",", ":")),
+        )
+
+    def load_request_for_attempt(self, sequence: int) -> bytes:
+        """Read and verify the exact outbound request associated with an attempt."""
+        record = self.load_attempt(sequence)
+        artifact = record.get("request_artifact")
+        if not isinstance(artifact, dict):
+            raise TypeError("SP02 attempt has no retained outbound request")
+        request_digest = artifact.get("sha256")
+        if (
+            not isinstance(request_digest, str)
+            or len(request_digest) != 64
+            or any(character not in "0123456789abcdef" for character in request_digest)
+            or artifact.get("path") != f"requests/{request_digest}.json"
+        ):
+            raise ValueError("SP02 request artifact identity is invalid")
+        path = self._private_child_directory("requests") / f"{request_digest}.json"
+        self._require_private_file(path, "SP02 outbound request")
+        request_bytes = path.read_bytes()
+        if (
+            len(request_bytes) != artifact.get("byte_length")
+            or hashlib.sha256(request_bytes).hexdigest() != request_digest
+        ):
+            raise ValueError("SP02 outbound request checksum mismatch")
+        return request_bytes
+
+    def _tool_interaction_path(self, interaction_id: str) -> Path:
+        if len(interaction_id) != 64 or any(
+            character not in "0123456789abcdef" for character in interaction_id
+        ):
+            raise ValueError("SP02 tool interaction identity is invalid")
+        return (
+            self._private_child_directory("tool-interactions")
+            / f"{interaction_id}.json"
+        )
+
+    def save_tool_interaction(self, receipt: dict[str, Any]) -> dict[str, Any]:
+        """Persist source-derived tool action/result evidence inside this private scope."""
+        interaction_id = receipt.get("interaction_id")
+        if not isinstance(interaction_id, str):
+            raise TypeError("SP02 tool interaction identity is invalid")
+        path = self._tool_interaction_path(interaction_id)
+        if receipt.get("scope_hash") != self.scope_hash:
+            raise ValueError("SP02 tool interaction belongs to another scope")
+        if not self.has_request_for_call(
+            str(receipt.get("request_call_key", "")),
+            str(receipt.get("request_sha256", "")),
+        ):
+            raise ValueError("SP02 tool interaction lacks its triggering request")
+        if hashlib.sha256(
+            _canonical(receipt.get("tool_result"))
+        ).hexdigest() != receipt.get("tool_result_sha256"):
+            raise ValueError("SP02 tool result digest mismatch")
+        self._private_child_directory("tool-interactions")
+        envelope = {
+            "receipt": receipt,
+            "sha256": hashlib.sha256(_canonical(receipt)).hexdigest(),
+        }
+        encoded = _canonical(envelope)
+        if path.exists():
+            existing = self._load_tool_interaction(path)
+            comparable = dict(existing)
+            comparable["followup_request"] = receipt.get("followup_request")
+            if comparable != receipt:
+                raise ValueError("SP02 tool interaction conflicts with prior custody")
+            return existing
+        self._write_immutable_private_file(path, encoded, "SP02 tool interaction")
+        return receipt
+
+    def bind_tool_interaction_to_request(
+        self,
+        interaction_id: str,
+        *,
+        call_key: str,
+        request_sha256: str,
+    ) -> None:
+        """Bind a retained tool result to the exact following generation request."""
+        path = self._tool_interaction_path(interaction_id)
+        receipt = self._load_tool_interaction(path)
+        if not self.has_request_for_call(call_key, request_sha256):
+            raise ValueError("SP02 tool result binding lacks a retained request")
+        binding = {"call_key": call_key, "request_sha256": request_sha256}
+        current = receipt.get("followup_request")
+        if current is not None and current != binding:
+            raise ValueError("SP02 tool result is already bound to another request")
+        if current == binding:
+            return
+        receipt["followup_request"] = binding
+        encoded = _canonical(
+            {
+                "receipt": receipt,
+                "sha256": hashlib.sha256(_canonical(receipt)).hexdigest(),
+            }
+        ).decode("utf-8")
+        atomic_write_text(path, encoded)
+
+    def has_request_for_call(self, call_key: str, request_sha256: str) -> bool:
+        for sequence in range(1, self.count_attempts() + 1):
+            record = self.load_attempt(sequence)
+            artifact = record.get("request_artifact")
+            if (
+                record.get("call_key") == call_key
+                and isinstance(artifact, dict)
+                and artifact.get("sha256") == request_sha256
+            ):
+                self.load_request_for_attempt(sequence)
+                return True
+        return False
+
+    def load_tool_interactions(self) -> list[dict[str, Any]]:
+        root = self.root / "tool-interactions"
+        if not root.exists():
+            return []
+        self._require_private_directory(root, "SP02 tool interaction")
+        receipts: list[dict[str, Any]] = []
+        for path in root.glob("*.json"):
+            if path.is_symlink():
+                raise ValueError("SP02 tool interaction must not be a symlink")
+            receipts.append(self._load_tool_interaction(path))
+        return sorted(
+            receipts,
+            key=lambda item: (item.get("task_id", ""), item.get("turn_index", 0)),
+        )
+
+    def _load_tool_interaction(self, path: Path) -> dict[str, Any]:
+        self._require_private_file(path, "SP02 tool interaction")
+        try:
+            envelope = json.loads(path.read_bytes())
+        except (OSError, json.JSONDecodeError) as exc:
+            raise ValueError("SP02 tool interaction is invalid") from exc
+        receipt = envelope.get("receipt")
+        if (
+            not isinstance(receipt, dict)
+            or receipt.get("schema_version") != "sp02-tool-interaction-receipt-v1"
+            or receipt.get("scope_hash") != self.scope_hash
+            or receipt.get("interaction_id") != path.stem
+            or envelope.get("sha256") != hashlib.sha256(_canonical(receipt)).hexdigest()
+            or hashlib.sha256(_canonical(receipt.get("tool_result"))).hexdigest()
+            != receipt.get("tool_result_sha256")
+        ):
+            raise ValueError("SP02 tool interaction checksum or scope mismatch")
+        followup = receipt.get("followup_request")
+        if followup is not None and (
+            not isinstance(followup, dict)
+            or any(
+                not isinstance(followup.get(name), str)
+                or len(followup[name]) != 64
+                or any(
+                    character not in "0123456789abcdef" for character in followup[name]
+                )
+                for name in ("call_key", "request_sha256")
+            )
+        ):
+            raise ValueError("SP02 tool interaction request binding is invalid")
+        triggering_call_key = receipt.get("request_call_key")
+        triggering_request_sha256 = receipt.get("request_sha256")
+        if (
+            not isinstance(triggering_call_key, str)
+            or not isinstance(triggering_request_sha256, str)
+            or not self.has_request_for_call(
+                triggering_call_key, triggering_request_sha256
+            )
+        ):
+            raise ValueError(
+                "SP02 tool interaction trigger request binding is unavailable"
+            )
+        if followup is not None and not self.has_request_for_call(
+            followup["call_key"], followup["request_sha256"]
+        ):
+            raise ValueError(
+                "SP02 tool interaction follow-up request binding is unavailable"
+            )
+        return receipt
 
     def has_field_recovery_attempt(self, call_key: str) -> bool:
         """Check whether this exact section call already used field recovery."""

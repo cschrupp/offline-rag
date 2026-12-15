@@ -59,9 +59,17 @@ from offline_rag.ingestion.semantic_profile_materializer import (
 SP02_FIXED_STRATEGY = "semantic-profile-fixed-strategy-v1"
 SP02_TOOL_STRATEGY = "semantic-profile-tool-assisted-strategy-v1"
 SP02_TOOL_TURN_CONTRACT = "semantic-profile-tool-turn-v1"
-_MAX_TOOL_TURNS_PER_TASK = 8
+SP02_ADAPTIVE_TOOL_ACTION_CEILING = 2
 _MAX_HANDLES_PER_REQUEST = 16
 _DEFAULT_TOOL_RESULT_BYTES = 96_000
+SP02_STAGE_NAMES = (
+    "discovery_whole",
+    "discovery_partition",
+    "discovery_rollup",
+    "discovery_synthesis",
+    "navigation",
+    "terminology",
+)
 
 ContextHandle = Annotated[StrictStr, Field(pattern=r"^ctx_[0-9]+$")]
 SectionHandle = Annotated[StrictStr, Field(pattern=r"^sec_[0-9]+$")]
@@ -117,6 +125,7 @@ class SemanticProfileWorkflowSettings:
 
     generator: Generator
     checkpoint_root: Path
+    checkpoint_run_id: str
     execution_identity: Mapping[str, str]
     model: str
     tokenizer_identity: str
@@ -125,18 +134,20 @@ class SemanticProfileWorkflowSettings:
     maximum_provider_calls: int
     instructions_by_stage: Mapping[str, str]
     output_reservations_by_stage: Mapping[str, int]
+    stage_call_ceilings: Mapping[str, int]
     measure_input_tokens: Callable[[GeneratorRequest], int]
     cancelled: Callable[[], bool] | None = None
-    stage_call_ceilings: Mapping[str, int] | None = None
-    maximum_tool_calls_per_task: int = 4
+    maximum_tool_calls_per_task: int = SP02_ADAPTIVE_TOOL_ACTION_CEILING
     maximum_tool_result_bytes: int = _DEFAULT_TOOL_RESULT_BYTES
 
 
 @dataclass(frozen=True)
 class SemanticProfileToolInteraction:
-    """Content-free binding of a tool response into a later model request."""
+    """Content-free reference to privately retained tool interaction evidence."""
 
+    interaction_id: str
     task_id: str
+    turn_index: int
     call_id: str
     operation: str
     requested_handles: tuple[str, ...]
@@ -163,6 +174,64 @@ class SemanticProfileExperimentError(RuntimeError):
     """The one-document SP02 workflow could not produce a valid profile."""
 
 
+@dataclass(frozen=True)
+class SemanticProfileCallBudget:
+    """Preflight submission ceilings for one fixed or adaptive SP02 arm."""
+
+    stage_call_ceilings: Mapping[str, int]
+    maximum_provider_calls: int
+    maximum_tool_calls_per_task: int
+
+
+def build_sp02_call_budget(
+    strategy: Literal["fixed", "tool_assisted"],
+    *,
+    discovery_path: Literal["whole", "partitioned"],
+    discovery_partition_count: int,
+    terminology_partition_count: int,
+) -> SemanticProfileCallBudget:
+    """Calculate the accepted arm-specific submission ceilings from P and T.
+
+    ``discovery_partition_count`` and ``terminology_partition_count`` are
+    deterministic preflight values for the selected arm. Rollup, navigation,
+    and terminology ceilings are explicit upper bounds; output-dependent work
+    does not alter this sealed arithmetic after a run begins.
+    """
+    if strategy not in {"fixed", "tool_assisted"}:
+        raise ValueError("unknown SP02 experiment strategy")
+    if discovery_path not in {"whole", "partitioned"}:
+        raise ValueError("unknown SP02 discovery path")
+    for name, value in (
+        ("discovery partition count", discovery_partition_count),
+        ("terminology partition count", terminology_partition_count),
+    ):
+        if type(value) is not int or value < 0:
+            raise ValueError(f"SP02 {name} must be a nonnegative integer")
+    if discovery_path == "whole" and discovery_partition_count != 0:
+        raise ValueError("whole-document discovery cannot include partition count")
+    if discovery_path == "partitioned" and discovery_partition_count == 0:
+        raise ValueError("partitioned discovery requires at least one partition")
+
+    adaptive = strategy == "tool_assisted"
+    multiplier = 3 if adaptive else 1
+    stage_ceilings = {stage: 0 for stage in SP02_STAGE_NAMES}
+    if discovery_path == "whole":
+        stage_ceilings["discovery_whole"] = multiplier
+    else:
+        stage_ceilings["discovery_partition"] = discovery_partition_count * multiplier
+        stage_ceilings["discovery_rollup"] = 8
+        stage_ceilings["discovery_synthesis"] = multiplier
+    stage_ceilings["navigation"] = 32 if adaptive else 16
+    stage_ceilings["terminology"] = terminology_partition_count * multiplier
+    return SemanticProfileCallBudget(
+        stage_call_ceilings=stage_ceilings,
+        maximum_provider_calls=sum(stage_ceilings.values()),
+        maximum_tool_calls_per_task=(
+            SP02_ADAPTIVE_TOOL_ACTION_CEILING if adaptive else 0
+        ),
+    )
+
+
 def _canonical_bytes(value: object) -> bytes:
     return json.dumps(
         value,
@@ -175,6 +244,53 @@ def _canonical_bytes(value: object) -> bytes:
 
 def _sha256(value: object) -> str:
     return hashlib.sha256(_canonical_bytes(value)).hexdigest()
+
+
+def _sp02_stage_contracts() -> dict[str, dict[str, str]]:
+    stage_models: dict[str, tuple[str, str, type[BaseModel]]] = {
+        "discovery_whole": (
+            tasks.DOCUMENT_DISCOVERY_WHOLE_INPUT_CONTRACT,
+            tasks.DOCUMENT_DISCOVERY_WHOLE_RESPONSE_CONTRACT,
+            tasks.DocumentDiscoveryWholeResponseV2,
+        ),
+        "discovery_partition": (
+            tasks.DOCUMENT_TOPIC_TASK_INPUT_CONTRACT,
+            tasks.DOCUMENT_TOPIC_PARTITION_CONTRACT,
+            tasks.DocumentTopicPartitionResponseV2,
+        ),
+        "discovery_rollup": (
+            tasks.DOCUMENT_TOPIC_ROLLUP_INPUT_CONTRACT,
+            tasks.DOCUMENT_TOPIC_ROLLUP_CONTRACT,
+            tasks.DocumentTopicRollupResponseV2,
+        ),
+        "discovery_synthesis": (
+            tasks.DOCUMENT_DISCOVERY_SYNTHESIS_INPUT_CONTRACT,
+            tasks.DOCUMENT_DISCOVERY_SYNTHESIS_CONTRACT,
+            tasks.DocumentDiscoverySynthesisResponseV2,
+        ),
+        "navigation": (
+            tasks.NAVIGATION_TASK_INPUT_CONTRACT,
+            tasks.NAVIGATION_TASK_CONTRACT,
+            tasks.NavigationTaskResponseV2,
+        ),
+        "terminology": (
+            tasks.TERMINOLOGY_TASK_INPUT_CONTRACT,
+            tasks.TERMINOLOGY_TASK_CONTRACT,
+            tasks.TerminologyTaskResponseV2,
+        ),
+    }
+    return {
+        stage: {
+            "input_contract": input_contract,
+            "response_contract": response_contract,
+            "response_schema_sha256": _sha256(response_model.model_json_schema()),
+        }
+        for stage, (
+            input_contract,
+            response_contract,
+            response_model,
+        ) in stage_models.items()
+    }
 
 
 def _context_key(context: tasks.TaskSourceContextV2) -> str:
@@ -591,26 +707,77 @@ class _ArmRunner:
         self.model = settings.model
         self.identity = dict(settings.execution_identity)
         self.tokenizer_identity = settings.tokenizer_identity
+        if not settings.checkpoint_run_id or len(settings.checkpoint_run_id) > 256:
+            raise ValueError("SP02 checkpoint run identity is invalid")
+        self.stage_call_ceilings = dict(settings.stage_call_ceilings)
         self.scope_sha256 = _sha256(
             {
-                "contract": "semantic-profile-experiment-checkpoint-scope-v1",
-                "source": source_identity_for_parsed(
-                    parsed, parsed_sha256=parsed_sha256
-                ).model_dump(mode="json"),
-                "seed_id": seed.seed_id,
-                "strategy": strategy,
-                "execution_identity": self.identity,
-                "model": self.model,
-                "tokenizer_identity": self.tokenizer_identity,
+                "contract": "semantic-profile-experiment-checkpoint-scope-v2",
+                "run_id": settings.checkpoint_run_id,
             }
         )
         self.store = _EnrichmentCheckpointStore(
             settings.checkpoint_root,
             scope_hash=self.scope_sha256,
         )
+        source_identity = source_identity_for_parsed(
+            parsed, parsed_sha256=parsed_sha256
+        )
+        run_configuration = {
+            "schema_version": "sp02-immutable-run-configuration-v1",
+            "checkpoint_run_id": settings.checkpoint_run_id,
+            "strategy": strategy,
+            "source_identity": source_identity.model_dump(mode="json"),
+            "seed_id": seed.seed_id,
+            "seed_sha256": _sha256(seed.model_dump(mode="json")),
+            "native_structure_sidecar_sha256": (
+                _sha256(sidecar.model_dump(mode="json"))
+                if sidecar is not None
+                else None
+            ),
+            "arm": self.arm,
+            "execution_identity": self.identity,
+            "model": self.model,
+            "tokenizer_identity": self.tokenizer_identity,
+            "generator_adapter": (
+                f"{type(settings.generator).__module__}."
+                f"{type(settings.generator).__qualname__}"
+            ),
+            "input_measurement_callable": {
+                "module": getattr(settings.measure_input_tokens, "__module__", None),
+                "qualname": getattr(
+                    settings.measure_input_tokens, "__qualname__", None
+                ),
+            },
+            "effective_context_tokens": settings.effective_context_tokens,
+            "safety_margin_tokens": settings.safety_margin_tokens,
+            "maximum_provider_calls": settings.maximum_provider_calls,
+            "stage_call_ceilings": {
+                stage: self.stage_call_ceilings[stage] for stage in SP02_STAGE_NAMES
+            },
+            "output_reservations_by_stage": {
+                stage: settings.output_reservations_by_stage[stage]
+                for stage in SP02_STAGE_NAMES
+            },
+            "maximum_tool_calls_per_task": settings.maximum_tool_calls_per_task,
+            "maximum_tool_result_bytes": settings.maximum_tool_result_bytes,
+            "instructions_sha256_by_stage": {
+                stage: _sha256(settings.instructions_by_stage[stage])
+                for stage in SP02_STAGE_NAMES
+            },
+            "stage_contracts": _sp02_stage_contracts(),
+            "execution_contract": SP02_EXECUTION_CONTRACT,
+            "tool_turn_contract": SP02_TOOL_TURN_CONTRACT,
+        }
+        self.configuration_sha256 = self.store.bind_immutable_run_configuration(
+            run_configuration
+        )
         self.observations: list[SemanticProfileTaskObservation] = []
         self._rollup_results: list[SemanticProfileTaskResult] = []
-        self.interactions: list[SemanticProfileToolInteraction] = []
+        self.interactions: dict[str, SemanticProfileToolInteraction] = {
+            receipt["interaction_id"]: self._tool_interaction_summary(receipt)
+            for receipt in self.store.load_tool_interactions()
+        }
         self.system_prompts: set[tuple[str, str]] = set()
         self.schemas: set[tuple[str, str]] = set()
         self._turn_models: dict[
@@ -652,6 +819,7 @@ class _ArmRunner:
         response_validator: Callable[[BaseModel], None] | None = None,
         response_validator_identity: str | None = None,
         additional_messages: tuple[ChatMessage, ...] = (),
+        tool_interaction_ids: tuple[str, ...] = (),
     ) -> SemanticProfileTaskSpec:
         try:
             stage_instructions = (
@@ -671,6 +839,7 @@ class _ArmRunner:
             response_validator=response_validator,
             response_validator_identity=response_validator_identity,
             additional_messages=additional_messages,
+            tool_interaction_ids=tool_interaction_ids,
         )
 
     def _measured_input(self, spec: SemanticProfileTaskSpec) -> int:
@@ -720,11 +889,7 @@ class _ArmRunner:
             safety_margin_tokens=self.settings.safety_margin_tokens,
             maximum_provider_calls=self.settings.maximum_provider_calls,
             cancelled=self.settings.cancelled,
-            maximum_stage_calls=(
-                self.settings.stage_call_ceilings[stage]
-                if self.settings.stage_call_ceilings is not None
-                else None
-            ),
+            maximum_stage_calls=self.stage_call_ceilings[stage],
         )
         request = build_task_request(spec)
         contract = str(spec.input_model.schema_version)
@@ -766,6 +931,7 @@ class _ArmRunner:
         validator: Callable[[BaseModel], None],
         allow_tool_request: bool = True,
         history: tuple[ChatMessage, ...] = (),
+        tool_interaction_ids: tuple[str, ...] = (),
     ) -> SemanticProfileTaskSpec:
         actions = self._tool_actions(task_input, source)
         if not actions or source is None:
@@ -792,6 +958,24 @@ class _ArmRunner:
             response_validator=validator,
             response_validator_identity=SP02_TOOL_TURN_CONTRACT,
             additional_messages=history,
+            tool_interaction_ids=tool_interaction_ids,
+        )
+
+    @staticmethod
+    def _tool_interaction_summary(
+        receipt: Mapping[str, Any],
+    ) -> SemanticProfileToolInteraction:
+        followup = receipt.get("followup_request") or {}
+        return SemanticProfileToolInteraction(
+            interaction_id=str(receipt["interaction_id"]),
+            task_id=str(receipt["task_id"]),
+            turn_index=int(receipt["turn_index"]),
+            call_id=str(receipt["call_id"]),
+            operation=str(receipt["operation"]),
+            requested_handles=tuple(receipt["requested_handles"]),
+            request_sha256=str(receipt["request_sha256"]),
+            result_sha256=str(receipt["tool_result_sha256"]),
+            bound_request_sha256=str(followup.get("request_sha256", "")),
         )
 
     def _execute_with_tools(
@@ -818,7 +1002,7 @@ class _ArmRunner:
         assigned_terms = set(already_assigned_term_ids or ())
         history: list[ChatMessage] = []
         seen_call_ids: set[str] = set()
-        pending_interaction_index: int | None = None
+        pending_interaction_id: str | None = None
         cancelled_before_tool_dispatch = False
         max_tools = self.settings.maximum_tool_calls_per_task
 
@@ -888,14 +1072,18 @@ class _ArmRunner:
                 validator=validate_turn,
                 allow_tool_request=allow_tool_request,
                 history=tuple(history),
+                tool_interaction_ids=(
+                    (pending_interaction_id,) if pending_interaction_id else ()
+                ),
             )
             result = self._execute(turn_spec, stage=stage)
-            if pending_interaction_index is not None:
-                self.interactions[pending_interaction_index] = replace(
-                    self.interactions[pending_interaction_index],
+            if pending_interaction_id is not None:
+                previous = self.interactions[pending_interaction_id]
+                self.interactions[pending_interaction_id] = replace(
+                    previous,
                     bound_request_sha256=result.observation.request_sha256,
                 )
-                pending_interaction_index = None
+                pending_interaction_id = None
             turn = result.response.turn
             if turn.kind == "complete":
                 final_input = _expanded_task_input(
@@ -929,18 +1117,34 @@ class _ArmRunner:
             tool_result = validated_tool_result[0]
             serialized = _canonical_bytes(tool_result)
             requested_handles = _action_handles(action)
-            self.interactions.append(
-                SemanticProfileToolInteraction(
-                    task_id=task_id,
-                    call_id=turn.call_id,
-                    operation=action.operation,
-                    requested_handles=requested_handles,
-                    request_sha256=result.observation.request_sha256,
-                    result_sha256=hashlib.sha256(serialized).hexdigest(),
-                    bound_request_sha256="",
-                )
+            interaction_id = _sha256(
+                {
+                    "scope_hash": self.scope_sha256,
+                    "task_id": task_id,
+                    "turn_index": turn_index + 1,
+                    "call_id": turn.call_id,
+                }
             )
-            pending_interaction_index = len(self.interactions) - 1
+            receipt = self.store.save_tool_interaction(
+                {
+                    "schema_version": "sp02-tool-interaction-receipt-v1",
+                    "scope_hash": self.scope_sha256,
+                    "interaction_id": interaction_id,
+                    "task_id": task_id,
+                    "turn_index": turn_index + 1,
+                    "call_id": turn.call_id,
+                    "operation": action.operation,
+                    "action": action.model_dump(mode="json"),
+                    "requested_handles": list(requested_handles),
+                    "request_call_key": result.observation.call_key,
+                    "request_sha256": result.observation.request_sha256,
+                    "tool_result": tool_result,
+                    "tool_result_sha256": hashlib.sha256(serialized).hexdigest(),
+                    "followup_request": None,
+                }
+            )
+            self.interactions[interaction_id] = self._tool_interaction_summary(receipt)
+            pending_interaction_id = interaction_id
             retrieved_contexts.extend(
                 tasks.TaskSourceContextV2.model_validate(item)
                 for item in tool_result.get("source_contexts", [])
@@ -1391,11 +1595,11 @@ class _ArmRunner:
         if not self.model.strip() or not identity["model_digest"].strip():
             raise ValueError("SP02 model/provider identity is invalid")
         if (
-            not 1
+            not 0
             <= self.settings.maximum_tool_calls_per_task
-            <= _MAX_TOOL_TURNS_PER_TASK
+            <= SP02_ADAPTIVE_TOOL_ACTION_CEILING
         ):
-            raise ValueError("SP02 tool-call ceiling must be between one and eight")
+            raise ValueError("SP02 tool-action ceiling must be between zero and two")
         if self.settings.maximum_tool_result_bytes <= 0:
             raise ValueError("SP02 tool-result byte ceiling must be positive")
         task_results_discovery, discovery_response = self._run_discovery()
@@ -1442,7 +1646,12 @@ class _ArmRunner:
             checkpoint_scope_sha256=self.scope_sha256,
             task_results=task_results,
             observations=tuple(self.observations),
-            tool_interactions=tuple(self.interactions),
+            tool_interactions=tuple(
+                sorted(
+                    self.interactions.values(),
+                    key=lambda item: (item.task_id, item.turn_index),
+                )
+            ),
             provider_attempt_count=self.store.count_attempts(),
         )
 
@@ -1459,19 +1668,76 @@ def run_semantic_profile_experiment(
     """Run one source document through fixed or bounded tool-assisted SP02."""
     if strategy not in {"fixed", "tool_assisted"}:
         raise ValueError("unknown SP02 experiment strategy")
-    if settings.effective_context_tokens <= 0 or settings.safety_margin_tokens < 0:
+    if (
+        type(settings.effective_context_tokens) is not int
+        or settings.effective_context_tokens <= 0
+        or type(settings.safety_margin_tokens) is not int
+        or settings.safety_margin_tokens < 0
+    ):
         raise ValueError("SP02 context limits are invalid")
-    if settings.maximum_provider_calls <= 0:
+    if (
+        type(settings.maximum_provider_calls) is not int
+        or settings.maximum_provider_calls <= 0
+    ):
         raise ValueError("SP02 provider-call ceiling must be positive")
-    if settings.stage_call_ceilings is not None and (
-        settings.stage_call_ceilings.keys()
-        != settings.output_reservations_by_stage.keys()
+    if (
+        not isinstance(settings.checkpoint_run_id, str)
+        or not settings.checkpoint_run_id
+        or len(settings.checkpoint_run_id) > 256
+    ):
+        raise ValueError("SP02 checkpoint run identity is invalid")
+    if (
+        not isinstance(settings.model, str)
+        or not settings.model
+        or not isinstance(settings.tokenizer_identity, str)
+        or not settings.tokenizer_identity
+    ):
+        raise ValueError("SP02 model and tokenizer identities are required")
+    required_identity = {
+        "provider",
+        "model_digest",
+        "configuration_sha256",
+        "arm",
+    }
+    if not required_identity <= settings.execution_identity.keys() or any(
+        not isinstance(settings.execution_identity.get(key), str)
+        or not settings.execution_identity[key]
+        for key in required_identity
+    ):
+        raise ValueError("SP02 execution identity is incomplete")
+    if set(settings.instructions_by_stage) != set(SP02_STAGE_NAMES) or any(
+        not isinstance(instruction, str) or not instruction.strip()
+        for instruction in settings.instructions_by_stage.values()
+    ):
+        raise ValueError("SP02 instructions must cover every stage")
+    if set(settings.output_reservations_by_stage) != set(SP02_STAGE_NAMES) or any(
+        type(reservation) is not int or reservation <= 0
+        for reservation in settings.output_reservations_by_stage.values()
+    ):
+        raise ValueError("SP02 output reservations must cover every stage")
+    if (
+        set(settings.stage_call_ceilings) != set(SP02_STAGE_NAMES)
         or any(
             type(limit) is not int or limit < 0
             for limit in settings.stage_call_ceilings.values()
         )
+        or sum(settings.stage_call_ceilings.values()) != settings.maximum_provider_calls
     ):
-        raise ValueError("SP02 stage call ceilings must cover all stages")
+        raise ValueError(
+            "SP02 stage ceilings must cover every stage and sum to the overall ceiling"
+        )
+    if (
+        type(settings.maximum_tool_calls_per_task) is not int
+        or not 0
+        <= settings.maximum_tool_calls_per_task
+        <= SP02_ADAPTIVE_TOOL_ACTION_CEILING
+    ):
+        raise ValueError("SP02 tool-action ceiling is invalid")
+    if (
+        type(settings.maximum_tool_result_bytes) is not int
+        or settings.maximum_tool_result_bytes <= 0
+    ):
+        raise ValueError("SP02 tool-result byte ceiling must be positive")
     runner = _ArmRunner(
         settings,
         strategy=strategy,
@@ -1484,12 +1750,16 @@ def run_semantic_profile_experiment(
 
 
 __all__ = [
+    "SP02_ADAPTIVE_TOOL_ACTION_CEILING",
     "SP02_FIXED_STRATEGY",
+    "SP02_STAGE_NAMES",
     "SP02_TOOL_STRATEGY",
     "SP02_TOOL_TURN_CONTRACT",
+    "SemanticProfileCallBudget",
     "SemanticProfileExperimentError",
     "SemanticProfileExperimentResult",
     "SemanticProfileToolInteraction",
     "SemanticProfileWorkflowSettings",
+    "build_sp02_call_budget",
     "run_semantic_profile_experiment",
 ]

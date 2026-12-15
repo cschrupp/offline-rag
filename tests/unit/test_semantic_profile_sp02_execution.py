@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import hashlib
 import json
-from dataclasses import replace
+import stat
+from dataclasses import asdict, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -149,8 +150,28 @@ def _valid_response() -> GeneratorResponse:
 def test_sp02_executor_validates_caches_and_records_content_free_usage(
     tmp_path: Path,
 ) -> None:
-    generator = _ScriptedGenerator([_valid_response()])
     store = _EnrichmentCheckpointStore(tmp_path, scope_hash="scope-a")
+
+    class RequestInspectingGenerator(_ScriptedGenerator):
+        def generate(self, request: GeneratorRequest) -> GeneratorResponse:
+            attempt = store.load_attempt(1)
+            retained = store.load_request_for_attempt(1)
+            expected = json.dumps(
+                asdict(request),
+                sort_keys=True,
+                separators=(",", ":"),
+                ensure_ascii=False,
+                allow_nan=False,
+            ).encode("utf-8")
+            assert attempt["status"] == "started"
+            assert retained == expected
+            assert (
+                attempt["request_artifact"]["sha256"]
+                == hashlib.sha256(expected).hexdigest()
+            )
+            return super().generate(request)
+
+    generator = RequestInspectingGenerator([_valid_response()])
     spec = _task_spec()
 
     first = _execute(spec, generator, store)
@@ -169,6 +190,22 @@ def test_sp02_executor_validates_caches_and_records_content_free_usage(
     assert attempt["provider_observation"]["usage"]["prompt_tokens"] == 17
     assert "secret source phrase" not in json.dumps(attempt)
     assert "provider_debug" not in json.dumps(attempt)
+    expected_request = json.dumps(
+        asdict(generator.requests[0]),
+        sort_keys=True,
+        separators=(",", ":"),
+        ensure_ascii=False,
+        allow_nan=False,
+    ).encode("utf-8")
+    assert store.load_request_for_attempt(1) == expected_request
+    assert (
+        attempt["request_artifact"]["sha256"]
+        == hashlib.sha256(expected_request).hexdigest()
+    )
+    request_file = store.root / attempt["request_artifact"]["path"]
+    assert stat.S_IMODE(request_file.stat().st_mode) == 0o600
+    assert stat.S_IMODE(store.root.stat().st_mode) == 0o700
+    assert stat.S_IMODE((store.root / "requests").stat().st_mode) == 0o700
 
 
 def test_sp02_executor_identity_changes_do_not_reuse_a_cache_entry(
@@ -346,6 +383,11 @@ def test_sp02_executor_resume_after_interrupted_attempt(tmp_path: Path) -> None:
     with pytest.raises(KeyboardInterrupt):
         _execute(_task_spec(), interrupted_generator, store)
     assert store.load_attempt(1)["status"] == "started"
+    request_bytes = store.load_request_for_attempt(1)
+    assert (
+        hashlib.sha256(request_bytes).hexdigest()
+        == store.load_attempt(1)["request_artifact"]["sha256"]
+    )
 
     resumed_store = _EnrichmentCheckpointStore(tmp_path, scope_hash="scope-f")
     assert resumed_store.load_attempt(1)["status"] == "interrupted_unknown"
@@ -354,6 +396,37 @@ def test_sp02_executor_resume_after_interrupted_attempt(tmp_path: Path) -> None:
     assert result.observation.submitted is True
     assert resumed_store.count_attempts() == 2
     assert resumed_store.load_attempt(2)["status"] == "completed_validated"
+
+
+def test_sp02_failed_and_interrupted_attempts_remain_charged(tmp_path: Path) -> None:
+    store = _EnrichmentCheckpointStore(tmp_path, scope_hash="scope-charged-attempts")
+
+    class ProviderFailure(RuntimeError):
+        pass
+
+    failed = _ScriptedGenerator([ProviderFailure()])
+    with pytest.raises(SemanticProfileExecutionError, match="provider failed"):
+        _execute(_task_spec(), failed, store, maximum_calls=1)
+    assert store.load_attempt(1)["status"] == "provider_error"
+    assert store.load_request_for_attempt(1)
+
+    resumed = _ScriptedGenerator([_valid_response()])
+    with pytest.raises(SemanticProfileExecutionError, match="budget is exhausted"):
+        _execute(_task_spec(), resumed, store, maximum_calls=1)
+    assert resumed.requests == []
+    assert store.count_attempts() == 1
+
+
+def test_sp02_request_artifact_checksum_is_verified_on_read(tmp_path: Path) -> None:
+    store = _EnrichmentCheckpointStore(tmp_path, scope_hash="scope-request-digest")
+    generator = _ScriptedGenerator([_valid_response()])
+    _execute(_task_spec(), generator, store)
+    attempt = store.load_attempt(1)
+    request_path = store.root / attempt["request_artifact"]["path"]
+    request_path.write_bytes(b"tampered")
+
+    with pytest.raises(ValueError, match="checksum mismatch"):
+        store.load_request_for_attempt(1)
 
 
 def _parsed_document(
