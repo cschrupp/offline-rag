@@ -402,20 +402,16 @@ The original fixed G1 run remains **incomplete**, with two charged provider fail
 
 ### Bounded PolyStrata telemetry review
 
-The retained PolyStrata `/metrics` request observation correlated to the second attempt by its timestamp and exact prompt/output counts (request ID `116203e16d78`; request time `2026-12-15T18:14:38.381Z`) reports:
+Two retained PolyStrata `/metrics` observations correlate to the original attempts by time and exact prompt count:
 
-| Observation | Value |
-| --- | ---: |
-| Prompt tokens read / total | 57,273 / 57,273 |
-| Prompt processing | 67,127 ms |
-| First engine token | 67.136 s |
-| Generated tokens / configured maximum | 4,096 / 4,096 |
-| Decode duration / throughput | 99,262 ms / 41.3 tokens/s |
-| Total provider duration / finish | 166.4 s / `length` |
-| Reused prompt tokens | 0 |
-| Reasoning recovery events | 0 |
+| Attempt | PolyStrata request / time (UTC) | Prompt processing | Output / limit | Decode duration / rate | Provider duration / finish |
+| --- | --- | --- | --- | --- | --- |
+| 1 — client timed out | `be8a5b8b57aa` / `17:50:56.389` | 57,273 / 57,273 tokens; 67,371 ms; first token 67.379 s | 2,254 reported output tokens (2,258 engine-generated) / 4,096 | 52,603 ms / 42.9 tokens/s | 120.0 s / `cancel` |
+| 2 — HTTP 502 | `116203e16d78` / `18:14:38.381` | 57,273 / 57,273 tokens; 67,127 ms; first token 67.136 s | 4,096 / 4,096 | 99,262 ms / 41.3 tokens/s | 166.4 s / `length` |
 
-This observation is consistent with the attempt-level HTTP 502 after 166,519 ms. It confirms that prompt processing completed and decoding reached the complete 4,096-token output reservation before ending with `finish=length`. Output-limit exhaustion is therefore established; the response was truncated and was not a validated semantic-profile result. The available observation does not retain the HTTP error body, a provider error code, or a grammar/schema failure field. Thus the exact server-side mapping from the `length` finish to HTTP 502 is unavailable; a grammar-specific failure is not independently evidenced.
+Both attempts read the entire 57,273-token prompt with no prompt reuse; prompt processing completed. Attempt 1's `cancel` at exactly 120.0 seconds aligns with the configured 120-second client timeout and the local timeout at 120,133 ms. It generated substantially less than the 4,096-token limit, so output truncation does not explain that first failure. Attempt 2, under the authorized 1,800-second client timeout, reached the full 4,096-token reservation and ended with `finish=length`; the attempt ledger records HTTP 502 after 166,519 ms. Output-limit exhaustion is therefore established for the second failure, and its response was not a validated semantic-profile result.
+
+The available observations do not retain the HTTP error body, provider error code, or a grammar/schema failure field. The exact server-side mapping from `finish=length` to HTTP 502 is unavailable; a grammar-specific failure is not independently evidenced. The telemetry distinguishes the two observed terminal conditions: client-timeout cancellation on attempt 1 and output-limit truncation on attempt 2.
 
 No event-correlated memory-allocation failure or internal deadline is recorded. The 1,800-second client timeout was not reached. The attempt record retains HTTP 502 and the exception class, while its safe detail, provider error type/code, and response excerpt are absent. The later `/metrics` snapshot reported the runtime idle and exposed only a 60-sample hardware history; its scrape was 1,201.7 seconds after the failed request. Its free-VRAM and hardware-history values therefore cannot establish memory utilization during that decode. No unavailable server internals were pursued.
 
