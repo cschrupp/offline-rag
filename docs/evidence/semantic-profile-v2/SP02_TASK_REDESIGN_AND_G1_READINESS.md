@@ -1,7 +1,7 @@
 # SP02 — Task redesign and G1 readiness
 
 **Original preparation status:** deterministic contracts and planning helpers implemented; ready for independent review. G1 live execution remains withheld.
-**Current disposition (2026-12-14):** SP02D provider-free canonical integration is implemented and deterministically qualified; see [SP02D closeout](SP02D_CANONICAL_EXECUTION_AND_MATERIALIZATION.md). This does not change G1's withheld status.
+**Current disposition (2026-12-14):** SP02D provider-free canonical integration is implemented and deterministically qualified; SP02E is independently accepted for provider-free scope at `1b7496053775b855d460ab587b6354bde9514f9c`. G1-P read-only preflight is recorded below. G1 remains withheld.
 **Base:** `f8c8d1ac11ddc3498e9533b673c9114b36709af9` on `research/ssc02-04`.
 **Authority:** SP01 accepted; this work implements the deterministic corrections authorized in the SP02 acceptance. It does not authorize inference or source transmission.
 
@@ -101,3 +101,52 @@ Added strict Pydantic contracts, exported JSON Schemas, task-specific prompts an
 Focused validation on the research branch: **73 passed** across the SP02 task contracts, SP01 discovery, semantic catalog profiles and enrichment tests. Schema export, Ruff check/format and `git diff --check` passed for the implemented task contracts. This does not qualify live model behavior.
 
 **G1 remains withheld.** Before G1 execution, verify the current model/provider identities, obtain an actual frontier runtime selection, restore/verify exact model-specific tokenizer and chat-template counts for both arms, compute all stage call/output ceilings from the resulting plan, and obtain explicit source-transmission and execution authorization. No inference, external source transmission, retrieval, reindexing, workspace change, Gold Lab action, production activation or modification of historical MReX results occurred in this work.
+
+## SP02E acceptance and G1-P read-only preflight — 2026-12-14
+
+**SP02E disposition:** independently accepted for provider-free scope by SOL at `1b7496053775b855d460ab587b6354bde9514f9c` on `research/ssc02-04`. E-C1–E-C5 are accepted. The preflight below does not authorize live execution. No inference request, source transmission, retrieval, reindexing, workspace mutation, or Gold Lab action was performed.
+
+### Source custody
+
+The private bundle manifest still has SHA-256 `96f87e0c36bbd34f1f40df3435ba5d72697e2f5fe0c240b530cee93112c1a488`; all 15 files listed by the manifest matched their pinned sizes and SHA-256 values. The export root remains mode `0700`, and listed files are mode `0600`.
+
+The content-addressed Rev D PDF was rehashed at its retained source path: SHA-256 `006510a0fcbf13aece059ce7b50b34928e358531d9c4e7672607e7d8f83d941b`, 3,919,975 bytes. The immutable parsed artifact was rehashed without conversion: ID `parsed_6854b1153db4491d55e4729a05d97e219386a8b395e8d3f2c9d4a2233eb64833`, SHA-256 `fe121d271a1f4560316f9ad6a34f3decc9580cee50802299ce1e6638c9aabe1e`, 1,044,919 bytes. The deterministic seed file SHA-256 is `d20250bc0788618fc66a96c4facbb875210152f10ec22b67ec469e07aaff0184`; seed ID `spseed_04203f87cbf9ef801a318f3e0e234763c3737155b05466d4cf04d3227075c778` passed `validate_seed_source_binding` against that parsed digest. It accounts for all 1,537 blocks, with zero seed omissions, 5,636 candidate occurrences, 256 sections and one explicit structural-navigation candidate. No Docling conversion was repeated. The PDF is referenced by its immutable content-addressed path and is not copied into the private source export.
+
+### Runtime and request measurement
+
+The current workstation environment file points the ordinary Seneca generation setting at local OpenAI-compatible `http://127.0.0.1:11434/v1`, model `qwen3.6:35b-a3b`. That is not the requested Qwen4 pilot identity. A single metadata-only `GET http://192.168.2.140:8080/v1/models` to the historically used LAN endpoint timed out during connection. It submitted no generation request and returned no current model metadata. Therefore the current Qwen4 provider implementation/version, model digest and quantization, effective context, runtime settings, reasoning configuration, and provider-side structured-output behavior remain **unverified**. The former `qwen4-35b-a3b-ud-q4_k_xl` identity, model revision, and 65,536-token context are historical evidence only.
+
+The codebase's verified Qwen4 counter requires the pinned `tiktoken.model`, `tokenizer_config.json` and `encoding_qwen4.py` artifacts. Those artifacts were not found in the inspected Seneca, project, Hugging Face cache, or user download roots. The historical artifact hashes and encoding identity remain documented above, but the tokenizer is not available to execute here. The counter contract would count the rendered message template with thinking disabled plus the serialized JSON response-format charge. The actual LAN server's current template/framing and strict-schema handling cannot be reconciled while its metadata endpoint is unavailable. No `cl100k_base` count or substitute tokenizer was used.
+
+The canonical builders were exercised locally without a provider to measure serialized request components in **UTF-8 bytes only**. These are candidate request constructions, not token counts or submitted requests; they exclude HTTP/provider framing:
+
+| Candidate request | Source/user payload bytes | System instruction bytes | Response schema bytes | Message + response-format bytes | Tool directory bytes |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Fixed whole-document discovery | 639,912 | 1,552 | 5,920 | 681,327 | — |
+| Tool-assisted whole-document discovery | 639,912 | 75,039 | 8,046 | 766,183 | 72,871 |
+| Fixed all-source terminology (unpartitioned candidate only) | 1,500,331 | 2,162 | 8,278 | 1,646,159 | — |
+| Tool-assisted all-source terminology (unpartitioned candidate only) | 1,500,331 | 55,962 | 9,869 | 1,708,994 | 53,184 |
+
+The tool-directory byte counts are reported separately; their Qwen4 token counts are unavailable. The complete-document and all-source terminology requests above are not asserted to fit or to be actual planned requests. The runner must use exact Qwen4 accounting to select whole-document versus structural partitions and to compute terminology and navigation batches. No token measurement was fabricated from bytes.
+
+### Deterministic workload, reservations and ceilings
+
+With native observations disabled in both arms, the canonical preparation yields 1,537 source contexts, 5,636 terminology cues, 256 section candidates, one source-structure candidate and 865 literal navigation-row cues. This is the source-bound deterministic inventory; it is not yet the exact provider task/partition count. Task-unfit source blocks and navigation/terminology partition counts remain unknown until exact runtime-bound measurement succeeds.
+
+The selected route is therefore not yet determinable. The runner first measures one whole-document discovery task per arm and uses it only if it fits. Otherwise it constructs structural topic partitions, then output-dependent rollups and one final synthesis. Navigation batches depend on the final discovery topics; terminology batches depend on exact Qwen4 input measurement. The fixed arm would submit one provider request per executed task. The tool-assisted arm uses the same base task preparation with its authorized handle directory; set `maximum_tool_calls_per_task=2`, giving at most three provider submissions per eligible task. The implementation default is four and must be explicitly overridden for the pilot. No provider retries are authorized.
+
+Existing output reservations remain: whole discovery 8,192; topic partition 4,096; rollup 4,096; synthesis 8,192; navigation 4,096; terminology 8,192 tokens. A proposed 4,096-token input safety margin would yield, **only if** 65,536 tokens is verified as the current effective context, usable input ceilings of 53,248 tokens for 8,192-output stages and 57,344 tokens for 4,096-output stages. This is a proposed margin, not a claim about the unavailable current runtime.
+
+After exact preflight, freeze deterministic counts `P` (topic partitions), `N` (navigation batches) and `T` (terminology batches), and whether whole-document discovery fits. Let `D=1` for the whole-document path, otherwise `D=P+1` for partitions plus final synthesis. A bounded proposal is: fixed-arm ceiling `D + N + T + (8 rollup submissions when partitioned)`; tool-arm ceiling `3*(D + N + T) + (24 rollup submissions when partitioned)`. The per-stage attempt ceilings must be the corresponding terms in these sums, and the maximum reserved output is each stage ceiling multiplied by that stage's existing output reservation. These ceilings count provider submissions, including tool turns. Expected workload is one submission per fixed task and one to three per tool-assisted task, plus only the rollups actually required by generated topics. Exact `P`, `N`, `T`, final completion ceilings, and numerical overall totals cannot yet be stated.
+
+**Resumption invariant not currently met:** the checkpoint store durably counts attempts, but the current stage and overall ceilings are supplied again by settings on every resume; those ceiling values are not bound into an immutable run configuration in the checkpoint scope/attempt records. A resumed run could therefore be configured with a higher maximum. Do not begin G1 until the chosen pilot limits are enforced as immutable across resumption (or the pilot is explicitly configured as non-resumable and stopped rather than resumed). This is a concrete implementation blocker to the requested non-increasable ceilings.
+
+### Custody and source-based assessment
+
+The existing checkpoint store durably retains validated canonical response payloads, usage, content-addressed request hashes, stage, and sanitized attempt outcomes. It does **not** persist the exact submitted request body; the attempt record retains the request hash and token/accounting metadata. Tool interaction receipts (requested host handles and hashes for the tool result and bound follow-up request) are returned in the in-memory experiment result, not committed as durable interaction records. Tool results are source-derived and reproducible from handles, but exact request/tool-history preservation cannot be claimed from the current durable artifacts. These custody gaps must be resolved or explicitly excluded from the frozen pilot record before source transmission.
+
+The private bundle includes the source-only reference protocol and blank audit template. The protocol requires two technically qualified reviewers to independently prepare and freeze references before unblinding either model arm, then reconcile with source locators while preserving separate original reviews and adjudication provenance. The deterministic seed may only be used after reference freeze as a coverage cross-check. No independent labels exist yet. The two arms can use separate strategy/arm execution identities and checkpoint scopes, but no run is prepared because the exact Qwen4 identity and tokenizer are unavailable.
+
+### G1-P disposition
+
+**Not ready; stop before the first live inference request.** Blocking items are: (1) the LAN Qwen4 metadata endpoint is unreachable, leaving the current model/runtime identity and effective context unverified; (2) the exact Qwen4 tokenizer/chat-template artifacts are unavailable, preventing exact full-request accounting, route selection and numerical partition/call ceilings; (3) checkpoint resumption does not bind selected ceilings immutably; and (4) exact requests and tool-interaction receipts are not durably retained under the existing SP02 checkpoint mechanism. The read-only source and seed identities are verified. Do not substitute the ordinary workstation Qwen3.6 setting or reuse historical Qwen4 identity as current evidence.
