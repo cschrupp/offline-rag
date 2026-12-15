@@ -185,3 +185,54 @@ Read-only verification rehashed the private bundle manifest (`96f87e0c36bbd34f1f
 Focused provider-free qualification passed **104 tests** across SP02 execution and workflow, semantic enrichment, task contracts, catalog profiles and discovery. It covers immutable overall/stage/tool/output ceilings and runtime/source/arm bindings across resumption, missing manifests, failed/interrupted attempt accounting, request persistence before generator invocation, exact canonical request digests and file modes, private tool action/result custody and linked requests after resumption, budget formulae, and existing fixed/tool-assisted workflows. Ruff check, format check, Python compilation and `git diff --check` passed.
 
 **G1 remains blocked.** The endpoint is back for metadata access, but exact model artifact identity and exact Qwen4 token/framing accounting are unavailable. No G1 request or source transmission is authorized by this readiness work.
+
+## G1-P runtime readiness follow-up — 2026-12-15
+
+This addendum records the bounded R1–R4 follow-up from accepted starting commit `9034f32cb539f14db0291dbd4daa4902e7b4aa8a`. It supersedes the prior “endpoint unavailable / tokenizer unavailable” status only where new evidence below supports that change. No model generation, MReX source transmission, retrieval, reindexing, workspace mutation or Gold Lab operation occurred.
+
+### R1 — Historical checkpoint compatibility
+
+The historical semantic-enrichment checkpoint roots were created with the prior default directory mode `0755`; their source-bearing attempt records, validated payloads and job-state files remain mode `0600`. The compatibility correction permits reading owner-owned legacy directories only when they are not group/world-writable, while continuing to validate files as private. New directories remain mode `0700`. SP02 run configuration, request and tool-interaction custody remains ineligible under a non-private root: binding or using an SP02 run requires the cache root, scope and attempts directories to be private. No historical artifact was chmod'ed or rewritten.
+
+The retained `stage-pilot-reviewed` checkpoint set was opened from a permission-preserving disposable copy: 4/4 validated payload checkpoints and all 5 attempt records loaded. SP02 binding correctly failed closed on the legacy `0755` root. Focused regressions cover legacy read compatibility and rejection of group/world-writable directories. R1 is closed for the inspected historical checkpoint format; this does not make legacy directories eligible for SP02 source-bearing execution.
+
+### R2 — Read-only runtime and tokenizer inspection
+
+The Human-reported LAN endpoint is reachable for metadata-only inspection. `GET /health`, `/v1/models`, `/props`, `/metrics` and `/slots` returned HTTP 200. The service reports `strata`, loaded model `qwen4-35b-a3b-ud-q4_k_xl`, PolyStrata build/engine `0.1.66`, one slot, and `n_ctx`/maximum context `65,536`. The endpoint-reported default generation settings are temperature `1.0`, `top_p=0.95`, `top_k=20`, and `n_predict=-1`; the Seneca adapter sends the stage output reservation as `max_tokens` and, for this LAN endpoint, requests `chat_template_kwargs.enable_thinking=false`. These are current endpoint/configuration observations; the server's compliance with the request controls has not been exercised.
+
+`/props` reports the loaded path under Hugging Face snapshot `85a51187d937d87d799be9a10fa30732ee31432c`, `UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf`. The alias/path identify the intended quantization but do not prove the bytes loaded. The upstream pinned repository manifest lists expected SHA-256 values `c70ce391c1a6bb464837e52c5c5648292cb48b7ab38fb01b2238ed0676b97cb8` and `419b93856e79a6f2338160d98d3b6b75042c57786af92c3010405b7b808dc4b4` for the two shards. The server filesystem is not mounted locally and SSH/TCP 22 timed out, so neither loaded shard was rehashed and launch arguments/environment could not be inspected. The actual GGUF digest and launch configuration remain unverified.
+
+The exact repository-pinned tokenizer artifacts have been recovered privately from `Qwen/Qwen4-35B-A3B@c93e56b88723044caa5fb44d752795e41f7a0cc8`; no model weights were downloaded. The files under `/home/user/.local/share/seneca/models/tokenizers/qwen4-official-tokenizer-v1` are mode `0700` (files `0600`) and match:
+
+| Artifact | Bytes | SHA-256 |
+| --- | ---: | --- |
+| `tiktoken.model` | 4,827,458 | `0962a705e31bbe4a227efd28017240ad97378a5aeb16ea0fa0b818048dda7315` |
+| `tokenizer_config.json` | 7,334 | `905ca410d792e6ac350c8b3047f49ea51ab5e9a2e83f054226a68cf458112d15` |
+| `encoding_qwen4.py` | 32,745 | `65b904c1196040fce39387469b9c94a80d005a031eef441fdcdc282f2ee50ad7` |
+
+The live template returned by `/props` is 11,373 UTF-8 bytes, SHA-256 `50383841da44f207c2963a785171af043576cd160e905140878537cf72dd4e78`. Local rendering with the verified tokenizer matched the endpoint template's rendered token IDs for two synthetic text-only cases: a one-turn request (39 tokens) and a multi-turn history (61 tokens). This supports tokenizer/template parity for those message shapes only; it does not establish provider-side structured-schema or tool framing. Seneca's exact local counter includes rendered messages and a tokenized response-format JSON charge. Whether PolyStrata adds, transforms or separately accounts for constrained-decoding grammar tokens cannot be established from metadata. No inference request was sent.
+
+### R3 — Source-free calibration protocol prepared, not executed
+
+Because provider framing and structured-output enforcement cannot be confirmed by metadata, the next calibration would use six independently accounted synthetic requests, each with `max_tokens=256`: (1) plain one-turn short messages, (2) plain one-turn longer/Unicode messages, (3) a small strict JSON schema, (4) a nested strict schema with required fields and `additionalProperties=false`, (5) multi-turn assistant/user history without a schema, and (6) multi-turn history containing a synthetic tool-result exchange followed by a strict structured response. Use no MReX, document-derived or source-like content. Compare Seneca's preflight count with provider prompt usage and any API Monitor token/grammar telemetry; record exact request digest, template/tokenizer identity, status, finish reason, usage, validation and latency. Keep these requests outside both experimental arm IDs and their call counters. This protocol is prepared only; explicit Human authorization is required before the first calibration request.
+
+### R4 — Exact request accounting and remaining preflight blocker
+
+The exact tool-directory costs were measured from canonical SP02 preparation using the recovered Qwen4 tokenizer. The discovery directory (source-block directory plus section handles) is 72,871 bytes and 33,824 standalone Qwen4 base tokens. The terminology directory (source-block directory) is 53,184 bytes and 25,152 standalone base tokens. For the actual canonical task inputs and schemas with a one-character placeholder instruction, the exact local request counts are:
+
+| Candidate request | Local measured input plus response-schema charge |
+| --- | ---: |
+| Fixed whole-document discovery | 148,029 tokens |
+| Adaptive whole-document discovery, with tool directory/turn contract | 182,506 tokens |
+| Fixed all-source terminology candidate, unpartitioned | 401,554 tokens |
+| Adaptive all-source terminology candidate, unpartitioned | 427,241 tokens |
+
+Both whole-document discovery candidates and both all-source terminology candidates exceed the endpoint-reported context even before actual stage instructions; the selected path must be partitioned independently for each arm. The adaptive tool-turn directory adds 34,477 measured tokens to the placeholder-instruction whole discovery request and 25,687 to the placeholder-instruction all-source terminology request, including its turn schema/protocol effects. These are local rendered-request measurements, not server-confirmed prompt accounting.
+
+With the previously proposed 4,096-token safety margin and existing output reservations, provisional placeholder-instruction partition planning produced fixed/adaptive discovery counts `P=3/7` and terminology counts `T=9/18`, with no unfit blocks in those placeholder plans. Their largest requests leave only 64/38 tokens for discovery and 271/14 tokens for terminology, respectively. Actual stage instruction strings are supplied to `SemanticProfileWorkflowSettings.instructions_by_stage`; no frozen G1 stage-prompt set or live execution caller exists in the repository. As the measured plans are nearly at capacity, these provisional counts cannot be sealed, and actual prompts may increase partition counts or make some source blocks unfit. The 65,536 context value is endpoint-reported, not independently validated against the loaded GGUF/runtime.
+
+The accepted ceilings remain formulas over exact arm-specific `P` and `T`; unused route stages are zero, rollups are capped at eight submissions per arm, fixed/tool-assisted discovery and synthesis limits remain 1/3, 16/32 navigation, and terminology limits remain `T/3T`. Overall ceilings are the sum of selected stage limits, with no implicit retries and at most two tool actions per eligible task. Numerical ceilings cannot yet be sealed because the actual instructions and provider framing have not been frozen/confirmed. The fixed stage set and settings are identical by contract across arms except for the declared interaction strategy and its resulting directory/schema.
+
+The durable-custody check is covered by `test_tool_interaction_resumes_from_the_shared_checkpoint`: after interruption and resume, the retained follow-up `GeneratorRequest` artifact contains the canonical source-derived tool result, its digest and attempt association are checked, and the receipt is bound to that request digest. This is the canonical application request body, not the serialized HTTP wire body. No credentials or API headers are retained.
+
+**Disposition:** R1 is closed. Runtime metadata and exact local tokenizer artifacts are now available, but P-C4 is still incomplete: exact server framing/structured-output behavior, loaded GGUF bytes/launch configuration, and numerical `P`/`T`/call ceilings for frozen prompts remain unverified. G1 remains withheld. Do not submit the six calibration requests or transmit the MReX source until separately authorized.

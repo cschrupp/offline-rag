@@ -8,6 +8,7 @@ from offline_rag.domain.blocks import ContentBlock, ContentType, ParsedDocument
 from offline_rag.domain.documents import Document
 from offline_rag.generation.protocol import GeneratorResponse
 from offline_rag.ingestion.semantic_enrichment import (
+    _EnrichmentCheckpointStore,
     enrich_semantic_source_profile,
     semantic_enrichment_config_hash,
 )
@@ -157,6 +158,55 @@ def _run(parsed, generator, tmp_path, settings=None, **execution_options):
         checkpoint_root=tmp_path / "processed",
         **execution_options,
     )
+
+
+def test_legacy_checkpoint_permissions_remain_readable_but_not_sp02_eligible(
+    tmp_path,
+):
+    root = tmp_path / "processed"
+    root.mkdir()
+    scope_hash = "legacy-scope"
+    store = _EnrichmentCheckpointStore(root, scope_hash=scope_hash)
+    checkpoint_key = "a" * 64
+    expected_payload = {"summary": "Previously validated response."}
+    expected_usage = {"prompt_tokens": 12, "completion_tokens": 5}
+    store.save(checkpoint_key, expected_payload, expected_usage)
+
+    attempt_path = store.attempts_root / "0001.json"
+    attempt_path.write_text(
+        json.dumps(
+            {
+                "schema_version": "semantic-enrichment-attempt-v1",
+                "sequence": 1,
+                "status": "completed_validated",
+            }
+        ),
+        encoding="utf-8",
+    )
+    attempt_path.chmod(0o600)
+    for directory in (store.cache_root, store.root, store.attempts_root):
+        directory.chmod(0o755)
+
+    reopened = _EnrichmentCheckpointStore(root, scope_hash=scope_hash)
+    assert reopened.load(checkpoint_key) == (expected_payload, expected_usage)
+    assert reopened.load_attempt(1)["status"] == "completed_validated"
+    assert reopened.count_completed() == 1
+
+    with pytest.raises(ValueError, match="directory must be private"):
+        reopened.bind_immutable_run_configuration(
+            {"run_id": "test-run", "maximum_provider_calls": 1}
+        )
+    assert not (reopened.root / "sp02-run-configuration.json").exists()
+
+
+def test_legacy_checkpoint_directory_must_not_be_group_or_world_writable(tmp_path):
+    root = tmp_path / "processed"
+    root.mkdir()
+    legacy = _EnrichmentCheckpointStore(root, scope_hash="legacy-writable")
+    legacy.root.chmod(0o775)
+
+    with pytest.raises(ValueError, match="group/world-writable"):
+        _EnrichmentCheckpointStore(root, scope_hash="legacy-writable")
 
 
 def test_enrichment_is_source_anchored_bounded_and_cached(tmp_path, monkeypatch):

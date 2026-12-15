@@ -293,33 +293,49 @@ class _EnrichmentCheckpointStore:
 
     def __init__(self, root: Path, *, scope_hash: str) -> None:
         cache_root = root / "semantic-enrichment-cache"
+        self.cache_root = cache_root
         self.root = cache_root / scope_hash
         self.scope_hash = scope_hash
         self.execution_configuration_sha256: str | None = None
+        cache_root_existed = cache_root.exists()
+        scope_existed = self.root.exists()
         if cache_root.exists() and cache_root.is_symlink():
             raise ValueError("semantic enrichment cache must not be a symlink")
         if self.root.exists() and self.root.is_symlink():
             raise ValueError("semantic enrichment cache scope must not be a symlink")
         cache_root.mkdir(mode=0o700, parents=True, exist_ok=True)
-        self._require_private_directory(cache_root, "semantic enrichment cache")
+        self._validate_checkpoint_directory(
+            cache_root,
+            "semantic enrichment cache",
+            allow_legacy_permissions=cache_root_existed,
+        )
         self.root.mkdir(mode=0o700, exist_ok=True)
-        self._require_private_directory(self.root, "semantic enrichment cache scope")
+        self._validate_checkpoint_directory(
+            self.root,
+            "semantic enrichment cache scope",
+            allow_legacy_permissions=scope_existed,
+        )
         processed_root = root.resolve(strict=True)
         resolved_root = self.root.resolve(strict=True)
         if processed_root not in resolved_root.parents:
             raise ValueError("semantic enrichment cache escapes processed root")
         self.attempts_root = self.root / "attempts"
+        attempts_existed = self.attempts_root.exists()
         if self.attempts_root.exists() and self.attempts_root.is_symlink():
             raise ValueError("semantic enrichment attempts must not be a symlink")
         self.attempts_root.mkdir(mode=0o700, exist_ok=True)
-        self._require_private_directory(
-            self.attempts_root, "semantic enrichment attempts"
+        self._validate_checkpoint_directory(
+            self.attempts_root,
+            "semantic enrichment attempts",
+            allow_legacy_permissions=attempts_existed,
         )
         if processed_root not in self.attempts_root.resolve(strict=True).parents:
             raise ValueError("semantic enrichment attempts escape processed root")
         self.job_state_path = self.root / "job-state.json"
         if self.job_state_path.is_symlink():
             raise ValueError("semantic enrichment job state must not be a symlink")
+        if (self.root / "sp02-run-configuration.json").exists():
+            self._require_private_run_scope()
         self._mark_interrupted_attempts()
 
     @staticmethod
@@ -329,6 +345,33 @@ class _EnrichmentCheckpointStore:
         permissions = stat.S_IMODE(path.stat(follow_symlinks=False).st_mode)
         if permissions & 0o077:
             raise ValueError(f"{label} directory must be private")
+
+    @classmethod
+    def _validate_checkpoint_directory(
+        cls,
+        path: Path,
+        label: str,
+        *,
+        allow_legacy_permissions: bool,
+    ) -> None:
+        if not allow_legacy_permissions:
+            cls._require_private_directory(path, label)
+            return
+        if path.is_symlink() or not path.is_dir():
+            raise ValueError(f"{label} directory is invalid")
+        info = path.stat(follow_symlinks=False)
+        permissions = stat.S_IMODE(info.st_mode)
+        if permissions & 0o022:
+            raise ValueError(f"{label} directory must not be group/world-writable")
+        effective_uid = getattr(os, "geteuid", None)
+        if effective_uid is not None and info.st_uid != effective_uid():
+            raise ValueError(f"{label} directory must be owned by the current user")
+
+    def _require_private_run_scope(self) -> None:
+        """Require SP02 execution roots to retain mode-700 custody."""
+        self._require_private_directory(self.cache_root, "SP02 cache root")
+        self._require_private_directory(self.root, "SP02 checkpoint scope")
+        self._require_private_directory(self.attempts_root, "SP02 attempts")
 
     @staticmethod
     def _require_private_file(path: Path, label: str) -> None:
@@ -341,6 +384,7 @@ class _EnrichmentCheckpointStore:
     def _private_child_directory(self, name: str) -> Path:
         if name not in {"requests", "tool-interactions"}:
             raise ValueError("semantic enrichment private directory name is invalid")
+        self._require_private_run_scope()
         path = self.root / name
         if path.is_symlink():
             raise ValueError(
@@ -463,6 +507,7 @@ class _EnrichmentCheckpointStore:
 
     def bind_immutable_run_configuration(self, configuration: dict[str, Any]) -> str:
         """Pin a run's source, arm, runtime and limits within this checkpoint scope."""
+        self._require_private_run_scope()
         configuration_bytes = _canonical(configuration)
         configuration_sha256 = hashlib.sha256(configuration_bytes).hexdigest()
         path = self.root / "sp02-run-configuration.json"
