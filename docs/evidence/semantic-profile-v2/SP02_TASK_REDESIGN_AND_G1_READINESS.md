@@ -1,7 +1,7 @@
 # SP02 — Task redesign and G1 readiness
 
 **Original preparation status:** deterministic contracts and planning helpers implemented; ready for independent review. G1 live execution remains withheld.
-**Current disposition (2026-12-15):** SP02D provider-free canonical integration and SP02E are accepted; G1-P runtime and source-free calibration are complete under the bounded authorization recorded below. Numerical per-arm partitions and hard call ceilings are measured and sealed. G1 source-bearing execution remains unauthorized.
+**Current disposition (2026-12-15):** SP02D provider-free canonical integration and SP02E are accepted; G1-P runtime and source-free calibration are complete. The Human authorized G1 source-bearing execution. The fixed arm stopped on its first provider timeout before receiving a response; the adaptive arm was not started. See the G1 execution addendum below. No profile was materialized.
 **Base:** `f8c8d1ac11ddc3498e9533b673c9114b36709af9` on `research/ssc02-04`.
 **Authority:** SP01 accepted; this work implements the deterministic corrections authorized in the SP02 acceptance. It does not authorize inference or source transmission.
 
@@ -373,3 +373,15 @@ Proposed independent checkpoint run IDs are `sp02-g1-fixed-qwen4-v1` and `sp02-g
 ### G1-P disposition
 
 **G1-P is ready for the next authorization gate.** Source custody, runtime identity within the Human-accepted scope, source-free framing calibration, exact Qwen4 tokenizer accounting, actual prompts, route selection, partition counts, tool-history capacity, and maximum per-arm submission ceilings are recorded. The only runtime identity limitation is the accepted lack of independent GGUF byte verification. **No MReX source has been transmitted and no source-bearing SP02 request has been submitted.** G1 source-bearing execution remains subject to separate explicit Human authorization. The G1 execution proposal is the two sequential arms above using the exact frozen config, private checkpoint custody, stop-on-first context/provider/scope/cancellation/budget failure behavior, and subsequent independent source-based review; there is no automatic restart or limit increase.
+
+## G1 source-bearing execution — fixed arm stopped on first provider timeout — 2026-12-15
+
+The Human authorized the bounded G1 execution using the accepted LAN Qwen4 runtime. The source, parsed artifact, deterministic seed, frozen prompt and response-schema identities, Qwen4 tokenizer, 65,536-token context, 4,096-token safety margin, stage reservations, and per-arm limits were verified before submission. The normal workstation settings still selected a local placeholder model; the authorized LAN endpoint and Qwen4 model were selected in memory for this run only. No saved settings were changed.
+
+The source binding was Rev D PDF SHA-256 `006510a0fcbf13aece059ce7b50b34928e358531d9c4e7672607e7d8f83d941b`, parsed artifact `parsed_6854b1153db4491d55e4729a05d97e219386a8b395e8d3f2c9d4a2233eb64833` at SHA-256 `fe121d271a1f4560316f9ad6a34f3decc9580cee50802299ce1e6638c9aabe1e`, and deterministic seed `spseed_04203f87cbf9ef801a318f3e0e234763c3737155b05466d4cf04d3227075c778`. The parsed artifact contains 1,537 source blocks; the seed accounts for all 1,537 with zero omissions. The seed bytes were SHA-256 `d20250bc0788618fc66a96c4facbb875210152f10ec22b67ec469e07aaff0184`.
+
+Fixed run `sp02-g1-fixed-qwen4-v1` submitted exactly one request: the first `discovery_partition` task. Its exact request SHA-256 is `e9b42f017a3a72f526b5a4dc2a8e4e60e2bfab4c75e0f247161f5d523ce0175d`; measured input was 57,298 tokens, output reservation was 4,096 tokens, and the provider adapter reported a timeout after 120,133 ms with no HTTP response. The durable attempt status is `provider_error`; no response, completion tokens, or validated task output were received. This is a client-observed timeout; no server-side cause is inferred.
+
+The fixed arm stopped after this first failure, with one of at most 37 submissions charged. No retry occurred. The adaptive arm (`sp02-g1-tool-assisted-qwen4-v1`) was not started, and no semantic profile was materialized. No retrieval, reindexing, workspace mutation, Knowledge Memory capture, Gold Lab action, or frontier-model comparison occurred. The previously accepted lack of independent GGUF byte verification remains a limitation.
+
+The exact outbound request, immutable run configuration, attempt ledger, and stop observation are retained in the existing private checkpoint scope with directory mode `0700` and files mode `0600`. The stop-observation SHA-256 is `baec744d13648f3576753410ce343c387aceaf34084e08a1e9f0c108a68bbd86`. The checkpoint scope records the accepted 37-call fixed-arm ceiling. The failure condition ends this execution authorization; no retry or adaptive execution is implied by the unused ceiling.
