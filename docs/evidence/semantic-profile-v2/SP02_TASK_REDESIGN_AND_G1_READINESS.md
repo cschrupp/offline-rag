@@ -436,3 +436,49 @@ The exact source-bearing request and its immutable preflight manifest are retain
 ### Output-length sensitivity boundary
 
 The server observation conclusively establishes exhaustion of the original 4,096-token output reservation, but the exact HTTP 502 error body was not retained. The prepared smaller request keeps the output reservation at 4,096, as authorized for the one-shot feasibility diagnostic. A separate output-length sensitivity comparison would use the same smaller request with reservations 4,096, then 2,048, then 1,024 only if the preceding authorized attempt ends at the output limit. That comparison is **not** part of the prepared one-shot authorization; each further submission requires separate Human authorization. No output-budget variant was submitted.
+
+## G1 diagnostic continuation — invalid navigation response retained — 2026-12-15
+
+The original fixed-arm G1 experiment remains incomplete and unchanged: it has two charged provider failures, no materialized profile, and no adaptive-arm execution. A separate bounded diagnostic run was authorized with a maximum of three submissions, one each for D4 navigation replay, substantive-body discovery, and dense terminology. It stopped after the first material failure as required. Only the D4 replay was submitted; D2 and D3 remain prepared and unsubmitted.
+
+### Invalid response custody correction
+
+The SP02 private checkpoint store now retains a rejected provider response as a separate immutable artifact linked to its charged attempt. It records the response body, finish reason, HTTP status, available token usage, and validation diagnostics under the existing private run scope. It is not an accepted task checkpoint and is never considered by the validated-result cache. Canonical validation remains unchanged. The artifact is checksum- and request-bound; its private directory/file permissions are `0700`/`0600`.
+
+Focused tests verify that truncated and semantically invalid responses are retained, useful validation detail is recorded without Pydantic input/context values, no accepted checkpoint is created, and a later valid execution must submit a new provider request. This custody correction does not repair or normalize invalid navigation output.
+
+### D4 replay: material validation failure
+
+The replay used the exact previously failed canonical navigation request (request SHA-256 `5e9c6f56213c6c4fde4e787ba05fc287d1a82677c37d5245d61e90d512c33543`) against the same Rev D PDF, parsed artifact, deterministic seed, Qwen4 runtime, prompt, response schema, tokenizer, and 65,536-token context. It measured 1,240 input tokens including the framing guard, reserved 4,096 output tokens plus a 4,096 safety margin, and used the run-local 1,800-second timeout.
+
+The provider returned HTTP 200, `finish_reason=stop`, 1,216 prompt tokens, 149 completion tokens, and 1,365 total tokens. Elapsed provider time was 3,095 ms. The response failed the unchanged canonical navigation validator with `ValueError: navigation label is outside supplied rows`: the generated label `1.0 Overview` was not present in the supplied source row, including under case-insensitive comparison. The supplied row is privately identified by SHA-256 `fa4767682bbac363c2b858a03e1119c83909d10c7d4b349d64cb71f7686b8d24`; source text is not copied here.
+
+The attempt is charged as `invalid_output`; the diagnostic run stopped after one submission, with zero accepted task checkpoints and no later requests. The exact rejected content is retained privately with artifact SHA-256 `4f19f0719dd1249d98d64c2dbc9006db4d051e399778282749bacd45bbf9516b`; the retained response-content SHA-256 is `90a348b964436e9a793d49b152e2784923f52369f9c56f545fc7e1eb7460a07d`. This is a semantic/source-row binding failure, not output truncation, provider transport failure, or grounds to weaken validation.
+
+### D2 and D3 requests prepared but not submitted
+
+Both requests were built and measured before the D4 replay, bound to the same source/run configuration, and retained privately. They were not submitted because D4 failed and the authorized sequence required stopping at the first material failure.
+
+| Prepared request | Source scope | Measured input incl. guard | Output reservation | Request SHA-256 | Status |
+| --- | --- | ---: | ---: | --- | --- |
+| D2 substantive-body discovery | 64 source contexts, source order, contexts `ctx_33`–`ctx_96` (physical pages 7–12) | 6,470 tokens | 4,096 tokens | `a6c8288960dc021174901f6eb614d44df5330ce1c77d90d6ad0fd690d9a54669` | Not submitted |
+| D3 dense terminology candidate subpartition | One context; 101 of 133 candidate cues; remaining 32 outside this request | 8,156 tokens | 8,192 tokens | `159f433833778954abb4303b944276e34a89df377125421a71db31ac0d79ef9b` | Not submitted |
+
+The D3 selection is a deterministic first dense subpartition, not target-directed. No outputs, quality, coverage, or runtime measurements exist for these prepared requests. Earlier accepted D2/D3 observations remain separate historical diagnostic evidence and are not substituted for these body/large-subpartition tasks.
+
+### Stage-specific limits and full-document planning
+
+The observed inputs do not establish a universal request-size threshold. The 7,177-token successful discovery observation used a front-matter/contents prefix, not substantive body content. Earlier successful discovery and terminology observations at smaller sizes are not maximum-capacity tests. The 6,470-token body discovery and 8,156-token dense terminology requests above were not submitted. The 1,240-token D4 request completed generation but failed semantic validation. No valid navigation result, hierarchical rollup, or synthesis response was qualified by this continuation. Retain the established output reservations, but treat stage-specific input limits as unqualified beyond individual observed/prepared requests; do not infer that 7,177 or 8,192 tokens is a general ceiling.
+
+The existing offline deterministic planning assessment remains a feasibility estimate, not a qualified execution plan. It found terminology candidate subpartitioning is needed to account for all candidates under the compared input budgets. The canonical materializer detects unaccounted candidates and preserves incomplete inventory status; it does not silently mark omitted candidates complete. The proposed split tasks are not yet integrated into and qualified through the canonical full-document task roster/materializer, so no comprehensive terminology result can be claimed.
+
+| Offline full-document scenario | Discovery partitions | Terminology before candidate splitting | Added candidate subpartitions | Initial submissions | Planned full-arm maximum* |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 8,192-token planning case | 23; max 8,153 tokens | 85; 3 unfit source blocks | 6 tasks covering 412 candidate occurrences; max 8,182 tokens | 114 initial discovery/terminology tasks after splitting | 139 |
+| 7,177-token sensitivity case | 27; max 7,122 tokens | 98; 7 unfit source blocks | 14 tasks covering 789 candidate occurrences; max 7,172 tokens | 139 initial discovery/terminology tasks after splitting | 164 |
+
+\*The proposed maxima add offline downstream ceilings of 16 navigation, 8 rollups, and 1 synthesis task. Candidate splitting, complete-run counts, and downstream ceilings remain planning-only; they are not live-qualified or part of the original G1's immutable 37-call ceiling. The original run configuration and two charged failures were not modified. Any further source-bearing run needs its own explicit authorization and immutable limits.
+
+### Private diagnostic identity
+
+The separate diagnostic run is `sp02-g1-c1-c2-bounded-qwen4-v2`, configuration SHA-256 `bfda441d6530fd2aae547fd197c16e0e01f66e1ad72098dfcb5fa3c41ec6535f`, with one charged attempt and terminal state `stopped_on_first_material_failure`. Its source, runtime, and tokenizer identities match the accepted preflight; independent GGUF byte verification remains unavailable. The exact request, response, invalid-output artifact, and outcome remain in the existing private checkpoint mechanism; no source-derived body is copied into repository evidence.

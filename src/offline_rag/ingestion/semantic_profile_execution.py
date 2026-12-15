@@ -290,6 +290,38 @@ def _count_or_none(usage: Mapping[str, Any], *keys: str) -> int | None:
     return None
 
 
+def _validation_diagnostics(exc: Exception) -> list[dict[str, Any]]:
+    """Return useful validation detail without copying rejected field values."""
+    if isinstance(exc, ValidationError):
+        return [
+            {
+                "type": str(issue.get("type", "validation_error"))[:120],
+                "location": [
+                    str(part)[:120] if isinstance(part, str) else part
+                    for part in issue.get("loc", ())
+                    if isinstance(part, (str, int))
+                ],
+                "message": str(issue.get("msg", "validation failed"))[:1000],
+            }
+            for issue in exc.errors(
+                include_url=False,
+                include_context=False,
+                include_input=False,
+            )
+        ]
+    if isinstance(exc, json.JSONDecodeError):
+        message = exc.msg
+    else:
+        message = str(exc)
+    return [
+        {
+            "type": type(exc).__name__[:120],
+            "location": [],
+            "message": message[:1000],
+        }
+    ]
+
+
 def execute_semantic_profile_task(
     spec: SemanticProfileTaskSpec,
     *,
@@ -531,16 +563,37 @@ def execute_semantic_profile_task(
         )
         parsed = validate_payload(decoded)
     except SemanticEnrichmentOutputTruncatedError as exc:
+        invalid_response_artifact = (
+            checkpoint_store.persist_invalid_response_for_attempt(
+                attempt_path,
+                response_content=generated.content,
+                finish_reason=finish_reason,
+                http_status=http_status,
+                usage=usage,
+                validation_diagnostics=_validation_diagnostics(exc),
+            )
+        )
         checkpoint_store.finish_attempt(
             attempt_path,
             status="incomplete_output",
             provider_error={"class": "OutputLimitFinishReason"},
             provider_observation=provider_observation,
+            invalid_response_artifact=invalid_response_artifact,
         )
         raise SemanticProfileInvalidOutput(
             "SP02 provider response ended at its output limit"
         ) from exc
     except (json.JSONDecodeError, TypeError, ValueError, ValidationError) as exc:
+        invalid_response_artifact = (
+            checkpoint_store.persist_invalid_response_for_attempt(
+                attempt_path,
+                response_content=generated.content,
+                finish_reason=finish_reason,
+                http_status=http_status,
+                usage=usage,
+                validation_diagnostics=_validation_diagnostics(exc),
+            )
+        )
         failures = (
             [
                 {"type": code}
@@ -560,6 +613,7 @@ def execute_semantic_profile_task(
             failure_codes=failures,
             raw_schema_conformance=False,
             provider_observation=provider_observation,
+            invalid_response_artifact=invalid_response_artifact,
         )
         raise SemanticProfileInvalidOutput(
             f"SP02 response failed validation during {stage}"

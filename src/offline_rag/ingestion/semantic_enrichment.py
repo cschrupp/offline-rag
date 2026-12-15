@@ -382,7 +382,7 @@ class _EnrichmentCheckpointStore:
             raise ValueError(f"{label} file must be private")
 
     def _private_child_directory(self, name: str) -> Path:
-        if name not in {"requests", "tool-interactions"}:
+        if name not in {"requests", "tool-interactions", "invalid-responses"}:
             raise ValueError("semantic enrichment private directory name is invalid")
         self._require_private_run_scope()
         path = self.root / name
@@ -630,6 +630,97 @@ class _EnrichmentCheckpointStore:
         ):
             raise ValueError("SP02 outbound request checksum mismatch")
         return request_bytes
+
+    def persist_invalid_response_for_attempt(
+        self,
+        attempt_path: Path,
+        *,
+        response_content: str,
+        finish_reason: str | None,
+        http_status: int | None,
+        usage: dict[str, Any],
+        validation_diagnostics: list[dict[str, Any]],
+    ) -> dict[str, Any]:
+        """Retain a rejected provider body outside the accepted-result cache."""
+        if attempt_path.is_symlink() or attempt_path.parent.resolve(
+            strict=True
+        ) != self.attempts_root.resolve(strict=True):
+            raise ValueError("SP02 attempt path is invalid")
+        sequence = int(attempt_path.stem)
+        attempt = self.load_attempt(sequence)
+        request_artifact = attempt.get("request_artifact")
+        if not isinstance(request_artifact, dict):
+            raise TypeError("SP02 invalid response has no retained request")
+        request_sha256 = request_artifact.get("sha256")
+        call_key = attempt.get("call_key")
+        if not isinstance(request_sha256, str) or not isinstance(call_key, str):
+            raise TypeError("SP02 invalid response request identity is invalid")
+        self.load_request_for_attempt(sequence)
+
+        value = {
+            "schema_version": "sp02-invalid-provider-response-v1",
+            "scope_hash": self.scope_hash,
+            "attempt_sequence": sequence,
+            "call_key": call_key,
+            "request_sha256": request_sha256,
+            "response": {
+                "content": response_content,
+                "finish_reason": finish_reason,
+                "http_status": http_status,
+                "usage": usage,
+            },
+            "validation_diagnostics": validation_diagnostics,
+        }
+        digest = hashlib.sha256(_canonical(value)).hexdigest()
+        encoded = _canonical({**value, "sha256": digest})
+        directory = self._private_child_directory("invalid-responses")
+        path = directory / f"{sequence:04d}-{request_sha256}.json"
+        self._write_immutable_private_file(
+            path, encoded, "SP02 invalid provider response"
+        )
+        return {
+            "path": f"invalid-responses/{path.name}",
+            "sha256": digest,
+            "byte_length": len(encoded),
+        }
+
+    def load_invalid_response_for_attempt(self, sequence: int) -> dict[str, Any]:
+        """Read a rejected response without making it eligible as a cache result."""
+        attempt = self.load_attempt(sequence)
+        artifact = attempt.get("invalid_response_artifact")
+        if not isinstance(artifact, dict):
+            raise TypeError("SP02 attempt has no retained invalid response")
+        relative_path = artifact.get("path")
+        prefix = "invalid-responses/"
+        if (
+            not isinstance(relative_path, str)
+            or not relative_path.startswith(prefix)
+            or Path(relative_path).name != relative_path[len(prefix) :]
+        ):
+            raise ValueError("SP02 invalid response path is invalid")
+        path = self.root / relative_path
+        self._require_private_file(path, "SP02 invalid provider response")
+        try:
+            stored = json.loads(path.read_bytes())
+        except (OSError, json.JSONDecodeError) as exc:
+            raise ValueError("SP02 invalid provider response is unreadable") from exc
+        if not isinstance(stored, dict):
+            raise TypeError("SP02 invalid provider response is invalid")
+        digest = stored.get("sha256")
+        value = {key: item for key, item in stored.items() if key != "sha256"}
+        if (
+            digest != artifact.get("sha256")
+            or len(path.read_bytes()) != artifact.get("byte_length")
+            or hashlib.sha256(_canonical(value)).hexdigest() != digest
+            or value.get("schema_version") != "sp02-invalid-provider-response-v1"
+            or value.get("scope_hash") != self.scope_hash
+            or value.get("attempt_sequence") != sequence
+            or value.get("call_key") != attempt.get("call_key")
+            or value.get("request_sha256")
+            != attempt.get("request_artifact", {}).get("sha256")
+        ):
+            raise ValueError("SP02 invalid provider response identity mismatch")
+        return stored
 
     def _tool_interaction_path(self, interaction_id: str) -> Path:
         if len(interaction_id) != 64 or any(
@@ -892,6 +983,7 @@ class _EnrichmentCheckpointStore:
         field_recovery: dict[str, Any] | None = None,
         provider_error: dict[str, Any] | None = None,
         provider_observation: dict[str, Any] | None = None,
+        invalid_response_artifact: dict[str, Any] | None = None,
     ) -> None:
         if path.is_symlink() or path.parent.resolve(
             strict=True
@@ -911,6 +1003,8 @@ class _EnrichmentCheckpointStore:
             record["provider_error"] = provider_error
         if provider_observation is not None:
             record["provider_observation"] = provider_observation
+        if invalid_response_artifact is not None:
+            record["invalid_response_artifact"] = invalid_response_artifact
         atomic_write_text(
             path, json.dumps(record, sort_keys=True, separators=(",", ":"))
         )

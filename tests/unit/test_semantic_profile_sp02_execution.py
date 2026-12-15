@@ -301,6 +301,12 @@ def test_sp02_executor_rejects_truncation_and_context_overflow(
     with pytest.raises(SemanticProfileInvalidOutput, match="output limit"):
         _execute(_task_spec(), generator, store)
     assert store.load_attempt(1)["status"] == "incomplete_output"
+    invalid_response = store.load_invalid_response_for_attempt(1)
+    assert invalid_response["response"]["content"] == "{}"
+    assert invalid_response["validation_diagnostics"][0]["type"] == (
+        "SemanticEnrichmentOutputTruncatedError"
+    )
+    assert store.count_completed() == 0
 
     with pytest.raises(SemanticProfileContextBudgetExceeded):
         _execute(
@@ -360,8 +366,60 @@ def test_sp02_executor_requires_identity_and_rejects_malformed_json(
     )
     with pytest.raises(SemanticProfileInvalidOutput):
         _execute(_task_spec(), malformed, store)
-    assert store.load_attempt(1)["status"] == "invalid_output"
-    assert "not-json" not in json.dumps(store.load_attempt(1))
+    attempt = store.load_attempt(1)
+    assert attempt["status"] == "invalid_output"
+    assert "not-json" not in json.dumps(attempt)
+    retained = store.load_invalid_response_for_attempt(1)
+    assert retained["response"]["content"] == "{not-json"
+    assert "Expecting property name" in retained["validation_diagnostics"][0]["message"]
+    assert store.count_completed() == 0
+
+
+def test_sp02_invalid_semantic_response_is_private_and_never_a_checkpoint(
+    tmp_path: Path,
+) -> None:
+    invalid_response = tasks.DocumentTopicPartitionResponseV2(
+        schema_version=tasks.DOCUMENT_TOPIC_PARTITION_CONTRACT,
+        partition_id="part_2",
+        observations=_empty_task_inventory(),
+    )
+    generated = GeneratorResponse(
+        content=invalid_response.model_dump_json(),
+        usage={"completion_tokens": 7, "prompt_tokens": 31},
+        finish_reason="stop",
+        http_status=200,
+    )
+    store = _EnrichmentCheckpointStore(tmp_path, scope_hash="scope-invalid-body")
+    with pytest.raises(SemanticProfileInvalidOutput):
+        _execute(_task_spec(), _ScriptedGenerator([generated]), store)
+
+    attempt = store.load_attempt(1)
+    assert attempt["status"] == "invalid_output"
+    assert attempt["validation_errors"] == [{"type": "ValueError"}]
+    assert store.count_completed() == 0
+    assert store.load(attempt["call_key"]) is None
+    artifact = store.load_invalid_response_for_attempt(1)
+    assert artifact["response"]["content"] == generated.content
+    assert artifact["response"]["usage"] == {
+        "completion_tokens": 7,
+        "prompt_tokens": 31,
+    }
+    assert artifact["validation_diagnostics"] == [
+        {
+            "type": "ValueError",
+            "location": [],
+            "message": "SP02 response task identity differs from the request",
+        }
+    ]
+    artifact_path = store.root / attempt["invalid_response_artifact"]["path"]
+    assert stat.S_IMODE(artifact_path.stat().st_mode) == 0o600
+    assert stat.S_IMODE(artifact_path.parent.stat().st_mode) == 0o700
+
+    retry = _ScriptedGenerator([_valid_response()])
+    result = _execute(_task_spec(), retry, store)
+    assert result.observation.submitted is True
+    assert retry.requests
+    assert store.count_completed() == 1
 
 
 def test_sp02_executor_cancellation_and_provider_budget_are_pre_submission(
