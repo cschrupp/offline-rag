@@ -360,7 +360,7 @@ The exact partition counts are therefore `P/T=3/9` for fixed and `13/30` for ada
 | Navigation | 16 | 32 |
 | Terminology | `T=9` | `3T=90` |
 | **Overall maximum provider submissions** | **37** | **172** |
-| **Maximum reserved completion tokens at those ceilings** | **192,512** | **1,155,440** |
+| **Maximum reserved completion tokens at those ceilings** | **192,512** | **1,085,440** |
 
 All provider turns, including tool-request turns, count against the stage and overall submission ceilings. There are no implicit retries. Output-dependent rollups are capped at eight in either arm; discovery synthesis and navigation remain subject to the ceilings above. These are hard maxima, not expected call counts or predicted output volume. The only initial deterministic task submissions are the measured discovery and terminology partitions; actual navigation, rollup, synthesis, tool use, and completion workload depends on model outputs. A failed or interrupted attempt remains charged under the existing immutable checkpoint configuration. The fixed and adaptive arms have separate run IDs and checkpoint scopes, with the same source, seed, model, tokenizer, prompt set, output reservations and safety margin; only the declared interaction strategy and corresponding tool contract/directory differ.
 
