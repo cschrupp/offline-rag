@@ -396,6 +396,59 @@ def test_navigation_source_row_is_distinct_from_cross_partition_destination() ->
     )
 
 
+def test_navigation_rejects_label_combined_across_separate_source_cells() -> None:
+    parsed = _parsed(
+        [
+            (ContentType.HEADING, "Contents", ["Front Matter"], 1),
+            (ContentType.TABLE, "| 1.0 | Overview ........ 7 |", ["Contents"], 1),
+        ]
+    )
+    structure = StructuralListCandidateV1(
+        kind="table_of_contents",
+        heading_block_id="block_0",
+        content_block_ids=["block_1"],
+        status="candidate",
+    )
+    rows = extract_structural_rows(parsed, [structure]).rows
+    cues, bindings = _navigation_row_bindings(rows)
+
+    combined_label = NavigationTaskResponseV2(
+        schema_version="semantic-source-navigation-task-response-v2",
+        section_descriptions=[],
+        omitted_section_descriptions=[],
+        source_navigation_references=[
+            SourceNavigationReferenceV2(
+                source_row_candidate_id=cues[0].row_candidate_id,
+                label="1.0 Overview",
+                printed_page_label=None,
+            )
+        ],
+    )
+    with pytest.raises(ValueError, match="label is not present in its source row"):
+        validate_navigation_response_bindings(
+            combined_label,
+            expected_section_candidate_ids=set(),
+            source_rows=rows,
+            row_candidate_id_to_row_id=bindings,
+        )
+
+    heading_only_label = combined_label.model_copy(
+        update={
+            "source_navigation_references": [
+                combined_label.source_navigation_references[0].model_copy(
+                    update={"label": "Overview"}
+                )
+            ]
+        }
+    )
+    validate_navigation_response_bindings(
+        heading_only_label,
+        expected_section_candidate_ids=set(),
+        source_rows=rows,
+        row_candidate_id_to_row_id=bindings,
+    )
+
+
 def test_navigation_ambiguous_unresolved_and_printed_physical_pages() -> None:
     parsed = _parsed(
         [

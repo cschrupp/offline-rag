@@ -482,3 +482,11 @@ The existing offline deterministic planning assessment remains a feasibility est
 ### Private diagnostic identity
 
 The separate diagnostic run is `sp02-g1-c1-c2-bounded-qwen4-v2`, configuration SHA-256 `bfda441d6530fd2aae547fd197c16e0e01f66e1ad72098dfcb5fa3c41ec6535f`, with one charged attempt and terminal state `stopped_on_first_material_failure`. Its source, runtime, and tokenizer identities match the accepted preflight; independent GGUF byte verification remains unavailable. The exact request, response, invalid-output artifact, and outcome remain in the existing private checkpoint mechanism; no source-derived body is copied into repository evidence.
+
+### Independent navigation diagnosis — prompt ambiguity confirmed
+
+The retained D4 response and the exact row in its request were compared in private. The row is a flattened table entry with section number and heading in separate cells. The model emitted `1.0 Overview`, which joins text from those separate cells; that combined label is not a contiguous substring of the selected raw row. The heading text by itself is present as a contiguous substring. This confirms an instruction-ambiguity failure, not a wrong-row citation or a case-only mismatch. The original D4 response and request remain unchanged, and the canonical literal validator remains strict.
+
+For a future, separately authorized navigation request, add this one clarification to the stage instruction: **“Each label must be an exact contiguous substring of the selected raw source row; do not concatenate text from separate columns or cells. If no faithful label is contiguous in that row, omit that reference.”** The existing caller supplies `instructions_by_stage`; there is no canonical prompt constant to update. This changes the prompt identity and must use a new immutable run configuration. It does not authorize another navigation submission.
+
+A provider-free regression now uses a synthetic row with separate number and heading cells and the retained output label `1.0 Overview`. It confirms the unchanged validator rejects the combined label while accepting the exact heading substring. No fuzzy matching, normalization, silent repair, or source-derived row text was added to the test.
