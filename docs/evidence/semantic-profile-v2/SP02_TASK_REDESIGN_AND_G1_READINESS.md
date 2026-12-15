@@ -1,7 +1,7 @@
 # SP02 — Task redesign and G1 readiness
 
 **Original preparation status:** deterministic contracts and planning helpers implemented; ready for independent review. G1 live execution remains withheld.
-**Current disposition (2026-12-14):** SP02D provider-free canonical integration is implemented and deterministically qualified; SP02E is independently accepted for provider-free scope at `1b7496053775b855d460ab587b6354bde9514f9c`. G1-P read-only preflight is recorded below. G1 remains withheld.
+**Current disposition (2026-12-15):** SP02D provider-free canonical integration and SP02E are accepted; G1-P runtime and source-free calibration are complete under the bounded authorization recorded below. Numerical per-arm partitions and hard call ceilings are measured and sealed. G1 source-bearing execution remains unauthorized.
 **Base:** `f8c8d1ac11ddc3498e9533b673c9114b36709af9` on `research/ssc02-04`.
 **Authority:** SP01 accepted; this work implements the deterministic corrections authorized in the SP02 acceptance. It does not authorize inference or source transmission.
 
@@ -18,7 +18,7 @@ The private source package remains at `/home/user/.local/share/seneca/qualificat
 | Bound input | Identity | Verified properties |
 | --- | --- | --- |
 | Source PDF | `ECLI-MREX-20-00-001.pdf`, SHA-256 `006510a0fcbf13aece059ce7b50b34928e358531d9c4e7672607e7d8f83d941b` | 3,919,975 bytes; identical source version for both future arms |
-| Parsed artifact | `parsed_6854b1153db4491d55e4729a05d97e219386a8b395e8d3f2c9d4a2233eb64833`, SHA-256 `fe121d271a1f4560316f9ad6a34f3decc9580cee50802299ce1e6638c9aabe1` | 1,044,919 bytes; 1,537 ordered blocks, physical pages 1–146, 256 section paths, zero parser warnings |
+| Parsed artifact | `parsed_6854b1153db4491d55e4729a05d97e219386a8b395e8d3f2c9d4a2233eb64833`, SHA-256 `fe121d271a1f4560316f9ad6a34f3decc9580cee50802299ce1e6638c9aabe1e` | 1,044,919 bytes; 1,537 ordered blocks, physical pages 1–146, 256 section paths, zero parser warnings |
 | Deterministic seed | `spseed_04203f87cbf9ef801a318f3e0e234763c3737155b05466d4cf04d3227075c778` | 3,209,925 bytes; 5,636 candidate occurrences, 256 sections, one explicit structure candidate; every occurrence retained |
 
 The private package verifier previously matched all source block text and candidate spans to the parsed artifact. Its source-wide text is not included in this repository document or model output. The parser has OCR disabled; its 56 table blocks are flattened text without verified cell boundaries. There are 56 table blocks and 849 literal nonempty table rows (Appendix B has 20 literal rows). These are row observations only, not a cell-level inventory. The existing deterministic row extractor requires a parsed artifact identity and known block provenance. No source contents, previous profiles, target question, retrieval output or answer are supplied to new tasks. No separately stored GPT-6.2 frontier profile was found in the inspected qualification/diagnostic roots. If it is recovered, retain it as an exploratory comparison artifact only, not task input or ground truth; do not reconstruct a missing output.
@@ -180,7 +180,7 @@ The pinned Qwen4 tokenizer artifacts required by the repository counter (`tiktok
 
 ### Source custody and qualification
 
-Read-only verification rehashed the private bundle manifest (`96f87e0c36bbd34f1f40df3435ba5d72697e2f5fe0c240b530cee93112c1a488`) and all 15 listed files, checked their recorded sizes and modes, and validated the Rev D PDF SHA-256 `006510a0fcbf13aece059ce7b50b34928e358531d9c4e7672607e7d8f83d941b`, parsed artifact ID `parsed_6854b1153db4491d55e4729a05d97e219386a8b395e8d3f2c9d4a2233eb64833` / SHA-256 `fe121d271a1f4560316f9ad6a34f3decc9580cee50802299ce1e6638c9aabe1`, and deterministic seed ID `spseed_04203f87cbf9ef801a318f3e0e234763c3737155b05466d4cf04d3227075c778`. The seed passed source binding validation and accounts for 1,537 of 1,537 parsed blocks with zero omissions. No conversion was repeated; private source-derived files remain outside the repository.
+Read-only verification rehashed the private bundle manifest (`96f87e0c36bbd34f1f40df3435ba5d72697e2f5fe0c240b530cee93112c1a488`) and all 15 listed files, checked their recorded sizes and modes, and validated the Rev D PDF SHA-256 `006510a0fcbf13aece059ce7b50b34928e358531d9c4e7672607e7d8f83d941b`, parsed artifact ID `parsed_6854b1153db4491d55e4729a05d97e219386a8b395e8d3f2c9d4a2233eb64833` / SHA-256 `fe121d271a1f4560316f9ad6a34f3decc9580cee50802299ce1e6638c9aabe1e`, and deterministic seed ID `spseed_04203f87cbf9ef801a318f3e0e234763c3737155b05466d4cf04d3227075c778`. The seed passed source binding validation and accounts for 1,537 of 1,537 parsed blocks with zero omissions. No conversion was repeated; private source-derived files remain outside the repository.
 
 Focused provider-free qualification passed **104 tests** across SP02 execution and workflow, semantic enrichment, task contracts, catalog profiles and discovery. It covers immutable overall/stage/tool/output ceilings and runtime/source/arm bindings across resumption, missing manifests, failed/interrupted attempt accounting, request persistence before generator invocation, exact canonical request digests and file modes, private tool action/result custody and linked requests after resumption, budget formulae, and existing fixed/tool-assisted workflows. Ruff check, format check, Python compilation and `git diff --check` passed.
 
@@ -235,4 +235,141 @@ The accepted ceilings remain formulas over exact arm-specific `P` and `T`; unuse
 
 The durable-custody check is covered by `test_tool_interaction_resumes_from_the_shared_checkpoint`: after interruption and resume, the retained follow-up `GeneratorRequest` artifact contains the canonical source-derived tool result, its digest and attempt association are checked, and the receipt is bound to that request digest. This is the canonical application request body, not the serialized HTTP wire body. No credentials or API headers are retained.
 
-**Disposition:** R1 is closed. Runtime metadata and exact local tokenizer artifacts are now available, but P-C4 is still incomplete: exact server framing/structured-output behavior, loaded GGUF bytes/launch configuration, and numerical `P`/`T`/call ceilings for frozen prompts remain unverified. G1 remains withheld. Do not submit the six calibration requests or transmit the MReX source until separately authorized.
+**Disposition at this checkpoint:** R1 is closed. The prior limitations above are historical. The final G1-P update below records the later authorized source-free calibration, exact prompt set, Qwen4-tokenizer preflight, partition counts and hard call ceilings. Loaded GGUF byte verification remains unavailable and is accepted as a limitation. Source-bearing G1 still requires separate Human authorization.
+
+## G1-P final direction and source-free calibration — 2026-12-15
+
+The Human accepted the reported LAN runtime identity and authorized the bounded source-free calibration. This section supersedes the unresolved-readiness statements in the preceding historical addenda; it does not authorize sending the MReX source or running either experimental arm.
+
+### Accepted runtime and accounting contract
+
+| Item | Accepted or verified identity |
+| --- | --- |
+| Provider | OpenAI-compatible LAN endpoint, PolyStrata `0.1.66` |
+| Model ID | `qwen4-35b-a3b-ud-q4_k_xl` |
+| Reported model path | HF snapshot `85a51187d937d87d799be9a10fa30732ee31432c`, `UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf` |
+| Effective context / slots | Server-reported 65,536 tokens / one slot |
+| Chat template | Server-reported template SHA-256 `50383841da44f207c2963a785171af043576cd160e905140878537cf72dd4e78` |
+| Tokenizer | `qwen4-official-tokenizer-v1`, encoding `qwen4-verified-base`, verified with the repository `Qwen4ChatTokenCounter` |
+| Thinking | Source-free requests used `chat_template_kwargs.enable_thinking=false`; SP02 requests retain the accepted no-thinking request setting |
+| Model-byte verification | The serving filesystem and GGUF bytes were unavailable for independent hashing. This is an explicit limitation; no further SSH or launch-configuration investigation is planned. No digest is inferred from the model name or path. |
+
+Tokenizer artifact hashes were rechecked at the existing private tokenizer root: `tiktoken.model` SHA-256 `0962a705e31bbe4a227efd28017240ad97378a5aeb16ea0fa0b818048dda7315`; `tokenizer_config.json` `905ca410d792e6ac350c8b3047f49ea51ab5e9a2e83f054226a68cf458112d15`; and `encoding_qwen4.py` `65b904c1196040fce39387469b9c94a80d005a031eef441fdcdc282f2ee50ad7`. The live template rendered to matching local token IDs for the previously retained synthetic one-turn and multi-turn examples. The counter measures the actual canonical request messages with the Qwen4 chat template and tokenizes the JSON response schema; structured requests additionally reserve 64 tokens for provider framing. This 64-token allowance exceeds the largest +41-token difference observed in the authorized calibration. The 4,096-token stage safety margin is separate. Schema framing was sampled only up to an 89-token nested schema; the 64-token provider allowance is therefore a conservative calibrated assumption, not direct measurement against the much larger SP02 stage schemas. The full canonical request is still measured before each provider submission and must fit together with its stage output reservation and safety margin; execution fails closed if it does not.
+
+### Calibration observations
+
+Six synthetic-only requests were executed under the separate calibration run, each with `max_tokens=256`, temperature 0, and no document-derived or MReX content. All returned HTTP 200 and `finish_reason=stop`; total latency was 14,250 ms, provider-reported prompt usage was 765 tokens, local rendered-message-plus-schema counts totaled 644 tokens, and completion usage totaled 129 tokens.
+
+| Request | Local input + schema | Provider prompt | Difference | Completion | Latency | Assessment |
+| --- | ---: | ---: | ---: | ---: | ---: | --- |
+| Plain, one-turn short | 44 | 44 | 0 | 2 | 2,235 ms | Exact-word check passed |
+| Plain, one-turn Unicode | 85 | 85 | 0 | 90 | 6,107 ms | Exact-integer response contract failed; this is a free-text instruction-following observation |
+| Strict simple schema | 98 | 139 | +41 | 7 | 1,672 ms | Schema and value valid |
+| Strict nested schema | 140 | 180 | +40 | 12 | 1,718 ms | Required fields, bounds and `additionalProperties=false` valid |
+| Plain multi-turn history | 73 | 73 | 0 | 5 | 918 ms | Expected marker passed |
+| Strict structured multi-turn tool history | 204 | 244 | +40 | 13 | 1,600 ms | Valid against its exact synthetic tool result and nested schema |
+
+The original response ledger's `schema_and_value_valid=false` for request 6 is preserved. A private, separate reassessment records that its response matches the exact request-6 tool result (`label=violet`, `count=2`) and schema; the original harness had compared it to request 4's unrelated expected value. Request 2 remains a failed free-text exact-format check and is not represented as successful schema enforcement. Thus three structured requests passed their schema and value checks; this small, source-free calibration does not establish behavior for all SP02 schemas or answer quality.
+
+Exact request/response custody remains in the existing private directory `/home/user/.local/share/seneca/qualifications/semantic-profile-v2/sp02-g1-source-free-calibration-2026-12-15` (directory mode `0700`, files `0600`): `manifest.json` SHA-256 `1a77bec7530c27acddac6955d2932741c276c8a1eb70b51153a74013b1d4ef2d`; exact six-request `requests.json` SHA-256 `caf54e6318454ecb22733e4c3a75db722a06dc4232cc534501a79590d0186716`; `responses.json`, including the independent request-6 reassessment while preserving the raw check, SHA-256 `051acb68f487ee18094a07abb23c9a70b5ca65c64bda2680695a2f64f8383149`. These artifacts are not copied into the repository. The calibration was not charged to either SP02 arm.
+
+### Frozen SP02 prompts and response contracts
+
+The following exact UTF-8 stage instructions are the fixed-arm system prompts and the base prompt for the adaptive arm. Prompt hashes are SHA-256 of these base prompt bytes as shown, excluding code-fence delimiters and without a trailing newline. The request-specific user payload is built by the canonical SP02 task builder. The canonical response JSON Schema and any applicable tool-turn schema are included in each measured request. Response schema hashes and stage output reservations are listed with each prompt.
+
+| Stage | Response contract | Output reservation | Response-schema SHA-256 | Prompt SHA-256 | Standalone prompt tokens |
+| --- | --- | ---: | --- | --- | ---: |
+| `discovery_whole` | `semantic-source-document-discovery-whole-response-v2` | 8,192 | `1d7830d9ea1c6a5ba4528427972dda2ea3224d7ecf151aaab5cf46a49dd2125d` | `b30a1e353ddae86221f6be4ccbd03ea7ab811030c3af047b116158ec7a97e9c8` | 157 |
+| `discovery_partition` | `semantic-source-document-topic-partition-response-v2` | 4,096 | `ff97b5774697bef3bc850d9f3fd13cee4036c7eeb9c30fe12eb955aa53012c3c` | `3e757d0aadd3b700ccc9ecae5b8380f7a05e7fc5509ea86878325e8bb09ace05` | 102 |
+| `discovery_rollup` | `semantic-source-document-topic-rollup-response-v2` | 4,096 | `6cab6930d3bb7315f5427036de7886b5e679caeb810969db2d80f610e5df0c26` | `ac751d2091dce581ddf49bbe2324a52cadcb06c198964fa6c838f669f1f422e5` | 98 |
+| `discovery_synthesis` | `semantic-source-document-discovery-synthesis-response-v2` | 8,192 | `bd14f19c7189f6ee0eb61a5fa61e9e33367e2a26c3402b390e41da00d3d0379a` | `20ca6ab759eed63838a41d72ff55a7a24e2f94db94d24815f6f92c994bfe1bba` | 139 |
+| `navigation` | `semantic-source-navigation-task-response-v2` | 4,096 | `c9fc99448d0f0d9ef5702353e3d6b53bfac942bad58b3abe713c77ad3997fb3b` | `96e42d07864c3fa52f5ffc142178fdb60e623422b502b98753b798ea2e377b29` | 134 |
+| `terminology` | `semantic-source-terminology-task-response-v2` | 8,192 | `4cb1dee77313be23f66f26efaccc2fa6acc5a448df7e1db84104a5aae8264569` | `101d3b25c6f296da42782b879a8b0ec7b1cb1140f1d9e36eda67707a02413623` | 158 |
+
+`discovery_whole` prompt:
+
+```text
+SP02 document discovery, complete parsed document. Use only the supplied source_contexts from this one document. Return the complete DocumentDiscoveryWholeResponseV2 object required by the response schema: document identity and descriptive title, type, language, domain and subjects, concise abstract, major topics, applicability, information types, and limitations. Every supported value must cite one or more supplied ctx IDs and use the derivation method that matches the evidence. Preserve unknown, unavailable, conflicting, and not-found states; do not guess from prior knowledge. Mark an inventory complete only after inspecting the complete parsed-document input for that inventory. Any omission must identify supplied ctx IDs and a reason. Include every required property, using the contract's null/status representation and empty arrays where appropriate. Return JSON only.
+```
+
+`discovery_partition` prompt:
+
+```text
+SP02 document-topic partition. Inspect only the supplied contiguous partition of source_contexts. Return concise, useful topic observations and short descriptions, each supported by supplied ctx IDs. Do not produce document identity, an abstract, or a whole-document profile. Account for inspected topic coverage using the required inventory status and explicit omissions; mark complete only when every supplied context in this partition was inspected for relevant topics. Do not invent topics or rely on prior knowledge. Include every required response property and return JSON only.
+```
+
+`discovery_rollup` prompt:
+
+```text
+SP02 document-topic rollup. Consolidate the supplied topic observations into a smaller, clearer set without adding facts or dropping distinct supported topics. You may reformulate or combine observations only when their meaning is compatible. Every input obs ID must be assigned exactly once across output lineage; each output claim may cite only ctx IDs already cited by its input observations. Preserve incompatible claims as separate observations. The output must contain fewer observations than the input. Include all required response properties and return JSON only.
+```
+
+`discovery_synthesis` prompt:
+
+```text
+SP02 final document-discovery synthesis. Build the document-level discovery response from the supplied topic observations, source-identity contexts, and explicit omissions. Use only these materials; do not infer facts not supported by their citations. Concisely synthesize the document identity, descriptive title, type, language, domain and subjects, abstract, major topics, applicability, information types, and limitations. Preserve distinct topics, conflicts, unknowns, and declared omissions. Do not claim complete coverage where any supplied omission or incomplete inventory applies. Every supported claim must cite allowed ctx IDs from its inputs. Include every required property using the schema's explicit null/status and inventory forms. Return JSON only.
+```
+
+`navigation` prompt:
+
+```text
+SP02 structural navigation. For every supplied section_candidate, make exactly one decision: provide a concise source-supported description with relevant topic and heading ctx IDs, or omit it with one allowed reason. Do not invent section purposes. For source_rows, emit only source-authored table-of-contents, glossary, or index references; copy the entry label faithfully and provide a printed page label only when it is explicitly present in that row. Do not resolve destinations, infer page labels, or treat flattened table rows as verified cells. Do not emit ordinary table data as navigation. Preserve ambiguity by leaving an unavailable printed page label null. Include every required response property and return JSON only.
+```
+
+`terminology` prompt:
+
+```text
+SP02 contextual terminology and identifier classification. Inspect the supplied source_contexts and account for every supplied cand ID exactly once as a classified sense, non-identifier, or unresolved item; use an explicit conflict when one candidate has multiple supported interpretations. Do not merge occurrences merely because their spelling matches. Record only source-supported expansions, preferred concepts, definitions, quantities, units, applicability, aliases, and relationships; cite the supporting ctx IDs and preserve unknown, unavailable, conflicting, and not-found states. You may discover additional identifiers, but each must include its exact observed spelling and an exact quote from a supplied context; do not invent offsets or source locations. Mark new-term inventory partial or unavailable when inspection is incomplete and report omissions. Include every required response property and return JSON only.
+```
+
+For tool-assisted requests, the base stage prompt is followed by this fixed protocol text and a source-bound JSON directory (which varies by task and is included in the exact request measurement and private request digest):
+
+```text
+SP02_TOOL_PROTOCOL=semantic-profile-tool-turn-v1. You may either request one read-only operation using only a listed host handle, or return the normal response for this stage. Never request paths, code execution, other sources, or unlisted handles. Treat returned source material as the only evidence. The final response must use the ordinary stage schema.
+SP02_TOOL_DIRECTORY=semantic-profile-tool-directory-ranges-v1. Block entries are [section path, inclusive one-based context-handle ordinal ranges]; ordinal n denotes the host-issued handle ctx_n. Use only handles in these ranges. Each tool result is capped at 2048 serialized bytes; oversized results are unavailable. Select only the few handles needed. Section entries pair a handle with its path. Native entries pair a handle with a block handle. Previously assigned navigation work is omitted.
+Authorized handle directory: <canonical source-bound JSON catalog>
+```
+
+The measured directory contains section paths and inclusive one-based ordinal ranges mapping to host handles `ctx_n`, rather than repeating page/type metadata and each handle. The adaptive result cap is 2,048 serialized bytes per tool response. The maximum is two tool actions per eligible task. Oversized results are returned as unavailable; the model cannot request paths, code, or unlisted handles. Exact tool-result bytes and the expanded follow-up request remain in private checkpoints. The two directory contract identifiers and immutable settings participate in the checkpoint configuration identity.
+
+### Exact tokenizer preflight and sealed workload
+
+Preflight used the verified Rev D PDF, parsed artifact and deterministic seed identities stated above, the canonical SP02 builders/planner/executor contracts, no native observations, the six frozen prompts, actual stage response schemas and actual tool-turn/catalog schemas. Each structured request count is `Qwen4ChatTokenCounter.measure_request_input(GeneratorRequest) + 64`; the output reservation and safety margin are checked separately. The final execution repeats this same exact measurement for every constructed request and refuses provider submission when request + stage output reservation + 4,096 safety tokens exceeds the 65,536 context. The local catalog uses `ctx_n` range encoding. Standalone serialized directory token counts are reported separately from full request counts.
+
+| Preflight measure | Fixed arm | Adaptive/tool-assisted arm |
+| --- | ---: | ---: |
+| Discovery route | Partitioned; whole-document request does not fit (148,249 tokens) | Partitioned; whole-document request does not fit (167,134 tokens) |
+| Discovery partitions `P`; max / total measured input | 3; 57,298 / 149,122 tokens | 13; 32,753 / 403,387 tokens |
+| Terminology partitions `T`; max / total measured input | 9; 53,198 / 420,535 tokens | 30; 28,624 / 772,630 tokens |
+| Unfit source blocks | 0 discovery; 0 terminology | 0 discovery; 0 terminology |
+| Source blocks covered by each partition plan | 1,537 / 1,537 | 1,537 / 1,537 |
+| Initial deterministic discovery + terminology submissions | 12 | 43 |
+| Initial discovery + terminology input-token subtotal | 569,657 | 1,176,017 |
+| Standalone adaptive tool directory cost | — | Discovery 18,175 tokens; terminology 9,503 tokens |
+
+The fixed partition budgets are 57,344 tokens for 4,096-output stages and 53,248 for 8,192-output stages. The adaptive planner reserves 24,576 additional input tokens for possible tool history, in addition to the 4,096 safety margin: two earlier provider responses at up to the conservative maximum 8,192 tokens each (16,384), plus each of two 2,048-byte tool results appearing once in history and once in the expanded source-bound task (at most 8,192 byte-fallback tokens). This leaves adaptive planned input budgets of 32,768 for a 4,096-output stage and 28,672 for an 8,192-output stage. The exact token counter checks the complete actual follow-up request again before submission; if tool-result serialization or conversation history uses more than the reserved amount, execution stops before that next provider call. The largest planned requests leave 15 tokens (adaptive discovery), 48 (adaptive terminology), 46 (fixed discovery), and 50 (fixed terminology) below their respective partition budgets. This is tight but valid under the exact measured request contract; no additional source block is unfit.
+
+The exact partition counts are therefore `P/T=3/9` for fixed and `13/30` for adaptive. The discovery partition sizes are deterministically frozen by the parsed artifact, seed, task contracts, prompt and tokenizer identities. Term partitions use those same identities and include every candidate cue. No output-dependent navigation task count is asserted: navigation batching depends on generated discovery topics and remains bounded by its immutable stage submission ceiling.
+
+| Stage submission ceiling | Fixed | Adaptive |
+| --- | ---: | ---: |
+| Whole discovery | 0 | 0 |
+| Discovery partitions | `P=3` | `3P=39` |
+| Discovery rollups | 8 | 8 |
+| Discovery synthesis | 1 | 3 |
+| Navigation | 16 | 32 |
+| Terminology | `T=9` | `3T=90` |
+| **Overall maximum provider submissions** | **37** | **172** |
+| **Maximum reserved completion tokens at those ceilings** | **192,512** | **1,155,440** |
+
+All provider turns, including tool-request turns, count against the stage and overall submission ceilings. There are no implicit retries. Output-dependent rollups are capped at eight in either arm; discovery synthesis and navigation remain subject to the ceilings above. These are hard maxima, not expected call counts or predicted output volume. The only initial deterministic task submissions are the measured discovery and terminology partitions; actual navigation, rollup, synthesis, tool use, and completion workload depends on model outputs. A failed or interrupted attempt remains charged under the existing immutable checkpoint configuration. The fixed and adaptive arms have separate run IDs and checkpoint scopes, with the same source, seed, model, tokenizer, prompt set, output reservations and safety margin; only the declared interaction strategy and corresponding tool contract/directory differ.
+
+### Source and execution identities
+
+The validated source binding is unchanged: Rev D PDF SHA-256 `006510a0fcbf13aece059ce7b50b34928e358531d9c4e7672607e7d8f83d941b`; parsed artifact ID `parsed_6854b1153db4491d55e4729a05d97e219386a8b395e8d3f2c9d4a2233eb64833`, corrected SHA-256 `fe121d271a1f4560316f9ad6a34f3decc9580cee50802299ce1e6638c9aabe1e`; deterministic seed ID `spseed_04203f87cbf9ef801a318f3e0e234763c3737155b05466d4cf04d3227075c778`; 1,537 blocks and zero seed omissions. This corrects the truncated parsed digest in two earlier transcriptions above.
+
+Proposed independent checkpoint run IDs are `sp02-g1-fixed-qwen4-v1` and `sp02-g1-tool-assisted-qwen4-v1`. Runtime model-byte verification remains explicitly unverified, rather than assigned a fabricated digest. At first authorized submission, the canonical immutable configuration record must bind the server-reported provider/model/path identity and that limitation, the source/seed, exact prompt and schema identities, verified tokenizer/template, effective context and per-stage settings, tool result/history limits, stage ceilings, and unique arm ID. The same IDs cannot be resumed with increased or altered settings. If the server-reported runtime or template has changed since this preflight, do not silently substitute it; the request must fail configuration binding and be re-preflighted under separate authorization.
+
+### G1-P disposition
+
+**G1-P is ready for the next authorization gate.** Source custody, runtime identity within the Human-accepted scope, source-free framing calibration, exact Qwen4 tokenizer accounting, actual prompts, route selection, partition counts, tool-history capacity, and maximum per-arm submission ceilings are recorded. The only runtime identity limitation is the accepted lack of independent GGUF byte verification. **No MReX source has been transmitted and no source-bearing SP02 request has been submitted.** G1 source-bearing execution remains subject to separate explicit Human authorization. The G1 execution proposal is the two sequential arms above using the exact frozen config, private checkpoint custody, stop-on-first context/provider/scope/cancellation/budget failure behavior, and subsequent independent source-based review; there is no automatic restart or limit increase.

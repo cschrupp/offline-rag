@@ -154,6 +154,8 @@ def _settings(
     effective_context_tokens: int = 32_000,
     cancelled=None,
     maximum_tool_calls_per_task: int = 2,
+    maximum_tool_result_bytes: int = 96_000,
+    adaptive_tool_history_reservation_tokens: int = 0,
     measure_input_tokens=_measure,
 ) -> SemanticProfileWorkflowSettings:
     stages = (
@@ -190,6 +192,10 @@ def _settings(
         measure_input_tokens=measure_input_tokens,
         cancelled=cancelled,
         maximum_tool_calls_per_task=maximum_tool_calls_per_task,
+        maximum_tool_result_bytes=maximum_tool_result_bytes,
+        adaptive_tool_history_reservation_tokens=(
+            adaptive_tool_history_reservation_tokens
+        ),
         stage_call_ceilings=stage_call_ceilings,
     )
 
@@ -263,6 +269,51 @@ def test_fixed_and_tool_assisted_workflows_materialize_isolated_profiles(
     assert "ctx_2" in {
         context.context_id
         for context in assisted.task_results[0].task_input.source_contexts
+    }
+
+
+def test_tool_directory_compacts_context_handles_into_exact_ranges() -> None:
+    parsed = _parsed_document("Synthetic structural content for range binding.")
+    template = parsed.blocks[0]
+    block_specs = (
+        ("block-a1", ["Section A"]),
+        ("block-a2", ["Section A"]),
+        ("block-b1", ["Section B"]),
+        ("block-a3", ["Section A"]),
+    )
+    blocks = [
+        template.model_copy(
+            update={"id": block_id, "order": ordinal, "section_path": path}
+        )
+        for ordinal, (block_id, path) in enumerate(block_specs)
+    ]
+    parsed = parsed.model_copy(update={"blocks": blocks})
+    contexts, bindings = tasks.create_task_contexts(parsed)
+    source = _build_tool_source(
+        parsed,
+        "a" * 64,
+        sidecar=None,
+        section_requests=[],
+        term_cues=[],
+        row_cues=[],
+        prepared_contexts=(contexts, bindings),
+    )
+
+    assert source.block_directory == [
+        [["Section A"], [[1, 2], [4, 4]]],
+        [["Section B"], [[3, 3]]],
+    ]
+    expanded_handles = {
+        tuple(path): [
+            f"ctx_{ordinal}"
+            for start, end in ranges
+            for ordinal in range(start, end + 1)
+        ]
+        for path, ranges in source.block_directory
+    }
+    assert expanded_handles == {
+        ("Section A",): ["ctx_1", "ctx_2", "ctx_4"],
+        ("Section B",): ["ctx_3"],
     }
 
 
@@ -398,6 +449,43 @@ def test_tool_contract_rejects_unknown_operations_handles_and_extra_fields(
     schema = request_model.model_json_schema()
     assert schema["additionalProperties"] is False
     assert "command" not in json.dumps(schema)
+
+
+def test_tool_instructions_pin_compact_directory_and_result_byte_limit(
+    tmp_path: Path,
+) -> None:
+    parsed = _parsed_document("NMR instrument context.")
+    parsed_sha256, seed, _ = _workflow_responses(parsed)
+    source = _build_tool_source(parsed, parsed_sha256, sidecar=None)
+    settings = _settings(
+        tmp_path,
+        arm="bounded-tool-instructions-arm",
+        generator=_WorkflowGenerator({}),
+        maximum_tool_result_bytes=2_048,
+        adaptive_tool_history_reservation_tokens=24_576,
+    )
+    runner = _ArmRunner(
+        settings,
+        strategy="tool_assisted",
+        parsed=parsed,
+        parsed_sha256=parsed_sha256,
+        seed=seed,
+        sidecar=None,
+    )
+    task_input = tasks.DocumentDiscoveryWholeTaskInputV2(
+        schema_version=tasks.DOCUMENT_DISCOVERY_WHOLE_INPUT_CONTRACT,
+        coverage_scope="complete_parsed_document",
+        source_contexts=list(source.contexts),
+    )
+
+    instructions = runner._tool_instructions(
+        "discovery_whole", source, _actions_for_task(task_input, source)
+    )
+
+    assert "semantic-profile-tool-directory-ranges-v1" in instructions
+    assert "inclusive one-based context-handle ordinal ranges" in instructions
+    assert "capped at 2048 serialized bytes" in instructions
+    assert "oversized results are unavailable" in instructions
 
 
 def test_rollup_uses_canonical_response_without_inapplicable_tools(
@@ -818,6 +906,21 @@ def test_checkpoint_run_rejects_increased_or_changed_stage_limits_on_resume(
         )
     assert changed_tool_limit_generator.requests == []
 
+    changed_history_reservation_generator = _WorkflowGenerator(responses)
+    with pytest.raises(ValueError, match="configuration mismatch"):
+        run_semantic_profile_experiment(
+            parsed,
+            parsed_sha256=parsed_sha256,
+            seed=seed,
+            settings=replace(
+                initial_settings,
+                generator=changed_history_reservation_generator,
+                adaptive_tool_history_reservation_tokens=1,
+            ),
+            strategy="fixed",
+        )
+    assert changed_history_reservation_generator.requests == []
+
     configuration_path.unlink()
     missing_manifest_generator = _WorkflowGenerator(responses)
     with pytest.raises(ValueError, match="configuration is missing"):
@@ -829,6 +932,51 @@ def test_checkpoint_run_rejects_increased_or_changed_stage_limits_on_resume(
             strategy="fixed",
         )
     assert missing_manifest_generator.requests == []
+
+
+def test_adaptive_history_reservation_is_kept_free_in_stage_budgets(
+    tmp_path: Path,
+) -> None:
+    parsed = _parsed_document("A short synthetic source block.")
+    parsed_sha256, seed, responses = _workflow_responses(parsed)
+    settings = _settings(
+        tmp_path,
+        arm="adaptive-history-budget-arm",
+        generator=_WorkflowGenerator(responses),
+        effective_context_tokens=65_536,
+        maximum_tool_result_bytes=2_048,
+        adaptive_tool_history_reservation_tokens=24_576,
+    )
+    adaptive = _ArmRunner(
+        settings,
+        strategy="tool_assisted",
+        parsed=parsed,
+        parsed_sha256=parsed_sha256,
+        seed=seed,
+        sidecar=None,
+    )
+    assert adaptive._usable_input_budget("discovery_whole") == 40_824
+    adaptive._measure_stage = lambda *_args, **_kwargs: 40_825
+    assert not adaptive._fits("discovery_whole", object())
+    adaptive._measure_stage = lambda *_args, **_kwargs: 40_824
+    assert adaptive._fits("discovery_whole", object())
+
+    fixed_settings = replace(
+        settings,
+        checkpoint_run_id="test-run-fixed-history-budget-arm",
+        execution_identity={**settings.execution_identity, "arm": "fixed-history"},
+    )
+    fixed = _ArmRunner(
+        fixed_settings,
+        strategy="fixed",
+        parsed=parsed,
+        parsed_sha256=parsed_sha256,
+        seed=seed,
+        sidecar=None,
+    )
+    assert fixed._usable_input_budget("discovery_whole") == 65_400
+    fixed._measure_stage = lambda *_args, **_kwargs: 65_400
+    assert fixed._fits("discovery_whole", object())
 
 
 def test_cancellation_prevents_tool_dispatch_and_resumes_cached_turn(

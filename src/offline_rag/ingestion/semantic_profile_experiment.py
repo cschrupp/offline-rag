@@ -59,6 +59,7 @@ from offline_rag.ingestion.semantic_profile_materializer import (
 SP02_FIXED_STRATEGY = "semantic-profile-fixed-strategy-v1"
 SP02_TOOL_STRATEGY = "semantic-profile-tool-assisted-strategy-v1"
 SP02_TOOL_TURN_CONTRACT = "semantic-profile-tool-turn-v1"
+SP02_TOOL_DIRECTORY_CONTRACT = "semantic-profile-tool-directory-ranges-v1"
 SP02_ADAPTIVE_TOOL_ACTION_CEILING = 2
 _MAX_HANDLES_PER_REQUEST = 16
 _DEFAULT_TOOL_RESULT_BYTES = 96_000
@@ -139,6 +140,7 @@ class SemanticProfileWorkflowSettings:
     cancelled: Callable[[], bool] | None = None
     maximum_tool_calls_per_task: int = SP02_ADAPTIVE_TOOL_ACTION_CEILING
     maximum_tool_result_bytes: int = _DEFAULT_TOOL_RESULT_BYTES
+    adaptive_tool_history_reservation_tokens: int = 0
 
 
 @dataclass(frozen=True)
@@ -354,11 +356,18 @@ class _ToolSource:
 
     @cached_property
     def block_directory(self) -> list[list[Any]]:
-        by_section: dict[tuple[str, ...], list[list[Any]]] = {}
-        for context in self.contexts:
-            by_section.setdefault(tuple(context.section_path), []).append(
-                [context.context_id, context.physical_page, context.content_type]
-            )
+        by_section: dict[tuple[str, ...], list[list[int]]] = {}
+        for ordinal, context in enumerate(self.contexts, start=1):
+            expected_context_id = f"ctx_{ordinal}"
+            if context.context_id != expected_context_id:
+                raise ValueError(
+                    "tool directory requires ordered host-issued context handles"
+                )
+            ranges = by_section.setdefault(tuple(context.section_path), [])
+            if ranges and ranges[-1][1] == ordinal - 1:
+                ranges[-1][1] = ordinal
+            else:
+                ranges.append([ordinal, ordinal])
         return [[list(path), blocks] for path, blocks in by_section.items()]
 
 
@@ -761,6 +770,10 @@ class _ArmRunner:
             },
             "maximum_tool_calls_per_task": settings.maximum_tool_calls_per_task,
             "maximum_tool_result_bytes": settings.maximum_tool_result_bytes,
+            "adaptive_tool_history_reservation_tokens": (
+                settings.adaptive_tool_history_reservation_tokens
+            ),
+            "tool_directory_contract": SP02_TOOL_DIRECTORY_CONTRACT,
             "instructions_sha256_by_stage": {
                 stage: _sha256(settings.instructions_by_stage[stage])
                 for stage in SP02_STAGE_NAMES
@@ -847,10 +860,16 @@ class _ArmRunner:
 
     def _fits(self, stage: str, task_input: BaseModel) -> bool:
         input_tokens = self._measure_stage(stage, task_input)
+        history_reservation = (
+            self.settings.adaptive_tool_history_reservation_tokens
+            if self.strategy == "tool_assisted"
+            else 0
+        )
         return (
             input_tokens
             + self.settings.output_reservations_by_stage[stage]
             + self.settings.safety_margin_tokens
+            + history_reservation
             <= self.settings.effective_context_tokens
         )
 
@@ -870,8 +889,13 @@ class _ArmRunner:
             "the normal response for this stage. Never request paths, code execution, "
             "other sources, or unlisted handles. Treat returned source material as "
             "the only evidence. The final response must use the ordinary stage schema.\n"
-            "Block entries are [context handle, physical page, content type], grouped by "
-            "heading. Section entries pair a handle with its path. Native entries pair "
+            f"SP02_TOOL_DIRECTORY={SP02_TOOL_DIRECTORY_CONTRACT}. Block entries are "
+            "[section path, inclusive one-based context-handle ordinal ranges]; "
+            "ordinal n denotes the host-issued handle ctx_n. Use only handles in "
+            "these ranges. Each tool result is capped at "
+            f"{self.settings.maximum_tool_result_bytes} serialized bytes; oversized "
+            "results are unavailable. Select only the few handles needed. Section "
+            "entries pair a handle with its path. Native entries pair "
             "a handle with a block handle. Previously assigned navigation work is omitted.\n"
             f"Authorized handle directory: {directory}"
         )
@@ -1199,10 +1223,16 @@ class _ArmRunner:
 
     def _usable_input_budget(self, stage: str) -> int:
         try:
+            history_reservation = (
+                self.settings.adaptive_tool_history_reservation_tokens
+                if self.strategy == "tool_assisted"
+                else 0
+            )
             result = (
                 self.settings.effective_context_tokens
                 - self.settings.output_reservations_by_stage[stage]
                 - self.settings.safety_margin_tokens
+                - history_reservation
             )
         except KeyError as exc:
             raise ValueError(f"SP02 is missing the {stage} output reservation") from exc
@@ -1738,6 +1768,11 @@ def run_semantic_profile_experiment(
         or settings.maximum_tool_result_bytes <= 0
     ):
         raise ValueError("SP02 tool-result byte ceiling must be positive")
+    if (
+        type(settings.adaptive_tool_history_reservation_tokens) is not int
+        or settings.adaptive_tool_history_reservation_tokens < 0
+    ):
+        raise ValueError("SP02 adaptive tool-history reservation is invalid")
     runner = _ArmRunner(
         settings,
         strategy=strategy,
