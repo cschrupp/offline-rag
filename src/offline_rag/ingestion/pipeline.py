@@ -792,7 +792,7 @@ def run_ingestion(
                     doc.source_path: doc.source_size_bytes
                     for doc in prior_manifest.documents
                 }
-        except OSError, ValueError, TypeError:
+        except (OSError, ValueError, TypeError):
             prior_sizes = {}
 
     documents = [

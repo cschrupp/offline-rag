@@ -7,6 +7,7 @@ import time
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from importlib.metadata import version as distribution_version
+from io import BytesIO
 from pathlib import Path
 
 from offline_rag.core.ids import (
@@ -47,6 +48,112 @@ class DoclingNativeStructureParseResult:
     parsed_document: ParsedDocument
     sidecar: DoclingNativeStructureSidecarV1
     telemetry: DoclingNativeStructureCaptureTelemetry
+
+
+@dataclass(frozen=True, slots=True)
+class PdfOutlineEntry:
+    """One embedded PDF outline observation without parsed-page decoding."""
+
+    ordinal: int
+    level: int
+    label: str
+    original_label: str | None
+    marker: str | None
+    parent_ordinal: int | None
+    physical_page_number: int | None
+    destination_kind: str | None
+    destination_x: float | None
+    destination_y: float | None
+
+
+@dataclass(frozen=True, slots=True)
+class PdfOutlineReadResult:
+    """Page count and authored outline observations from parser metadata."""
+
+    page_count: int
+    entries: tuple[PdfOutlineEntry, ...]
+
+
+def read_pdf_outline_metadata(pdf_bytes: bytes) -> PdfOutlineReadResult:
+    """Read PDF outline metadata while scheduling no physical page decoding."""
+    from docling_parse.pdf_parser import (
+        DoclingThreadedPdfParser,
+        ThreadedPdfParserConfig,
+    )
+
+    parser = DoclingThreadedPdfParser(ThreadedPdfParserConfig(threads=1))
+    key = parser.load(BytesIO(pdf_bytes), page_numbers=[])
+    try:
+        page_count = parser.page_count(key)
+        if parser.scheduled_page_count(key) != 0:
+            raise RuntimeError(
+                "outline inspection unexpectedly scheduled page decoding"
+            )
+        annotations = parser.get_annotations(key)
+        table_of_contents = (
+            annotations.table_of_contents if annotations is not None else None
+        )
+        raw_entries = list(table_of_contents.iterate()) if table_of_contents else []
+        entries: list[PdfOutlineEntry] = []
+        stack: list[tuple[int, int]] = []
+        for ordinal, (level, entry) in enumerate(raw_entries):
+            while stack and stack[-1][0] >= level:
+                stack.pop()
+            parent_ordinal = stack[-1][1] if stack else None
+            stack.append((level, ordinal))
+            label = getattr(entry, "text", None)
+            if not isinstance(label, str) or not label.strip():
+                raise ValueError(
+                    "PDF outline contains an entry without an authored label"
+                )
+            destination = getattr(entry, "destination", None)
+            page_number = (
+                getattr(destination, "page_no", None)
+                if destination is not None
+                else None
+            )
+            point = getattr(destination, "point", None) if destination else None
+            kind = getattr(destination, "kind", None) if destination else None
+            entries.append(
+                PdfOutlineEntry(
+                    ordinal=ordinal,
+                    level=level,
+                    label=label,
+                    original_label=(
+                        entry.orig
+                        if isinstance(getattr(entry, "orig", None), str)
+                        else None
+                    ),
+                    marker=(
+                        entry.marker
+                        if isinstance(getattr(entry, "marker", None), str)
+                        else None
+                    ),
+                    parent_ordinal=parent_ordinal,
+                    physical_page_number=(
+                        page_number
+                        if isinstance(page_number, int)
+                        and not isinstance(page_number, bool)
+                        else None
+                    ),
+                    destination_kind=(
+                        getattr(kind, "value", str(kind)) if kind is not None else None
+                    ),
+                    destination_x=(
+                        float(point.x)
+                        if point is not None and point.x is not None
+                        else None
+                    ),
+                    destination_y=(
+                        float(point.y)
+                        if point is not None and point.y is not None
+                        else None
+                    ),
+                )
+            )
+        return PdfOutlineReadResult(page_count=page_count, entries=tuple(entries))
+    finally:
+        parser.unload(key)
 
 
 class DoclingPdfParser:
