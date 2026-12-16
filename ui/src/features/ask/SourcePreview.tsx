@@ -1,12 +1,20 @@
 import { useQuery } from "@tanstack/react-query";
 import { useEffect, useMemo, useState } from "react";
+import type { ReactNode } from "react";
 import {
+  getSourceInspection,
   getSourceSemanticProfile,
   getSourceVersionContent,
 } from "../../api/client";
 import { userFacingErrorMessage } from "../../api/errors";
 import { queryKeys } from "../../api/queryKeys";
-import type { RetrievedEvidenceLead, Source, WorkspaceCitation } from "../../api/types";
+import type {
+  RetrievedEvidenceLead,
+  Source,
+  SourceNativeNavigationProjection,
+  SourceNativeTerminologyProjection,
+  WorkspaceCitation,
+} from "../../api/types";
 import { snapshotBadge } from "./askHistory";
 import {
   buildTextLineWindow,
@@ -50,6 +58,12 @@ export function SourcePreview({
 }: Props) {
   const [objectUrl, setObjectUrl] = useState<string | null>(null);
   const [decodedText, setDecodedText] = useState<string | null>(null);
+  const [selectedPage, setSelectedPage] = useState<{
+    targetKey: string;
+    page: number;
+  } | null>(null);
+  const [termSearch, setTermSearch] = useState("");
+  const [termPage, setTermPage] = useState(0);
 
   const liveSource =
     target?.kind === "source"
@@ -57,6 +71,13 @@ export function SourcePreview({
         null)
       : null;
   const sourcePreviewTarget = target?.kind === "source" ? target : null;
+  const pageSelectionKey = target
+    ? target.kind === "source"
+      ? `source:${target.workspaceId}:${target.sourceId}`
+      : target.kind === "citation"
+        ? `citation:${target.workspaceId}:${target.citation.source_id}:${target.querySnapshotId}`
+        : `lead:${target.workspaceId}:${target.lead.source_id}:${target.querySnapshotId}`
+    : "none";
 
   const fetchParams =
     target == null
@@ -112,6 +133,30 @@ export function SourcePreview({
         signal,
       }),
     enabled: sourcePreviewTarget != null && currentSnapshotId != null,
+    staleTime: 5 * 60 * 1000,
+  });
+
+  const sourceInspectionQuery = useQuery({
+    queryKey:
+      sourcePreviewTarget && currentSnapshotId
+        ? queryKeys.sourceInspection({
+            workspaceId: sourcePreviewTarget.workspaceId,
+            sourceId: sourcePreviewTarget.sourceId,
+            snapshotId: currentSnapshotId,
+            workspaceRevision: currentWorkspaceRevision,
+          })
+        : ["source-navigation", "idle"],
+    queryFn: ({ signal }) =>
+      getSourceInspection({
+        workspaceId: sourcePreviewTarget!.workspaceId,
+        sourceId: sourcePreviewTarget!.sourceId,
+        snapshotId: currentSnapshotId!,
+        signal,
+      }),
+    enabled:
+      sourcePreviewTarget != null &&
+      currentSnapshotId != null &&
+      liveSource?.content_type === "application/pdf",
     staleTime: 5 * 60 * 1000,
   });
 
@@ -199,6 +244,8 @@ export function SourcePreview({
         ? target.lead.page_start
         : null;
   const contentType = contentQuery.data?.contentType ?? "";
+  const displayedPage =
+    selectedPage?.targetKey === pageSelectionKey ? selectedPage.page : pageStart;
   const showUnsupported =
     Boolean(contentQuery.data) &&
     (isUnsafePreviewContentType(contentType) ||
@@ -250,6 +297,67 @@ export function SourcePreview({
         </section>
       ) : null}
 
+      {target.kind === "source" && liveSource?.content_type === "application/pdf" ? (
+        <section className="stack" aria-label="Source structure">
+          <h4>Source structure</h4>
+          {sourceInspectionQuery.isLoading ? (
+            <p className="muted" role="status">Reading the published document structure…</p>
+          ) : null}
+          {sourceInspectionQuery.isError ? (
+            <p className="muted" role="status">
+              Source structure is unavailable for this publication.
+            </p>
+          ) : null}
+          {sourceInspectionQuery.data ? (
+            <>
+              <p className="muted" style={{ margin: 0 }}>
+                {sourceInspectionQuery.data.navigation.availability === "complete"
+                  ? "Complete for the parsed structural observations."
+                  : sourceInspectionQuery.data.navigation.availability === "partial"
+                    ? "Partial map; unresolved entries remain visible."
+                    : "No usable structural map is available."}
+                {` ${sourceInspectionQuery.data.navigation.outline_observations.length} authored outline entries · `}
+                {`${sourceInspectionQuery.data.navigation.represented_heading_block_ids.length}/${sourceInspectionQuery.data.navigation.expected_heading_block_count} parsed headings represented.`}
+              </p>
+              {sourceInspectionQuery.data.navigation.sections.length > 0 ? (
+                <details>
+                  <summary>Browse sections</summary>
+                  <ul className="source-navigation-list">
+                    <NavigationSectionTree
+                      sections={sourceInspectionQuery.data.navigation.sections}
+                      onOpenPage={(page) =>
+                        setSelectedPage({ targetKey: pageSelectionKey, page })
+                      }
+                    />
+                  </ul>
+                </details>
+              ) : (
+                <p className="muted">No outline or parsed headings were available.</p>
+              )}
+              {sourceInspectionQuery.data.navigation.limitations.length > 0 ? (
+                <p className="muted" style={{ margin: 0 }}>
+                  {sourceInspectionQuery.data.navigation.limitations.join(" ")}
+                </p>
+              ) : null}
+              <SourceTerminologyLookup
+                projection={sourceInspectionQuery.data.terminology}
+                sections={sourceInspectionQuery.data.navigation.sections}
+                search={termSearch}
+                page={termPage}
+                onSearch={(value) => {
+                  setTermSearch(value);
+                  setTermPage(0);
+                }}
+                onPageChange={setTermPage}
+                onOpenPage={(page) =>
+                  setSelectedPage({ targetKey: pageSelectionKey, page })
+                }
+              />
+            </>
+          ) : null}
+        </section>
+      ) : null}
+
       {contentQuery.isLoading ? (
         <p className="muted" aria-live="polite">
           Loading source preview…
@@ -266,8 +374,8 @@ export function SourcePreview({
           title={`PDF preview for ${title}`}
           className="pdf-preview-frame"
           src={
-            pageStart != null && pageStart >= 1
-              ? `${objectUrl}#page=${pageStart}`
+            displayedPage != null && displayedPage >= 1
+              ? `${objectUrl}#page=${displayedPage}`
               : objectUrl
           }
         />
@@ -309,6 +417,275 @@ export function SourcePreview({
       ) : null}
     </div>
   );
+}
+
+function NavigationSectionTree({
+  sections,
+  onOpenPage,
+}: {
+  sections: SourceNativeNavigationProjection["sections"];
+  onOpenPage: (page: number) => void;
+}) {
+  const childrenByParent = new Map<string | null, SourceNativeNavigationProjection["sections"]>();
+  for (const section of sections) {
+    const siblings = childrenByParent.get(section.parent_section_id) ?? [];
+    childrenByParent.set(section.parent_section_id, [...siblings, section]);
+  }
+
+  function renderSections(parentId: string | null): ReactNode[] {
+    return (childrenByParent.get(parentId) ?? []).map((section) => {
+      const children = childrenByParent.get(section.section_id) ?? [];
+      return (
+        <li key={section.section_id}>
+          <div className="source-navigation-row">
+            <span>{section.label}</span>
+            {section.physical_page_number != null ? (
+              <>
+                <span className="muted">{` · page ${section.physical_page_number}`}</span>
+                <button
+                  type="button"
+                  className="button button-secondary button-small"
+                  onClick={() => onOpenPage(section.physical_page_number!)}
+                >
+                  {`Open page ${section.physical_page_number}`}
+                </button>
+              </>
+            ) : null}
+            {section.heading_binding_status !== "unique_exact" ? (
+              <span className="muted">
+                {` · ${section.heading_binding_status.replaceAll("_", " ")}`}
+              </span>
+            ) : null}
+          </div>
+          <div className="muted">
+            {`${section.origin === "pdf_outline" ? "Authored PDF bookmark" : section.origin === "native_heading" ? "Native document heading" : "Parsed heading"} · `}
+            {`parent ${section.parent_status} · coverage ${section.coverage_status}`}
+          </div>
+          {children.length > 0 ? (
+            <details>
+              <summary>{`Subsections (${children.length})`}</summary>
+              <ul>{renderSections(section.section_id)}</ul>
+            </details>
+          ) : null}
+        </li>
+      );
+    });
+  }
+
+  return <>{renderSections(null)}</>;
+}
+
+function SourceTerminologyLookup({
+  projection,
+  sections,
+  search,
+  page,
+  onSearch,
+  onPageChange,
+  onOpenPage,
+}: {
+  projection: SourceNativeTerminologyProjection;
+  sections: SourceNativeNavigationProjection["sections"];
+  search: string;
+  page: number;
+  onSearch: (value: string) => void;
+  onPageChange: (page: number) => void;
+  onOpenPage: (page: number) => void;
+}) {
+  const pageSize = 20;
+  const normalizedSearch = normalizeSourceTerm(search);
+  const sectionLabels = new Map(
+    sections.map((section) => [section.section_id, section.label]),
+  );
+  const records = [
+    ...projection.dictionary_records.map((record) => ({
+      id: record.record_id,
+      kind: "dictionary" as const,
+      label: record.observed_identifier ?? "Unresolved identifier",
+      description: record.source_description,
+      pageNumber: record.physical_pages[0] ?? null,
+      record,
+    })),
+    ...projection.abbreviation_candidates.map((record) => ({
+      id: record.occurrence_id,
+      kind: "abbreviation" as const,
+      label: record.observed_spelling,
+      description: record.candidate_expansion,
+      pageNumber: record.occurrence_locator.page_number as number | null,
+      record,
+    })),
+  ].filter((record) =>
+    normalizedSearch.length === 0
+      ? true
+      : normalizeSourceTerm(record.label).includes(normalizedSearch),
+  );
+  const pageCount = Math.max(1, Math.ceil(records.length / pageSize));
+  const currentPage = Math.min(page, pageCount - 1);
+  const visibleRecords = records.slice(
+    currentPage * pageSize,
+    (currentPage + 1) * pageSize,
+  );
+
+  return (
+    <section className="stack" aria-label="Source terminology">
+      <h4>Source terminology</h4>
+      <label className="stack source-term-search">
+        <span>Search identifiers and abbreviations</span>
+        <input
+          type="search"
+          value={search}
+          onChange={(event) => onSearch(event.target.value)}
+          placeholder="For example, NMR or GR"
+        />
+      </label>
+      <p className="muted" style={{ margin: 0 }}>
+        Matches exact or normalized spelling. These are parser-derived candidates;
+        inspect the source before treating a definition as verified.
+      </p>
+      {projection.native_structure_status !== "available" ? (
+        <p className="muted" role="status">
+          Native table dictionaries are unavailable because this publication has
+          no validated native structure sidecar. Parsed-text abbreviation candidates
+          remain searchable.
+        </p>
+      ) : (
+        <p className="muted" style={{ margin: 0 }}>
+          {`${projection.native_table_count_inspected} native tables inspected · `}
+          {`${projection.dictionary_candidate_count} dictionary candidates · `}
+          {`${projection.dictionary_unresolved_count} unresolved rows.`}
+        </p>
+      )}
+      {records.length === 0 ? (
+        <p className="muted" role="status">
+          {search.trim()
+            ? "No source terminology matches that spelling."
+            : "No terminology candidates were found in the available source artifacts."}
+        </p>
+      ) : (
+        <>
+          <ul className="source-terminology-list">
+            {visibleRecords.map((record) => (
+              <li key={record.id}>
+                <strong>{record.label}</strong>
+                {record.description ? <span>{` — ${record.description}`}</span> : null}
+                {record.kind === "dictionary" ? (
+                  <>
+                    <div className="muted">
+                      {`${record.record.dictionary_kind.replaceAll("_", " ")} · `}
+                      {`row status ${record.record.support_state} · `}
+                      {`applicability ${record.record.applicability_status}`}
+                      {record.record.explicit_row_mode
+                        ? ` · source mode: ${record.record.explicit_row_mode}`
+                        : ""}
+                    </div>
+                    {record.record.section_scope_status === "inherited" ? (
+                      <div className="muted">
+                        {`Inherited section context: ${record.record.inherited_section_ids
+                          .map((sectionId) => sectionLabels.get(sectionId) ?? "unavailable section")
+                          .join(" › ")}`}
+                      </div>
+                    ) : record.record.section_scope_status === "ambiguous" ? (
+                      <div className="muted">
+                        {`Section context is ambiguous${record.record.inherited_section_ids.length
+                          ? `: ${record.record.inherited_section_ids
+                              .map((sectionId) => sectionLabels.get(sectionId) ?? "unavailable section")
+                              .join(" · ")}`
+                          : " because the source table could not be uniquely bound"}`}
+                      </div>
+                    ) : (
+                      <div className="muted">Section context is unavailable.</div>
+                    )}
+                    <details>
+                      <summary>Native row provenance</summary>
+                      <p className="muted">
+                        {`${record.record.table_ref}, row ${record.record.row_index == null ? "unknown" : record.record.row_index + 1}`}
+                        {record.record.physical_pages.length
+                          ? ` · physical page${record.record.physical_pages.length === 1 ? "" : "s"} ${record.record.physical_pages.join(", ")}`
+                          : " · physical page unavailable"}
+                      </p>
+                      <p className="muted">
+                        {`table-to-block binding ${record.record.table_block_binding_status} · cell association ${record.record.cell_association_status}`}
+                      </p>
+                      {Object.entries(record.record.cell_locators).map(([field, locator]) => (
+                        <p className="muted" key={locator.cell_ref}>
+                          {`${field}: ${locator.native_text || "(empty native cell)"} · ${locator.cell_ref}`}
+                          {locator.row_start == null || locator.column_start == null
+                            ? " · grid position unavailable"
+                            : ` · row ${locator.row_start + 1}, column ${locator.column_start + 1}`}
+                          {locator.cell_position_status === "invalid"
+                            ? ` · invalid position: ${locator.cell_position_issue ?? "unspecified"}`
+                            : ""}
+                          {` · flattened text ${locator.literal_span_status}`}
+                          {locator.bbox
+                            ? ` · native bounds ${JSON.stringify(locator.bbox)}`
+                            : " · bounds unavailable"}
+                        </p>
+                      ))}
+                      {record.record.parsed_section_path?.length ? (
+                        <p className="muted">
+                          {`Parsed section context: ${record.record.parsed_section_path.join(" › ")}`}
+                        </p>
+                      ) : null}
+                      {record.record.unresolved_reason ? (
+                        <p className="muted">
+                          {`Unresolved: ${record.record.unresolved_reason.replaceAll("_", " ")}`}
+                        </p>
+                      ) : null}
+                    </details>
+                  </>
+                ) : (
+                  <div className="muted">
+                    {`Parenthetical source-text candidate · ${record.record.contextual_section_path.join(" › ") || "section context unavailable"}`}
+                  </div>
+                )}
+                {record.pageNumber != null ? (
+                  <button
+                    type="button"
+                    className="button button-secondary button-small"
+                    onClick={() => onOpenPage(record.pageNumber!)}
+                  >
+                    {`Open page ${record.pageNumber}`}
+                  </button>
+                ) : null}
+              </li>
+            ))}
+          </ul>
+          {pageCount > 1 ? (
+            <div className="source-terminology-pagination" aria-label="Terminology pages">
+              <button
+                type="button"
+                className="button button-secondary button-small"
+                disabled={currentPage === 0}
+                onClick={() => onPageChange(currentPage - 1)}
+              >
+                Previous
+              </button>
+              <span aria-live="polite">
+                {`Page ${currentPage + 1} of ${pageCount} · ${records.length} results`}
+              </span>
+              <button
+                type="button"
+                className="button button-secondary button-small"
+                disabled={currentPage + 1 >= pageCount}
+                onClick={() => onPageChange(currentPage + 1)}
+              >
+                Next
+              </button>
+            </div>
+          ) : null}
+        </>
+      )}
+      {projection.limitations.length > 0 ? (
+        <p className="muted" style={{ margin: 0 }}>
+          {projection.limitations.join(" ")}
+        </p>
+      ) : null}
+    </section>
+  );
+}
+
+function normalizeSourceTerm(value: string): string {
+  return value.normalize("NFKC").toLocaleLowerCase().trim().replace(/\s+/g, " ");
 }
 
 function SemanticProfileSummary({

@@ -10,7 +10,7 @@ from time import perf_counter
 from typing import Any
 from urllib.parse import quote
 
-from fastapi import APIRouter, Header, Request, Response
+from fastapi import APIRouter, Header, Query, Request, Response
 from fastapi.responses import JSONResponse
 from pydantic import (
     BaseModel,
@@ -63,6 +63,9 @@ from offline_rag.app.workspace.source_content import (
     SourceContentPayload,
     load_active_source_content,
     load_versioned_source_content,
+)
+from offline_rag.app.workspace.source_inspection import (
+    load_source_inspection,
 )
 from offline_rag.app.workspace.store import WorkspaceStore
 from offline_rag.app.workspace.study import (
@@ -609,6 +612,26 @@ def get_source_semantic_profile(
         ),
         "profile": profile.model_dump(mode="json") if profile is not None else None,
     }
+
+
+@router.get("/v1/workspaces/{workspace_id}/sources/{source_id}/inspection")
+def get_source_inspection(
+    request: Request,
+    workspace_id: str,
+    source_id: str,
+    snapshot_id: str = Query(min_length=1),
+) -> dict[str, Any]:
+    """Derive source-native inspection products for the exact publication."""
+    runtime = _runtime(request)
+    runtime.require_ready()
+    inspection = load_source_inspection(
+        runtime.settings,
+        publication=runtime.publication,
+        workspace_id=workspace_id,
+        source_id=source_id,
+        expected_snapshot_id=snapshot_id,
+    )
+    return inspection.model_dump(mode="json")
 
 
 @router.put("/v1/workspaces/{workspace_id}/sources/{source_id}")

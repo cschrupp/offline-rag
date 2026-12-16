@@ -16,6 +16,7 @@ import type {
   Operation,
   Source,
   SourceSemanticProfileResponse,
+  SourceNativeInspection,
   SourceListResponse,
   Workspace,
   WorkspaceQueryResponse,
@@ -557,4 +558,19 @@ export function getSourceSemanticProfile(params: {
     `/v1/workspaces/${encodeURIComponent(params.workspaceId)}/sources/${encodeURIComponent(params.sourceId)}/semantic-profile`,
     { signal: params.signal },
   );
+}
+
+export function getSourceInspection(params: {
+  workspaceId: string;
+  sourceId: string;
+  snapshotId: string;
+  signal?: AbortSignal;
+}): Promise<SourceNativeInspection> {
+  const path =
+    `/v1/workspaces/${encodeURIComponent(params.workspaceId)}/sources/` +
+    `${encodeURIComponent(params.sourceId)}/inspection` +
+    `?snapshot_id=${encodeURIComponent(params.snapshotId)}`;
+  return apiRequest<SourceNativeInspection>(path, {
+    signal: params.signal,
+  });
 }

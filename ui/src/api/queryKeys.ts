@@ -34,4 +34,17 @@ export const queryKeys = {
       params.sourceId,
       params.snapshotId,
     ] as const,
+  sourceInspection: (params: {
+    workspaceId: string;
+    sourceId: string;
+    snapshotId: string;
+    workspaceRevision: number;
+  }) =>
+    [
+      "source-inspection",
+      params.workspaceId,
+      params.sourceId,
+      params.snapshotId,
+      params.workspaceRevision,
+    ] as const,
 };

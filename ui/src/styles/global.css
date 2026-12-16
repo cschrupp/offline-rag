@@ -789,6 +789,49 @@ a.btn:hover {
   align-content: start;
 }
 
+.source-navigation-list {
+  max-height: 16rem;
+  overflow: auto;
+  padding-inline-start: 1.25rem;
+}
+
+.source-navigation-list li {
+  margin-block: var(--space-2);
+}
+
+.source-navigation-list .button {
+  margin-inline-start: var(--space-2);
+  padding: var(--space-1) var(--space-2);
+  font-size: 0.875rem;
+}
+
+.source-navigation-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.source-terminology-list {
+  max-height: 22rem;
+  overflow: auto;
+  padding-inline-start: 1.25rem;
+}
+
+.source-terminology-list li {
+  margin-block: var(--space-3);
+}
+
+.source-term-search {
+  max-width: 32rem;
+}
+
+.source-terminology-pagination {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+}
+
 .evidence-scroll {
   flex: 1;
   min-height: 0;
