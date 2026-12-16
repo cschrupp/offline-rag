@@ -38,6 +38,7 @@ from offline_rag.ingestion.docling_structure import (
     write_docling_native_structure_sidecar,
     write_native_capture_receipt,
 )
+from offline_rag.ingestion.semantic_profile_discovery import source_identity_for_parsed
 from offline_rag.ingestion.semantic_source_analysis import (
     analyze_native_document_structure,
     extract_explicit_abbreviation_candidates,
@@ -47,6 +48,14 @@ from offline_rag.ingestion.semantic_source_analysis import (
     find_literal_occurrences,
     group_abbreviation_candidates,
     unresolved_term_evidence_package,
+)
+from offline_rag.ingestion.source_native_navigation import (
+    NavigationSourceBindingV1,
+    build_source_native_navigation_projection,
+)
+from offline_rag.ingestion.source_native_terminology import (
+    SourceNativeTerminologyProjectionV1,
+    build_source_native_terminology_projection,
 )
 
 
@@ -373,6 +382,13 @@ def test_native_grid_geometry_and_exact_text_mapping_are_preserved() -> None:
     assert candidates[0].description == "Gamma ray response"
     assert candidates[0].acquisition_mode == "Open hole"
     assert candidates[0].applicability_status == "explicit"
+    assert candidates[0].native_structure_sidecar_id == sidecar.sidecar_id
+    locators = dict(candidates[0].cell_locators)
+    assert locators["identifier"].table_ref == "#/tables/0"
+    assert locators["identifier"].row_start == 1
+    assert locators["identifier"].column_start == 0
+    assert locators["identifier"].physical_pages == (10,)
+    assert locators["identifier"].cell_ref.endswith("cell_4")
 
 
 def test_missing_native_cell_positions_remain_unknown() -> None:
@@ -414,7 +430,7 @@ def test_missing_native_cell_positions_remain_unknown() -> None:
     assert len(candidates[0].cell_matches) == 6
 
 
-def test_native_span_must_agree_with_explicit_offsets() -> None:
+def test_inconsistent_native_span_remains_an_explicit_unresolved_row() -> None:
     block_text = (
         "| Curve | Description | Mode |\n|---|---|---|\n"
         "| GR | Gamma ray response | Open hole |"
@@ -424,12 +440,22 @@ def test_native_span_must_agree_with_explicit_offsets() -> None:
     table["data"]["table_cells"][3]["end_row_offset_idx"] = 3
     sidecar = _sidecar(parsed, {"tables": [table]}, {"#/tables/0": ["block_0"]})
 
-    with pytest.raises(ValueError, match="span disagrees with its offsets"):
-        analyze_native_document_structure(
-            sidecar,
-            parsed,
-            parsed_sha256=hashlib.sha256(parsed.model_dump_json().encode()).hexdigest(),
-        )
+    analysis = analyze_native_document_structure(
+        sidecar,
+        parsed,
+        parsed_sha256=hashlib.sha256(parsed.model_dump_json().encode()).hexdigest(),
+    )
+    cell = analysis.tables[0].cells[3]
+    assert cell.cell_position_status == "invalid"
+    assert cell.cell_position_issue == "cell_span_disagrees_with_coordinates"
+    assert cell.row_start is None
+    candidates = extract_mnemonic_dictionary_candidates(analysis)
+    assert len(candidates) == 1
+    assert candidates[0].status == "unresolved"
+    assert candidates[0].unresolved_reason == "invalid_cell_coordinates"
+    locator = dict(candidates[0].cell_locators)["cell_3"]
+    assert locator.cell_position_status == "invalid"
+    assert locator.row_start is None
 
 
 def test_repeated_cell_text_is_ambiguous_and_geometry_never_creates_span() -> None:
@@ -534,6 +560,207 @@ def test_table_candidate_survives_repeated_flattened_text_with_block_evidence() 
         item.section_heading_evidence[0].text == "Acquisition curves"
         for item in candidates
     )
+    description_locator = dict(candidates[0].cell_locators)["description"]
+    assert description_locator.literal_span_status == "ambiguous"
+    assert len(description_locator.literal_span_locators) == 2
+
+
+def test_native_grid_dictionary_survives_missing_flattened_block_binding() -> None:
+    parsed = _parsed([])
+    table = _table("#/tables/0", page=10)
+    native = {
+        "texts": [],
+        "tables": [table],
+        "pictures": [],
+        "key_value_items": [],
+        "form_items": [],
+        "field_regions": [],
+        "field_items": [],
+        "groups": [],
+        "body": {"self_ref": "#/body", "children": []},
+    }
+    sidecar = _sidecar(parsed, native, {})
+    analysis = analyze_native_document_structure(
+        sidecar,
+        parsed,
+        parsed_sha256=hashlib.sha256(parsed.model_dump_json().encode()).hexdigest(),
+    )
+
+    candidates = extract_mnemonic_dictionary_candidates(analysis)
+
+    assert len(candidates) == 1
+    candidate = candidates[0]
+    assert candidate.status == "candidate"
+    assert candidate.block_binding_status == "unmapped"
+    assert candidate.literal_span_status == "unmapped"
+    assert candidate.cell_association_status == "available"
+    assert candidate.identifier_candidate == "GR"
+    assert candidate.description == "Gamma ray response"
+    assert candidate.applicability_status == "explicit"
+    identifier_locator = dict(candidate.cell_locators)["identifier"]
+    assert identifier_locator.native_structure_sidecar_id == sidecar.sidecar_id
+    assert identifier_locator.cell_ref.endswith("cell_4")
+    assert identifier_locator.row_start == 1
+    assert identifier_locator.native_text == "GR"
+
+    parsed_sha256 = hashlib.sha256(parsed.model_dump_json().encode()).hexdigest()
+    sidecar_sha256 = artifact_bytes_hash(
+        sidecar.model_dump_json().encode()
+    ).removeprefix("art_")
+    binding = NavigationSourceBindingV1(
+        workspace_id="ws_fixture",
+        workspace_revision=1,
+        snapshot_id="snap_fixture",
+        source_id="src_fixture",
+        source_version=1,
+        source=source_identity_for_parsed(parsed, parsed_sha256=parsed_sha256),
+        native_structure_sidecar_id=sidecar.sidecar_id,
+        native_structure_sidecar_sha256=sidecar_sha256,
+    )
+    navigation = build_source_native_navigation_projection(
+        source_binding=binding,
+        parsed=parsed,
+        page_count=20,
+        outline_entries=(),
+        native_headings=analysis.headings,
+        native_structure_sidecar_id=sidecar.sidecar_id,
+    )
+    projection = build_source_native_terminology_projection(
+        source_binding=binding,
+        parsed=parsed,
+        native_analysis=analysis,
+        navigation=navigation,
+    )
+    assert projection.dictionary_candidate_count == 1
+    projected = projection.dictionary_records[0]
+    assert projected.support_state == "parser_observed_candidate"
+    assert projected.table_block_binding_status == "unmapped"
+    assert projected.flattened_text_correspondence == "unmapped"
+    assert projected.cell_locators["identifier"].native_text == "GR"
+    assert projected.cell_locators["identifier"].cell_position_status == "available"
+    assert projected.navigation_projection_id == navigation.projection_id
+    assert projected.section_scope_status == "unavailable"
+    assert projected.inherited_section_ids == []
+    assert projected.explicit_row_mode == "Open hole"
+    assert projected.applicability_status == "explicit"
+
+    mismatched_record = projected.model_copy(
+        update={"native_structure_sidecar_id": "docstruct_" + "0" * 64}
+    )
+    mismatched_projection = projection.model_copy(
+        update={"dictionary_records": [mismatched_record]}
+    )
+    with pytest.raises(ValueError, match="different native structure sidecar"):
+        SourceNativeTerminologyProjectionV1.model_validate(
+            mismatched_projection.model_dump(mode="json")
+        )
+
+
+def test_dictionary_inherits_scope_from_exact_table_block_binding() -> None:
+    parsed = _parsed(
+        [
+            ("Acquisition curves", ContentType.HEADING, 9, ["Acquisition curves"]),
+            ("Table 1", ContentType.TABLE, 10, ["Acquisition curves"]),
+        ]
+    )
+    table = _table("#/tables/0", page=10, parent="#/texts/0")
+    native = {
+        "texts": [
+            {
+                "self_ref": "#/texts/0",
+                "parent": {"cref": "#/body"},
+                "label": "section_header",
+                "text": "Acquisition curves",
+                "level": 1,
+                "prov": [{"page_no": 9}],
+            }
+        ],
+        "tables": [table],
+        "pictures": [],
+        "key_value_items": [],
+        "form_items": [],
+        "field_regions": [],
+        "field_items": [],
+        "groups": [],
+        "body": {"self_ref": "#/body", "children": []},
+    }
+    sidecar = _sidecar(
+        parsed,
+        native,
+        {"#/texts/0": ["block_0"], "#/tables/0": ["block_1"]},
+    )
+    parsed_sha256 = hashlib.sha256(parsed.model_dump_json().encode()).hexdigest()
+    analysis = analyze_native_document_structure(
+        sidecar,
+        parsed,
+        parsed_sha256=parsed_sha256,
+    )
+    binding = NavigationSourceBindingV1(
+        workspace_id="ws_fixture",
+        workspace_revision=1,
+        snapshot_id="snap_fixture",
+        source_id="src_fixture",
+        source_version=1,
+        source=source_identity_for_parsed(parsed, parsed_sha256=parsed_sha256),
+        native_structure_sidecar_id=sidecar.sidecar_id,
+        native_structure_sidecar_sha256=artifact_bytes_hash(
+            sidecar.model_dump_json().encode()
+        ).removeprefix("art_"),
+    )
+    navigation = build_source_native_navigation_projection(
+        source_binding=binding,
+        parsed=parsed,
+        page_count=20,
+        outline_entries=(),
+        native_headings=analysis.headings,
+        native_structure_sidecar_id=sidecar.sidecar_id,
+    )
+
+    projection = build_source_native_terminology_projection(
+        source_binding=binding,
+        parsed=parsed,
+        native_analysis=analysis,
+        navigation=navigation,
+    )
+
+    record = projection.dictionary_records[0]
+    assert record.table_block_binding_status == "exact_block_bound"
+    assert record.section_scope_status == "inherited"
+    assert record.inherited_section_ids == [navigation.sections[0].section_id]
+
+
+def test_parameter_description_table_is_not_auto_classified_as_dictionary() -> None:
+    parsed = _parsed([])
+    table = _table("#/tables/0", page=10)
+    table["data"]["table_cells"][0]["text"] = "Parameter"
+    sidecar = _sidecar(parsed, {"tables": [table]}, {})
+    analysis = analyze_native_document_structure(
+        sidecar,
+        parsed,
+        parsed_sha256=hashlib.sha256(parsed.model_dump_json().encode()).hexdigest(),
+    )
+
+    assert extract_mnemonic_dictionary_candidates(analysis) == ()
+
+
+def test_merged_dictionary_header_remains_unresolved() -> None:
+    parsed = _parsed([])
+    table = _table("#/tables/0", page=10)
+    table["data"]["table_cells"][0]["end_col_offset_idx"] = 2
+    table["data"]["table_cells"][0]["col_span"] = 2
+    sidecar = _sidecar(parsed, {"tables": [table]}, {})
+    analysis = analyze_native_document_structure(
+        sidecar,
+        parsed,
+        parsed_sha256=hashlib.sha256(parsed.model_dump_json().encode()).hexdigest(),
+    )
+
+    candidates = extract_mnemonic_dictionary_candidates(analysis)
+
+    assert len(candidates) == 1
+    assert candidates[0].status == "unresolved"
+    assert candidates[0].unresolved_reason == "unsupported_cell_span"
+    assert candidates[0].identifier_candidate is None
 
 
 def test_continuation_candidates_are_unresolved_not_merged() -> None:

@@ -55,7 +55,8 @@ class NativeCellObservation:
     bbox: dict[str, Any] | None
     source_block_id: str | None
     block_binding_status: Literal["exact_block_bound", "ambiguous", "unmapped"]
-    cell_position_status: Literal["available", "unavailable"]
+    cell_position_status: Literal["available", "unavailable", "invalid"]
+    cell_position_issue: str | None
     source_match: LiteralTextMatch
 
 
@@ -84,6 +85,30 @@ class NativeTableObservation:
     parsed_section_path: tuple[str, ...] | None
     block_binding_status: Literal["exact_block_bound", "ambiguous", "unmapped"]
     cells: tuple[NativeCellObservation, ...]
+
+
+@dataclass(frozen=True)
+class NativeCellEvidenceLocator:
+    """Source-bound native grid location, independent of flattened text spans."""
+
+    native_structure_sidecar_id: str
+    table_ref: str
+    cell_ref: str
+    row_start: int | None
+    row_end: int | None
+    column_start: int | None
+    column_end: int | None
+    row_span: int | None
+    column_span: int | None
+    native_text: str
+    physical_pages: tuple[int, ...]
+    bbox: dict[str, Any] | None
+    source_block_id: str | None
+    block_binding_status: Literal["exact_block_bound", "ambiguous", "unmapped"]
+    literal_span_status: Literal["exact", "ambiguous", "unmapped"]
+    literal_span_locators: tuple[EvidenceLocatorV1, ...]
+    cell_position_status: Literal["available", "unavailable", "invalid"]
+    cell_position_issue: str | None
 
 
 @dataclass(frozen=True)
@@ -116,6 +141,7 @@ class NativeDocumentAnalysis:
     tables: tuple[NativeTableObservation, ...]
     headings: tuple[NativeHeadingObservation, ...]
     continuation_candidates: tuple[TableContinuationCandidate, ...]
+    native_structure_sidecar_id: str
 
 
 @dataclass(frozen=True)
@@ -145,6 +171,9 @@ class MnemonicDictionaryCandidate:
     """An unclassified row mapped by explicit table column headers."""
 
     table_ref: str
+    identifier_header: str | None
+    description_header: str | None
+    mode_header: str | None
     source_block_id: str | None
     physical_pages: tuple[int, ...]
     parsed_section_path: tuple[str, ...] | None
@@ -159,6 +188,8 @@ class MnemonicDictionaryCandidate:
     section_heading_evidence: tuple[ContextualHeadingEvidence, ...]
     continuation_candidates: tuple[TableContinuationCandidate, ...]
     cell_matches: tuple[tuple[str, LiteralTextMatch], ...]
+    native_structure_sidecar_id: str
+    cell_locators: tuple[tuple[str, NativeCellEvidenceLocator], ...]
     status: Literal["candidate", "unresolved"]
     unresolved_reason: (
         Literal[
@@ -166,8 +197,9 @@ class MnemonicDictionaryCandidate:
             "row_positions_unavailable",
             "ambiguous_header_mapping",
             "ambiguous_cell_mapping",
+            "invalid_cell_coordinates",
             "unsupported_cell_span",
-            "source_text_not_exact",
+            "native_cell_text_unavailable",
         ]
         | None
     ) = None
@@ -189,7 +221,14 @@ class UnresolvedTermEvidencePackage:
 _PARENTHETICAL = re.compile(r"\(([^()]*)\)")
 _IDENTIFIER_PUNCTUATION = frozenset("&/.-")
 _DICTIONARY_IDENTIFIER_HEADERS = frozenset(
-    {"acronym", "identifier", "mnemonic", "parameter", "symbol", "curve"}
+    {
+        "abbreviation",
+        "acronym",
+        "curve",
+        "identifier",
+        "mnemonic",
+        "symbol",
+    }
 )
 _DICTIONARY_DESCRIPTION_HEADERS = frozenset(
     {"definition", "description", "meaning", "measurement", "property"}
@@ -490,47 +529,66 @@ def _native_cell_observations(
         if not isinstance(column_header, bool) or not isinstance(row_header, bool):
             raise TypeError("native table header flags must be booleans")
         numeric = (start_row, end_row, start_col, end_col, row_span, col_span)
+        position_issue: str | None = None
         if any(
             value is not None
             and (not isinstance(value, int) or isinstance(value, bool))
             for value in numeric
         ):
-            raise ValueError("native table cell offsets and spans must be integers")
-        if (start_row is None) != (end_row is None) or (start_col is None) != (
+            position_issue = "non_integer_cell_coordinate"
+        elif (start_row is None) != (end_row is None) or (start_col is None) != (
             end_col is None
         ):
-            raise ValueError("native table cell coordinate pairs must be complete")
-        known_offsets = [value for value in (start_row, start_col) if value is not None]
-        known_spans = [value for value in (row_span, col_span) if value is not None]
-        if any(value < 0 for value in known_offsets) or any(
-            value < 1 for value in known_spans
+            position_issue = "incomplete_cell_coordinate_pair"
+        known_offsets = [
+            value
+            for value in (start_row, end_row, start_col, end_col)
+            if isinstance(value, int) and not isinstance(value, bool)
+        ]
+        known_spans = [
+            value
+            for value in (row_span, col_span)
+            if isinstance(value, int) and not isinstance(value, bool)
+        ]
+        if position_issue is None and (
+            any(value < 0 for value in known_offsets)
+            or any(value < 1 for value in known_spans)
         ):
-            raise ValueError("native table cell offsets and spans are invalid")
-        if (
-            start_row is not None and end_row is not None and end_row < start_row + 1
-        ) or (
-            start_col is not None and end_col is not None and end_col < start_col + 1
+            position_issue = "negative_coordinate_or_nonpositive_span"
+        if position_issue is None and (
+            (start_row is not None and end_row is not None and end_row < start_row + 1)
+            or (
+                start_col is not None
+                and end_col is not None
+                and end_col < start_col + 1
+            )
         ):
-            raise ValueError("native table cell end offsets are invalid")
+            position_issue = "invalid_cell_end_coordinate"
         if (
-            start_row is not None
-            and end_row is not None
-            and row_span is not None
-            and row_span != end_row - start_row
-        ) or (
-            start_col is not None
-            and end_col is not None
-            and col_span is not None
-            and col_span != end_col - start_col
+            position_issue is None
+            and (
+                start_row is not None
+                and end_row is not None
+                and row_span is not None
+                and row_span != end_row - start_row
+            )
+            or (
+                start_col is not None
+                and end_col is not None
+                and col_span is not None
+                and col_span != end_col - start_col
+            )
         ):
-            raise ValueError("native table cell span disagrees with its offsets")
-        if (
+            position_issue = "cell_span_disagrees_with_coordinates"
+        if position_issue is None and (
             end_row is not None
             and end_row > table_row_count
             or end_col is not None
             and end_col > table_column_count
         ):
-            raise ValueError("native table cell offsets exceed table dimensions")
+            position_issue = "cell_coordinate_exceeds_table_dimensions"
+        if position_issue is not None:
+            start_row = end_row = start_col = end_col = row_span = col_span = None
         if block is None or not text:
             source_match = LiteralTextMatch("unmapped", ())
         else:
@@ -554,10 +612,13 @@ def _native_cell_observations(
                 source_block_id=block.id if block is not None else None,
                 block_binding_status=block_binding_status,
                 cell_position_status=(
-                    "available"
+                    "invalid"
+                    if position_issue is not None
+                    else "available"
                     if start_row is not None and start_col is not None
                     else "unavailable"
                 ),
+                cell_position_issue=position_issue,
                 source_match=source_match,
             )
         )
@@ -745,6 +806,7 @@ def analyze_native_document_structure(
         tables=table_tuple,
         headings=tuple(headings),
         continuation_candidates=continuations,
+        native_structure_sidecar_id=sidecar.sidecar_id,
     )
 
 
@@ -931,10 +993,13 @@ def extract_mnemonic_dictionary_candidates(
     for table in analysis.tables:
         header_cells = [cell for cell in table.cells if cell.column_header]
         roles_by_column: dict[str, list[int]] = defaultdict(list)
+        headers_by_role: dict[str, list[str]] = defaultdict(list)
         observed_header_roles: set[str] = set()
         for cell in header_cells:
             cell_roles = _header_roles(cell.text)
             observed_header_roles.update(cell_roles)
+            for role in cell_roles:
+                headers_by_role[role].append(cell.text)
             if cell.column_start is None:
                 continue
             for role in cell_roles:
@@ -942,12 +1007,22 @@ def extract_mnemonic_dictionary_candidates(
         identifier_columns = sorted(set(roles_by_column.get("identifier", [])))
         description_columns = sorted(set(roles_by_column.get("description", [])))
         mode_columns = sorted(set(roles_by_column.get("mode", [])))
+        identifier_header = (
+            headers_by_role["identifier"][0]
+            if len(headers_by_role["identifier"]) == 1
+            else None
+        )
+        description_header = (
+            headers_by_role["description"][0]
+            if len(headers_by_role["description"]) == 1
+            else None
+        )
+        mode_header = (
+            headers_by_role["mode"][0] if len(headers_by_role["mode"]) == 1 else None
+        )
         if not header_cells:
             continue
-        if (
-            "identifier" not in observed_header_roles
-            and "description" not in observed_header_roles
-        ):
+        if "identifier" not in observed_header_roles:
             continue
 
         def unresolved_table(
@@ -956,10 +1031,43 @@ def extract_mnemonic_dictionary_candidates(
                 "cell_positions_unavailable",
                 "row_positions_unavailable",
                 "ambiguous_header_mapping",
+                "invalid_cell_coordinates",
+                "unsupported_cell_span",
             ],
+            *,
+            header_values: tuple[str | None, str | None, str | None],
         ) -> MnemonicDictionaryCandidate:
+            unresolved_locators = tuple(
+                (
+                    f"cell_{index}",
+                    NativeCellEvidenceLocator(
+                        native_structure_sidecar_id=analysis.native_structure_sidecar_id,
+                        table_ref=candidate_table.native_ref,
+                        cell_ref=cell.structural_cell_id,
+                        row_start=cell.row_start,
+                        row_end=cell.row_end,
+                        column_start=cell.column_start,
+                        column_end=cell.column_end,
+                        row_span=cell.row_span,
+                        column_span=cell.column_span,
+                        native_text=cell.text,
+                        physical_pages=candidate_table.physical_pages,
+                        bbox=cell.bbox,
+                        source_block_id=cell.source_block_id,
+                        block_binding_status=cell.block_binding_status,
+                        literal_span_status=cell.source_match.status,
+                        literal_span_locators=cell.source_match.locators,
+                        cell_position_status=cell.cell_position_status,
+                        cell_position_issue=cell.cell_position_issue,
+                    ),
+                )
+                for index, cell in enumerate(candidate_table.cells)
+            )
             return MnemonicDictionaryCandidate(
                 table_ref=candidate_table.native_ref,
+                identifier_header=header_values[0],
+                description_header=header_values[1],
+                mode_header=header_values[2],
                 source_block_id=next(
                     (
                         cell.source_block_id
@@ -989,14 +1097,42 @@ def extract_mnemonic_dictionary_candidates(
                     (f"cell_{index}", cell.source_match)
                     for index, cell in enumerate(candidate_table.cells)
                 ),
+                native_structure_sidecar_id=analysis.native_structure_sidecar_id,
+                cell_locators=unresolved_locators,
                 status="unresolved",
                 unresolved_reason=reason,
             )
 
+        role_headers = [cell for cell in header_cells if _header_roles(cell.text)]
+        if any(cell.row_span != 1 or cell.column_span != 1 for cell in role_headers):
+            output.append(
+                unresolved_table(
+                    table,
+                    "unsupported_cell_span",
+                    header_values=(identifier_header, description_header, mode_header),
+                )
+            )
+            continue
+
+        if any(cell.cell_position_status == "invalid" for cell in table.cells):
+            output.append(
+                unresolved_table(
+                    table,
+                    "invalid_cell_coordinates",
+                    header_values=(identifier_header, description_header, mode_header),
+                )
+            )
+            continue
         if any(
             cell.row_start is None or cell.column_start is None for cell in table.cells
         ):
-            output.append(unresolved_table(table, "cell_positions_unavailable"))
+            output.append(
+                unresolved_table(
+                    table,
+                    "cell_positions_unavailable",
+                    header_values=(identifier_header, description_header, mode_header),
+                )
+            )
             continue
 
         ambiguous_mapping = (
@@ -1006,7 +1142,13 @@ def extract_mnemonic_dictionary_candidates(
             or len(mode_columns) > 1
         )
         if len({cell.row_start for cell in header_cells}) != 1:
-            output.append(unresolved_table(table, "ambiguous_header_mapping"))
+            output.append(
+                unresolved_table(
+                    table,
+                    "ambiguous_header_mapping",
+                    header_values=(identifier_header, description_header, mode_header),
+                )
+            )
             continue
         row_indexes = sorted(
             {
@@ -1016,7 +1158,13 @@ def extract_mnemonic_dictionary_candidates(
             }
         )
         if not row_indexes:
-            output.append(unresolved_table(table, "row_positions_unavailable"))
+            output.append(
+                unresolved_table(
+                    table,
+                    "row_positions_unavailable",
+                    header_values=(identifier_header, description_header, mode_header),
+                )
+            )
             continue
         for row_index in row_indexes:
             row_cells = [cell for cell in table.cells if cell.row_start == row_index]
@@ -1047,11 +1195,11 @@ def extract_mnemonic_dictionary_candidates(
                 cell is None or cell.row_span == 1 and cell.column_span == 1
                 for cell in (identifier, description, mode)
             )
-            source_text_bound = bool(
+            native_cell_text_available = bool(
                 identifier
                 and description
-                and identifier.source_match.status != "unmapped"
-                and description.source_match.status != "unmapped"
+                and identifier.text.strip()
+                and description.text.strip()
             )
             status = (
                 "candidate"
@@ -1059,22 +1207,15 @@ def extract_mnemonic_dictionary_candidates(
                     not ambiguous_mapping
                     and not ambiguous_cells
                     and valid_cells
-                    and source_text_bound
-                    and table.block_binding_status == "exact_block_bound"
+                    and native_cell_text_available
                 )
                 else "unresolved"
             )
             applicability_status: Literal["explicit", "unknown", "ambiguous"]
             if len(mode_columns) > 1:
                 applicability_status = "ambiguous"
-            elif (
-                mode is None
-                or not mode.text.strip()
-                or mode.source_match.status == "unmapped"
-            ):
+            elif mode is None or not mode.text.strip():
                 applicability_status = "unknown"
-            elif mode.source_match.status == "ambiguous":
-                applicability_status = "ambiguous"
             else:
                 applicability_status = "explicit"
             matches = tuple(
@@ -1112,9 +1253,53 @@ def extract_mnemonic_dictionary_candidates(
                 if position_statuses == {"available"}
                 else "unavailable"
             )
+            cell_locators = tuple(
+                (
+                    field_name,
+                    NativeCellEvidenceLocator(
+                        native_structure_sidecar_id=analysis.native_structure_sidecar_id,
+                        table_ref=table.native_ref,
+                        cell_ref=cell.structural_cell_id,
+                        row_start=cell.row_start,
+                        row_end=cell.row_end,
+                        column_start=cell.column_start,
+                        column_end=cell.column_end,
+                        row_span=cell.row_span,
+                        column_span=cell.column_span,
+                        native_text=cell.text,
+                        physical_pages=table.physical_pages,
+                        bbox=cell.bbox,
+                        source_block_id=cell.source_block_id,
+                        block_binding_status=cell.block_binding_status,
+                        literal_span_status=cell.source_match.status,
+                        literal_span_locators=cell.source_match.locators,
+                        cell_position_status=cell.cell_position_status,
+                        cell_position_issue=cell.cell_position_issue,
+                    ),
+                )
+                for field_name, cell in (
+                    ("identifier", identifier),
+                    ("description", description),
+                    ("mode", mode),
+                )
+                if cell is not None
+            )
+            unresolved_reason: str | None = None
+            if status == "unresolved":
+                if ambiguous_mapping:
+                    unresolved_reason = "ambiguous_header_mapping"
+                elif ambiguous_cells:
+                    unresolved_reason = "ambiguous_cell_mapping"
+                elif not valid_cells:
+                    unresolved_reason = "unsupported_cell_span"
+                elif not native_cell_text_available:
+                    unresolved_reason = "native_cell_text_unavailable"
             output.append(
                 MnemonicDictionaryCandidate(
                     table_ref=table.native_ref,
+                    identifier_header=identifier_header,
+                    description_header=description_header,
+                    mode_header=mode_header,
                     source_block_id=(
                         identifier.source_block_id
                         if identifier is not None
@@ -1140,18 +1325,10 @@ def extract_mnemonic_dictionary_candidates(
                         in {item.earlier_table_ref, item.later_table_ref}
                     ),
                     cell_matches=matches,
+                    native_structure_sidecar_id=analysis.native_structure_sidecar_id,
+                    cell_locators=cell_locators,
                     status=status,
-                    unresolved_reason=(
-                        "ambiguous_header_mapping"
-                        if ambiguous_mapping
-                        else "ambiguous_cell_mapping"
-                        if ambiguous_cells
-                        else "unsupported_cell_span"
-                        if not valid_cells
-                        else "source_text_not_exact"
-                        if not source_text_bound
-                        else None
-                    ),
+                    unresolved_reason=unresolved_reason,
                 )
             )
     return tuple(output)
