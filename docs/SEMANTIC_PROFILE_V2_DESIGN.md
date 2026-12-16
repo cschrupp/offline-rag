@@ -3,8 +3,10 @@
 **Recorded:** 2026-12-13  
 **Status:** Human-endorsed design direction; proposed v2 format and model comparison protocol. Not runtime implementation or live execution authority.  
 **Baseline:** `53c4eccc6857762779f268dcca3e89303dc284a7`, `research/ssc02-04`.  
-**References:** [REFERENCES.md](REFERENCES.md), SSC-REF-01–22 (committed).  
+**References:** [REFERENCES.md](REFERENCES.md), SSC-REF-01–24 (committed).
 **Historical evidence:** [SSC closeout](evidence/semantic-catalog-candidate-acquisition/SSC_CLOSEOUT_AND_GOLDLAB_PROPOSAL.md), [catalog results](evidence/semantic-catalog-candidate-acquisition/RESULTS.md), [original SSC design](SEMANTIC_SOURCE_CATALOG.md).
+
+**Revision history:** Revision 1 (2026-12-13) defined the discovery-first profile proposal and matched-model plan. Revision 2 (2026-12-16) supersedes its immediate implementation sequence after the source-structure forensic review. It does not rewrite prior research or change historical experiment identities. The fixed G1 run is incomplete historical evidence and is retired; it will not be resumed.
 
 ## 1. Decision
 
@@ -123,6 +125,39 @@ Purpose: measure quality and economics of producing the **same metadata format**
 
 Use explicit denominators, unknown and unreviewed counts; unknown expansion is not a fabricated wrong expansion. No arbitrary composite score. Report concrete missed and erroneous terms, and whether local quality is adequate for Seneca. A single source cannot establish general model superiority or production retrieval benefit. If quality is satisfactory, inspect the full source inventory and compare document relevance, within-document versus global passage ranking. No new Gold Lab assignments or retrieval runs until separately approved.
 
-## 5. Next action
+## 5. Historical next action (revision 1; superseded by §6)
 
 Freeze the strict schema, matched prompt and authorized source bundle; then produce independent frontier and Qwen4 outputs. The current design file is a proposal, not execution authority. Preserve prior profiles and historical experiments. No new inference or production change has been performed by this documentation work.
+
+## 6. Post-forensic design revision 2 — source-native deterministic products
+
+This section records the revised architecture and governs where the earlier proposal conflicts with it. The immediate product is a useful source-navigation and source-authored terminology capability that works with the generation provider unavailable. Semantic interpretation, generated descriptions, catalog-aware rewriting, and retrieval/index changes remain separate research or release decisions.
+
+### 6.1 Binding design decisions
+
+1. **Outline-first structure.** Read embedded PDF outlines and resolve their physical-page destinations before attempting heading reconstruction. Keep authored outline observations separate from host-resolved relationships.
+2. **Local fallback.** Use existing numbering, parsed heading hierarchy, and qualified native observations as fallback signals per heading or region. Do not build a general visual-style hierarchy classifier for this increment.
+3. **Independent native locators.** Identify native cells and regions by source version, native artifact, table, row/column, page, and geometry when present. A missing or ambiguous flattened-text offset does not invalidate an independently established native locator; never invent a character span.
+4. **Source-authored dictionaries first.** Prefer explicit native header/cell relationships and source-authored glossary or abbreviation structures before any model classification. Keep ordinary specification tables separate.
+5. **Evidence-based applicability.** Resolve applicability from explicit row evidence, reconciled structure, and source identity. Preserve explicit, inherited, unknown, conflicting, and ambiguous states separately.
+6. **Lean provenance and product coverage.** Assertions carry value, origin, evidence references, qualification state, and material transformation. Locators carry source binding and binding state. Coverage and omitted regions live primarily at product level; a valid locator is not proof of semantic correctness.
+7. **Independent deterministic products.** Navigation and authored terminology may each be available, partial, ambiguous, or unavailable. Neither waits for a complete generated semantic profile. Existing source and parse artifacts remain immutable.
+8. **Live inference custody first.** Complete request-correlated private provider evidence and compact-contract qualification before authorizing any further source-bearing live model comparison. The previous G1 execution remains incomplete and retired.
+9. **Baselines before enrichment claims.** Establish candidate-budget sensitivity and non-generative representation baselines before attributing retrieval improvement to semantic enrichment.
+10. **Beta boundary.** PF01 navigation and PF02 native-bound authored terminology, integrated through PF-BETA, are the complete deterministic beta scope. They do not change passage IDs, passage indexes, or retrieval behavior.
+
+### 6.2 PF00 corpus survey findings
+
+The authorized read-only survey inspected the current revision-10 Well Logging workspace rather than relying on the historical source count. Its [aggregate report](evidence/semantic-profile-v2/PF00_CORPUS_STRUCTURE_SURVEY.md) is committed; the source-derived machine inventory is private and identified there by digest.
+
+On 2026-12-16 the current workspace contained 20 active PDF source versions and 20 checksum-verified parsed artifacts, covering 2,939 physical pages. Twelve PDFs exposed an embedded outline with 1,356 entries. All 1,343 entries that carried destinations resolved to physical pages. Eight PDFs had at least one exact same-page heading correspondence; four had resolving page destinations but no exact parsed-heading match. Eight PDFs had no outline. Across the parsed artifacts there were 3,827 heading blocks, 2,941 distinct nonempty section paths, and 1,160 parsed table blocks. These counts are availability observations, not source-wide accuracy claims.
+
+The active corpus manifest bound no native-structure sidecars. One separately retained, private MReX qualification sidecar is source- and parse-bound and may be used for the authorized development demonstration, but is not treated as active published coverage. Parser warning counts were zero for this inventory; this does not establish structural completeness. TOC- and dictionary-like heading keyword matches are discovery leads only, not verified classifications.
+
+### 6.3 Appendix B.3 development observation
+
+The retained Rev D source renders for physical pages 127–128 and the source-bound native sidecar independently confirm one logical B.3 dictionary split across two page-local tables: `#/tables/43` has 33 rows including its header (32 data rows) on page 127; `#/tables/44` has 21 rows including its header (20 data rows) on page 128. The two-page sample has 52 data rows, 52 nonempty identifier cells, 52 nonempty description cells, and 52 unique identifiers. The exact native table and page relationships are preserved; the two physical tables remain distinct until the separately tested continuation rule establishes the logical relation. This is a verified development observation, not a hard-coded acceptance count or a corpus-wide guarantee.
+
+### 6.4 Deferred research and release boundaries
+
+PF03A and PF03B remain prerequisites to any new live model-extraction comparison. PF04 and PF05 remain gated research. PF06A–PF06D remain planned retrieval comparisons; none are part of the deterministic beta. The original G1 run, its charged attempts, and all prior MReX experiments remain unchanged. No inference, embedding, retrieval, reindexing, source conversion, OCR, workspace publication, or Gold Lab operation is implied by this design revision.

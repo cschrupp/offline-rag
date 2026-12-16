@@ -1,6 +1,6 @@
 # Seneca — research and design references
 
-**Updated:** 2026-12-13
+**Updated:** 2026-12-16
 
 **Repository baseline examined:** `2746f1376cebaa356f57f0c61b98b0735a257361`
 
@@ -109,20 +109,22 @@ Research informing the discovery-first profile redesign. These are annotated ref
 | SSC-REF-05 | NLM, [MeSH](https://www.nlm.nih.gov/mesh/meshhome.html), [MEDLINE indexing](https://www.nlm.nih.gov/bsd/indexing/index.html). | Controlled subject descriptors and indexing; medical analogy, not an oilfield vocabulary. |
 | SSC-REF-06 | OASIS, [DITA 1.3 short description](https://docs.oasis-open.org/dita/dita/v1.3/csprd01/part1-base/langRef/base/shortdesc.html). | Concise topic purpose; 50-word guidance is specific to the DITA element. |
 | SSC-REF-07 | [S1000D](https://s1000d.org/?page_id=101). | Technical content separated from identification, status and applicability. |
-| SSC-REF-08 | Energistics, [PWLS](https://curves.energistics.org/pwls/), [Curve Catalog](https://curves.energistics.org/), [Baker Hughes curves](https://curves.energistics.org/catalog/Baker_Hughes/curves/) and [curves within tools](https://curves.energistics.org/catalog/Baker_Hughes/curves_within_tools/). | Vendor-neutral property kinds and vendor/tool-specific mnemonic mappings; do not assume every legacy mnemonic or acquisition parameter is covered. |
+| SSC-REF-08 | Energistics, [PWLS v4.0](https://energistics.org/practical-well-log-standard), [Curve Catalog](https://curves.energistics.org/), [Baker Hughes curves](https://curves.energistics.org/catalog/Baker_Hughes/curves/) and [curves within tools](https://curves.energistics.org/catalog/Baker_Hughes/curves_within_tools/). | Distinguish normative PWLS v4.0 from the separate informative community-maintained Curve Catalog. Pin standard version and catalog revision/content digest for future mappings; do not assume full coverage of legacy mnemonics or acquisition parameters. |
 | SSC-REF-09 | Elastic, [GenAI for Customer Support — Part 2: Building a Knowledge Library](https://www.elastic.co/search-labs/blog/genai-customer-support-building-a-knowledge-library) (2024). | Semantic title/summary retrieval plus lexical source content; deployed architecture, not controlled Seneca evidence. |
 | SSC-REF-10 | Anthropic, [Contextual Retrieval](https://www.anthropic.com/research/contextual-retrieval) (2024). | Short chunk-specific contextualization, distinct from shared section concatenation. |
-| SSC-REF-11 | [DAPR](https://aclanthology.org/2024.acl-long.236/) (ACL 2024). | Document-aware passage retrieval and missing document context. |
+| SSC-REF-11 | [DAPR](https://aclanthology.org/2024.acl-long.236/) (ACL 2024). | Non-generative document-aware passage representation comparator. Do not assume title/section context resolves every retrieval failure; compare against unchanged-passage and matched representation controls. |
 | SSC-REF-12 | [MC-indexing](https://aclanthology.org/2024.findings-emnlp.150/) (EMNLP Findings 2024). | Independent text, keyword and summary views. |
 | SSC-REF-13 | [When do Generative Query and Document Expansions Fail?](https://aclanthology.org/2024.findings-eacl.134/) (EACL Findings 2024). | Expansion may degrade strong retrievers; assess discriminative utility. |
 | SSC-REF-14 | [KPEval](https://aclanthology.org/2024.findings-acl.117/) (ACL Findings 2024). | Reference agreement, faithfulness, diversity and utility of keyphrases. |
 | SSC-REF-15 | [Structural Information Representation for Retrieval over Hierarchical Technical Documents](https://doi.org/10.3390/electronics15184190) (Electronics 2026). | Technical standards: document, section and passage representation tradeoffs. |
-| SSC-REF-16 | [TechDocRAG](https://doi.org/10.3390/ai7050161) (AI 2026). | Preserve technical-document element relations and evidence. |
+| SSC-REF-16 | [TechDocRAG](https://doi.org/10.3390/ai7050161) (AI 2026). | Architectural reference for technical-document relations and evidence. The reported generator comparison uses Gemini-3.1-Flash-Lite-Preview; implementation and derived materials are available from the authors on request and are not an independently runnable Seneca baseline here. The identifier-corruption result (including deterioration beyond roughly 10% in that study) is setup-specific, not a universal parsing threshold. |
 | SSC-REF-17 | [RAPTOR](https://arxiv.org/abs/2401.18059) (2024). | Hierarchical abstraction; optional future comparison. |
-| SSC-REF-18 | [Late Chunking](https://arxiv.org/abs/2409.04701) (2024). | Contextual embeddings without generated descriptions. |
-| SSC-REF-19 | Microsoft, [GraphRAG indexing](https://microsoft.github.io/graphrag/index/overview/). | Entity and relationship indexing; deferred for Seneca. |
+| SSC-REF-18 | [Late Chunking](https://arxiv.org/abs/2409.04701) (2024). | Explicit research comparator for contextual embeddings without generated descriptions. First verify that the selected embedding adapter exposes token-level representations and supports pooling over original passage spans; otherwise document a bounded feasibility deferral. |
+| SSC-REF-19 | Microsoft, [GraphRAG indexing](https://microsoft.github.io/graphrag/index/overview/). | Entity and relationship indexing; remains deferred absent independent evidence that simpler source-native and retrieval baselines are insufficient. |
 | SSC-REF-20 | Elastic, [Combined fields query](https://www.elastic.co/docs/reference/query-languages/query-dsl/query-dsl-combined-fields-query). | Explicit field-aware lexical scoring; avoid altering original BM25 indiscriminately. |
 | SSC-REF-21 | DLF, [Metadata Assessment Framework](https://dlfmetadataassessment.github.io/projects/framework/). | Evaluate accuracy, consistency, completeness and discovery fitness. |
 | SSC-REF-22 | Liu et al., [Lost in the Middle](https://arxiv.org/abs/2307.03172) (TACL 2024). | Context capacity is not equivalent to effective information use. |
+| SSC-REF-23 | [JSONSchemaBench](https://arxiv.org/abs/2501.10868) (2025). | Qualification of actual structured-output constraints, schema coverage and efficiency; grammar acceptance does not establish semantic validity. |
+| SSC-REF-24 | Docling, [Heading hierarchy](https://docling-project.github.io/docling/usage/heading_levels/). | Upstream heading-hierarchy capability to monitor. Confirm the installed/locked version before consuming it; no dependency upgrade is implied. |
 
 Retain IR-01–07 as existing retrieval foundations. External vocabulary mapping is a distinct, versioned activity; source-only metadata comparisons must not silently introduce external definitions. No source-specific proprietary text or model output belongs in this bibliography.
