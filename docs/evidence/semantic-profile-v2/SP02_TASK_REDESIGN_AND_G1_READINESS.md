@@ -455,9 +455,9 @@ The provider returned HTTP 200, `finish_reason=stop`, 1,216 prompt tokens, 149 c
 
 The attempt is charged as `invalid_output`; the diagnostic run stopped after one submission, with zero accepted task checkpoints and no later requests. The exact rejected content is retained privately with artifact SHA-256 `4f19f0719dd1249d98d64c2dbc9006db4d051e399778282749bacd45bbf9516b`; the retained response-content SHA-256 is `90a348b964436e9a793d49b152e2784923f52369f9c56f545fc7e1eb7460a07d`. This is a semantic/source-row binding failure, not output truncation, provider transport failure, or grounds to weaken validation.
 
-### D2 and D3 requests prepared but not submitted
+### D2 and D3 status at the D4 disposition
 
-Both requests were built and measured before the D4 replay, bound to the same source/run configuration, and retained privately. They were not submitted because D4 failed and the authorized sequence required stopping at the first material failure.
+At the 2026-12-15 D4 stop, both requests had been built and measured against the same source/run configuration but were not submitted because the then-authorized sequence stopped at the first material failure. Their later, separately authorized execution is recorded below.
 
 | Prepared request | Source scope | Measured input incl. guard | Output reservation | Request SHA-256 | Status |
 | --- | --- | ---: | ---: | --- | --- |
@@ -490,3 +490,24 @@ The retained D4 response and the exact row in its request were compared in priva
 For a future, separately authorized navigation request, add this one clarification to the stage instruction: **“Each label must be an exact contiguous substring of the selected raw source row; do not concatenate text from separate columns or cells. If no faithful label is contiguous in that row, omit that reference.”** The existing caller supplies `instructions_by_stage`; there is no canonical prompt constant to update. This changes the prompt identity and must use a new immutable run configuration. It does not authorize another navigation submission.
 
 A provider-free regression now uses a synthetic row with separate number and heading cells and the retained output label `1.0 Overview`. It confirms the unchanged validator rejects the combined label while accepting the exact heading substring. No fuzzy matching, normalization, silent repair, or source-derived row text was added to the test.
+
+## Authorized independent D2/D3 continuation — 2026-12-16
+
+Human authorization permitted one submission each for the prepared D2 and D3 requests, with no retries or request changes. Both requests were revalidated against the pinned Rev D PDF, parsed artifact, deterministic seed, Qwen4 tokenizer and parent preflight before execution. They ran under distinct one-submission checkpoint scopes. The original G1 run, the D4 attempt, and the prepared parent manifest were not modified.
+
+The runtime preflight and post-D2 check identified PolyStrata 0.1.66, model `qwen4-35b-a3b-ud-q4_k_xl`, 65,536-token context, one idle slot, and chat-template SHA-256 `50383841da44f207c2963a785171af043576cd160e905140878537cf72dd4e78`. Temperature was 0, thinking was disabled, and the timeout was 1,800 seconds. GGUF byte identity remains unverified. The post-D3 read-only check reported the same loaded model and template with the slot idle.
+
+| Run | Request SHA-256 | Input / output reservation | Result | Usage and latency |
+| --- | --- | ---: | --- | --- |
+| `sp02-g1-d2-body-qwen4-v1` | `a6c8288960dc021174901f6eb614d44df5330ce1c77d90d6ad0fd690d9a54669` | 6,470 / 4,096 tokens | One HTTP 200 response, `finish_reason=stop`, retained as `invalid_output`; no accepted task checkpoint | Provider usage: 6,445 prompt + 2,605 completion tokens (9,050 total); 59,211 ms |
+| `sp02-g1-d3-terminology-qwen4-v1` | `159f433833778954abb4303b944276e34a89df377125421a71db31ac0d79ef9b` | 8,156 / 8,192 tokens | One HTTP 502, retained as `provider_error`; no semantic response | 172,357 ms; no completion usage or finish reason was returned |
+
+D2 supplied 64 source contexts in source order across physical pages 7–12. Its rejected body contained eight topic observations and no omission records. The raw observations cited all 64 supplied context IDs, but each of the eight `topic.status` fields used the unsupported value `supported`; canonical validation rejected all eight enum fields. Description status values were `explicit_source`. These raw citation counts are not accepted semantic coverage, and the response was not materialized or reused.
+
+D3 used one source context (`ctx_1464`) with 133 deterministic candidate cues in that context. The prepared request assigned 101 candidates; the other 32 remained outside this diagnostic. The request was the deterministic source-order subpartition and was unchanged. The HTTP 502 response body and token usage were unavailable; its underlying server cause is undetermined. No retry was attempted. D2’s semantic-validation failure did not block the separately authorized D3 request, and the post-D3 runtime check found the model healthy and idle.
+
+Exactly two submissions are charged across these independent scopes. Both scopes contain one attempt and zero accepted result-cache entries. The rejected D2 response is privately retained and checksum-bound to its request. The D3 attempt retains the HTTP status and elapsed time but no response body. Private files remain under `/home/user/.local/share/seneca/qualifications/semantic-profile-v2/diagnostics/sp02-g1-authorized-independent-d2-d3-qwen4-v2` and the existing semantic-enrichment checkpoint roots, with mode `0700` directories and `0600` files. No proprietary response content is copied into Git.
+
+The one-off diagnostic runner’s private `outcome.json` summary has an aggregation defect: its `attempts_charged` field is zero because per-run summaries omitted their attempt counts. It is preserved unchanged. A private reconciliation derives the correct total of two from the immutable checkpoint attempts; SHA-256 `bea6953da710ce2c1832ad5364618eccda98d002f049735493d4806176511703`.
+
+This continuation did not produce a validated terminology result or a functioning semantic profile. The original G1 remains incomplete and unchanged; no navigation retry, candidate-subpartition integration, full-document run, adaptive arm, retrieval, reindexing, workspace mutation, Knowledge Memory capture, Gold Lab activity, or production activation followed.
