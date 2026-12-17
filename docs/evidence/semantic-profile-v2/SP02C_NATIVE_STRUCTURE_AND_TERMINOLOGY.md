@@ -224,7 +224,7 @@ and generated IDs, so literal string equality is not the regression criterion.
 Private JUnit report digests are baseline `7d643989743cc63fd7952238f0cf8d68e026c86925d0556a0a0665124607feb0`
 and candidate `a0e34efbf96fca382509b8b46539996d1ea74c568b501286521592fc689b22e9`;
 the private normalized comparison is `r6-backend-comparison.json` (SHA-256
-`786ca8b9f9bdf973df03218dd2091a01e6cf37f204708c4f2270165249cd9f03`).
+`c46af1db2a551a258b821a93116e22097eded5418c12b6ada5e8950a5149be26`).
 
 Focused backend suites passed **49 tests**. The complete frontend suite passed
 **510 tests across 60 files** on its final run. An initial unconstrained run
@@ -236,7 +236,7 @@ existing large-bundle advisory. Ruff lint and format checks passed on changed
 Python paths using available Ruff 0.16.10; the project lock pins 0.16.6. No
 dependency or lockfile changed. `git diff --check` passed.
 The private frontend check summary is `r6-frontend-checks.json` (SHA-256
-`0a6afa315829b163cf79f2ef37ebb847478fb7cfce10e89df28f71bbda4295a7`).
+`2a6c4bb9632f051272a689e7b0319c566e45181689143adb88959f4ef4b48546`).
 
 No inference, publication, Docling conversion, retrieval, index mutation,
 active workspace mutation, Knowledge Memory capture or frozen experiment
