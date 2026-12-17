@@ -322,3 +322,15 @@ declarations or lockfile changed. Two mocked PDF-path tests initially needed
 the installed Docling distribution metadata. Both passed in the final run.
 Ruff lint and format checks, Python 3.14 compilation and Git whitespace checks
 passed. No live provider call or source transmission occurred.
+
+## Correction to the Python qualification note (2026-12-17)
+
+The SP02E provider-free qualification paragraph above incorrectly says PEP 758
+exception syntax requires Python 3.14. PEP 758 makes the unparenthesized
+multiple-exception clause valid in Python 3.14; it is consistent with this
+project's `requires-python = ">=3.14,<3.15"` and Ruff `target-version = "py314"`.
+The earlier Python 3.12 copy was a test-environment workaround, not a language
+compatibility requirement. For PF00–PF-BETA corrective qualification, Python
+3.14.5 and pytest 9.1.1 were available and focused tests ran directly in the
+project environment. No syntax-only `pipeline.py` change is present in this
+corrective diff, and the accepted starting file is unchanged by this work.

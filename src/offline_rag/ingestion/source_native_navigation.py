@@ -21,8 +21,8 @@ from offline_rag.ingestion.semantic_profile_discovery import (
 )
 from offline_rag.ingestion.semantic_source_analysis import NativeHeadingObservation
 
-SOURCE_NATIVE_NAVIGATION_CONTRACT = "source-native-navigation-projection-v1"
-SOURCE_NATIVE_NAVIGATION_IMPLEMENTATION = "source-native-navigation-reconcile-1"
+SOURCE_NATIVE_NAVIGATION_CONTRACT = "source-native-navigation-projection-v2"
+SOURCE_NATIVE_NAVIGATION_IMPLEMENTATION = "source-native-navigation-reconcile-2"
 
 _SECTION_NUMBER = re.compile(
     r"^\s*(?P<number>(?:[A-Z](?:\.\d+)+|\d+(?:\.\d+)*(?:[A-Z])?))"
@@ -108,7 +108,7 @@ class OutlineObservationV1(StrictModel):
         return self
 
 
-class NavigationSectionV1(StrictModel):
+class NavigationSectionV2(StrictModel):
     """One authored or parsed heading with conservative relationships."""
 
     section_id: StrictStr = Field(pattern=r"^navsec_[a-f0-9]{64}$")
@@ -118,6 +118,9 @@ class NavigationSectionV1(StrictModel):
     source_observation_ids: list[StrictStr]
     parent_section_id: StrictStr | None
     parent_status: Literal["root", "resolved", "ambiguous", "unresolved"]
+    parent_basis: Literal[
+        "root", "authored_outline", "section_number", "native_structure", "unresolved"
+    ]
     child_section_ids: list[StrictStr]
     physical_page_number: StrictInt | None = Field(default=None, ge=1)
     printed_page_label: StrictStr | None
@@ -129,18 +132,34 @@ class NavigationSectionV1(StrictModel):
         "unmatched",
         "not_applicable",
     ]
+    observed_parsed_section_path: list[StrictStr] | None
     direct_block_ids: list[StrictStr]
     descendant_block_ids: list[StrictStr]
-    coverage_status: Literal[
-        "parsed_section_path",
-        "heading_only",
-        "ambiguous",
-        "unavailable",
+    direct_coverage_status: Literal["reconciled", "partial", "ambiguous", "unavailable"]
+    descendant_coverage_status: Literal[
+        "reconciled", "partial", "ambiguous", "unavailable"
     ]
+    parser_path_conflict_block_ids: list[StrictStr]
     conflict_observation_ids: list[StrictStr]
 
+    @model_validator(mode="after")
+    def validate_parent_state(self) -> NavigationSectionV2:
+        if self.parent_status in {"ambiguous", "unresolved"} and (
+            self.parent_section_id is not None
+        ):
+            raise ValueError("unresolved section relationships cannot assert a parent")
+        if self.parent_status == "resolved" and self.parent_section_id is None:
+            raise ValueError("resolved section relationships require a parent")
+        if self.parent_status == "root" and self.parent_section_id is not None:
+            raise ValueError("root sections cannot name a parent")
+        if self.parent_status in {"ambiguous", "unresolved"} and (
+            self.parent_basis != "unresolved"
+        ):
+            raise ValueError("unresolved section relationships need unresolved basis")
+        return self
 
-class SourceNativeNavigationProjectionV1(StrictModel):
+
+class SourceNativeNavigationProjectionV2(StrictModel):
     """Versioned navigation result; does not alter parsed or indexed artifacts."""
 
     schema_version: Literal[SOURCE_NATIVE_NAVIGATION_CONTRACT]
@@ -149,17 +168,20 @@ class SourceNativeNavigationProjectionV1(StrictModel):
     source_binding: NavigationSourceBindingV1
     page_count: StrictInt = Field(ge=1)
     outline_status: Literal["present", "absent", "unavailable"]
-    availability: Literal["complete", "partial", "unavailable"]
-    completeness_basis: Literal["parsed_structural_observations"]
+    availability: Literal["available", "partial", "unavailable"]
+    heading_observation_status: Literal["complete", "partial", "unavailable"]
+    hierarchy_status: Literal["resolved", "partial", "unavailable"]
+    block_coverage_status: Literal["established", "partial", "unavailable"]
+    completeness_basis: Literal["bound_source_observations"]
     expected_heading_block_count: StrictInt = Field(ge=0)
     represented_heading_block_ids: list[StrictStr]
     omitted_heading_block_ids: list[StrictStr]
     outline_observations: list[OutlineObservationV1]
-    sections: list[NavigationSectionV1]
+    sections: list[NavigationSectionV2]
     limitations: list[StrictStr]
 
     @model_validator(mode="after")
-    def validate_projection(self) -> SourceNativeNavigationProjectionV1:
+    def validate_projection(self) -> SourceNativeNavigationProjectionV2:
         if len(set(self.represented_heading_block_ids)) != len(
             self.represented_heading_block_ids
         ):
@@ -222,18 +244,27 @@ class SourceNativeNavigationProjectionV1(StrictModel):
                     item for item in self.sections if item.section_id == parent_id
                 )
                 parent_id = parent.parent_section_id
-        if self.availability == "complete" and (
+        if self.heading_observation_status == "complete" and (
             self.omitted_heading_block_ids
-            or any(
-                item.destination_status != "resolved"
-                for item in self.outline_observations
-            )
-            or any(
-                item.heading_binding_status in {"ambiguous", "conflicting", "unmatched"}
-                for item in self.sections
-            )
+            or len(self.represented_heading_block_ids)
+            != self.expected_heading_block_count
         ):
-            raise ValueError("complete navigation cannot contain unresolved coverage")
+            raise ValueError(
+                "complete heading observations cannot omit parsed headings"
+            )
+        if self.hierarchy_status == "resolved" and any(
+            section.parent_status in {"ambiguous", "unresolved"}
+            for section in self.sections
+        ):
+            raise ValueError("resolved hierarchy cannot contain unresolved parents")
+        if self.block_coverage_status == "established" and any(
+            section.direct_coverage_status != "reconciled"
+            or section.descendant_coverage_status != "reconciled"
+            for section in self.sections
+        ):
+            raise ValueError(
+                "established block coverage cannot include incomplete sections"
+            )
         expected = source_native_navigation_identity(self)
         if self.projection_id != expected:
             raise ValueError("navigation projection identity is invalid")
@@ -252,7 +283,7 @@ def _canonical_sha256(value: object) -> str:
 
 
 def source_native_navigation_identity(
-    projection: SourceNativeNavigationProjectionV1,
+    projection: SourceNativeNavigationProjectionV2,
 ) -> str:
     """Return the immutable projection identity excluding its own ID."""
     value = projection.model_dump(mode="json", exclude={"projection_id"})
@@ -354,40 +385,258 @@ def _parsed_number_parent(number: str | None) -> str | None:
     return prefix
 
 
-def _coverage_for_heading(
-    parsed: ParsedDocument,
-    heading_block_id: str | None,
-    heading_path_counts: dict[tuple[str, ...], int],
-) -> tuple[list[str], list[str], str]:
-    if heading_block_id is None:
-        return [], [], "unavailable"
-    block = next((item for item in parsed.blocks if item.id == heading_block_id), None)
-    if block is None:
-        return [], [], "unavailable"
-    path = tuple(block.section_path)
+def _numbering_conflicts(parent_number: str | None, child_number: str | None) -> bool:
+    """Return whether explicit numbering contradicts a proposed parent."""
+    expected_parent = _parsed_number_parent(child_number)
+    return (
+        expected_parent is not None
+        and parent_number is not None
+        and expected_parent != parent_number
+    )
+
+
+def _trusted_parent_chain(
+    section: NavigationSectionV2,
+    sections_by_id: dict[str, NavigationSectionV2],
+) -> list[str] | None:
+    """Return an accepted ancestry chain, or ``None`` for unresolved links."""
+    chain = [section.section_id]
+    current = section
+    while current.parent_status != "root":
+        if current.parent_status != "resolved" or current.parent_section_id is None:
+            return None
+        parent = sections_by_id.get(current.parent_section_id)
+        if parent is None:
+            return None
+        chain.append(parent.section_id)
+        current = parent
+    chain.reverse()
+    return chain
+
+
+def _parser_path_conflicts(
+    path: list[str],
+    expected_ancestry: list[str],
+    sections_by_id: dict[str, NavigationSectionV2],
+) -> bool:
+    """Detect parser paths that name a known section outside accepted ancestry."""
     if not path:
-        return [block.id], [block.id], "heading_only"
-    normalized_path = tuple(_normalize_label(part) for part in path)
-    if heading_path_counts.get(normalized_path, 0) != 1:
-        return [], [], "ambiguous"
-    direct: list[str] = []
-    descendants: list[str] = []
-    for candidate in parsed.blocks:
-        candidate_path = tuple(
-            _normalize_label(part) for part in candidate.section_path
-        )
-        if candidate_path == normalized_path:
-            direct.append(candidate.id)
-            descendants.append(candidate.id)
-        elif (
-            len(candidate_path) > len(normalized_path)
-            and candidate_path[: len(normalized_path)] == normalized_path
+        return False
+    aliases: dict[str, set[str]] = defaultdict(set)
+    for section in sections_by_id.values():
+        aliases[_normalize_label(section.label)].add(section.section_id)
+        if section.section_number:
+            aliases[_normalize_label(f"{section.section_number} {section.label}")].add(
+                section.section_id
+            )
+    for observed_label in path:
+        matched = aliases.get(_normalize_label(observed_label), set())
+        if matched and not matched.issubset(set(expected_ancestry)):
+            return True
+    return False
+
+
+def _reconcile_block_coverage(
+    parsed: ParsedDocument,
+    sections: list[NavigationSectionV2],
+    outline_observations: list[OutlineObservationV1],
+    native_headings: tuple[NativeHeadingObservation, ...],
+) -> list[NavigationSectionV2]:
+    """Assign parsed blocks using bound heading boundaries, never parser paths."""
+    sections_by_id = {section.section_id: section for section in sections}
+    sections_by_heading: dict[str, list[NavigationSectionV2]] = defaultdict(list)
+    for section in sections:
+        if section.heading_block_id:
+            sections_by_heading[section.heading_block_id].append(section)
+
+    direct_ids: dict[str, list[str]] = {section.section_id: [] for section in sections}
+    partial_sections: set[str] = set()
+    ambiguous_sections: set[str] = set()
+    page_only_barriers = sorted(
+        {
+            section.physical_page_number
+            for section in sections
+            if section.origin == "pdf_outline"
+            and section.heading_block_id is None
+            and section.physical_page_number is not None
+        }
+    )
+    blocked_through_page = 0
+    pending_barriers = iter(page_only_barriers)
+    next_barrier = next(pending_barriers, None)
+    active_section_id: str | None = None
+
+    for block in sorted(parsed.blocks, key=lambda item: item.order):
+        if block.page_number is not None:
+            while next_barrier is not None and block.page_number >= next_barrier:
+                if active_section_id is not None:
+                    partial_sections.add(active_section_id)
+                active_section_id = None
+                blocked_through_page = max(blocked_through_page, next_barrier)
+                next_barrier = next(pending_barriers, None)
+
+        if block.content_type is ContentType.HEADING:
+            matches = sections_by_heading.get(block.id, [])
+            if len(matches) != 1:
+                ambiguous_sections.update(section.section_id for section in matches)
+                if active_section_id is not None:
+                    partial_sections.add(active_section_id)
+                active_section_id = None
+                continue
+            section = matches[0]
+            if (
+                block.page_number is not None
+                and block.page_number <= blocked_through_page
+            ):
+                partial_sections.add(section.section_id)
+                active_section_id = None
+                continue
+            direct_ids[section.section_id].append(block.id)
+            active_section_id = section.section_id
+            continue
+
+        if active_section_id is None:
+            continue
+        if block.page_number is not None and block.page_number <= blocked_through_page:
+            partial_sections.add(active_section_id)
+            active_section_id = None
+            continue
+        direct_ids[active_section_id].append(block.id)
+
+    # A known but unresolved outline child may belong to its authored parent;
+    # preserve that uncertainty in descendant coverage without accepting the link.
+    section_for_observation = {
+        observation.observation_id: observation.section_id
+        for observation in outline_observations
+    }
+    unresolved_parent_targets: set[str] = set()
+    for observation in outline_observations:
+        child = sections_by_id.get(observation.section_id)
+        if child is None or child.parent_status not in {"ambiguous", "unresolved"}:
+            continue
+        if observation.parent_observation_id:
+            parent_id = section_for_observation.get(observation.parent_observation_id)
+            if parent_id is not None:
+                unresolved_parent_targets.add(parent_id)
+
+    aliases: dict[str, set[str]] = defaultdict(set)
+    for section in sections:
+        aliases[_normalize_label(section.label)].add(section.section_id)
+        if section.section_number:
+            aliases[_normalize_label(f"{section.section_number} {section.label}")].add(
+                section.section_id
+            )
+    for section in sections:
+        if section.parent_status not in {"ambiguous", "unresolved"}:
+            continue
+        for possible_parent in (section.observed_parsed_section_path or [])[:-1]:
+            unresolved_parent_targets.update(
+                aliases.get(_normalize_label(possible_parent), set())
+            )
+
+    section_by_native_ref = {
+        reference: section.section_id
+        for section in sections
+        for reference in section.source_observation_ids
+        if reference.startswith("#/")
+    }
+    for heading in native_headings:
+        section_id = section_by_native_ref.get(heading.native_ref)
+        section = sections_by_id.get(section_id or "")
+        if (
+            section is None
+            or section.parent_status not in {"ambiguous", "unresolved"}
+            or not heading.ancestor_heading_refs
         ):
-            descendants.append(candidate.id)
-    if block.id not in direct:
-        direct.append(block.id)
-        descendants.append(block.id)
-    return direct, descendants, "parsed_section_path"
+            continue
+        possible_parent_id = section_by_native_ref.get(
+            heading.ancestor_heading_refs[-1]
+        )
+        if possible_parent_id is not None:
+            unresolved_parent_targets.add(possible_parent_id)
+
+    descendants: dict[str, list[str]] = {section.section_id: [] for section in sections}
+    for section in sections:
+        chain = _trusted_parent_chain(section, sections_by_id)
+        if chain is None:
+            chain = [section.section_id]
+        for ancestor_id in chain:
+            descendants[ancestor_id].extend(direct_ids[section.section_id])
+
+    output: list[NavigationSectionV2] = []
+    for section in sections:
+        direct = direct_ids[section.section_id]
+        heading_is_unique = (
+            section.heading_block_id is not None
+            and len(sections_by_heading.get(section.heading_block_id, [])) == 1
+        )
+        if section.heading_block_id is None:
+            direct_status = "unavailable"
+        elif not heading_is_unique or section.section_id in ambiguous_sections:
+            direct_status = "ambiguous"
+        elif not direct or section.section_id in partial_sections:
+            direct_status = "partial"
+        else:
+            direct_status = "reconciled"
+
+        child_sections = [
+            candidate
+            for candidate in sections
+            if candidate.section_id != section.section_id
+            and section.section_id
+            in (_trusted_parent_chain(candidate, sections_by_id) or [])
+        ]
+        descendant_status: str
+        if not descendants[section.section_id]:
+            descendant_status = "unavailable"
+        elif direct_status in {"ambiguous", "unavailable"} or (
+            direct_status == "partial"
+            or section.section_id in unresolved_parent_targets
+            or any(
+                candidate.section_id in partial_sections for candidate in child_sections
+            )
+        ):
+            descendant_status = "partial"
+        else:
+            descendant_status = "reconciled"
+
+        ancestry = _trusted_parent_chain(section, sections_by_id)
+        conflicts: list[str] = []
+        if ancestry is not None:
+            block_by_id = {block.id: block for block in parsed.blocks}
+            conflicts = [
+                block_id
+                for block_id in direct
+                if block_by_id[block_id].section_path
+                and _parser_path_conflicts(
+                    block_by_id[block_id].section_path,
+                    ancestry,
+                    sections_by_id,
+                )
+            ]
+        observed_path = None
+        if section.heading_block_id:
+            heading = next(
+                (item for item in parsed.blocks if item.id == section.heading_block_id),
+                None,
+            )
+            if heading is not None and heading.section_path:
+                observed_path = list(heading.section_path)
+
+        output.append(
+            section.model_copy(
+                update={
+                    "observed_parsed_section_path": observed_path,
+                    "direct_block_ids": direct,
+                    "descendant_block_ids": descendants[section.section_id],
+                    "direct_coverage_status": direct_status,
+                    "descendant_coverage_status": descendant_status,
+                    "parser_path_conflict_block_ids": conflicts,
+                }
+            )
+        )
+
+    return output
 
 
 def build_source_native_navigation_projection(
@@ -398,7 +647,7 @@ def build_source_native_navigation_projection(
     outline_entries: tuple[PdfOutlineEntry, ...] | list[PdfOutlineEntry] | None,
     native_headings: tuple[NativeHeadingObservation, ...] = (),
     native_structure_sidecar_id: str | None = None,
-) -> SourceNativeNavigationProjectionV1:
+) -> SourceNativeNavigationProjectionV2:
     """Build an immutable outline-first map from verified existing evidence."""
     if page_count < 1:
         raise ValueError("source page count must be positive")
@@ -426,13 +675,6 @@ def build_source_native_navigation_projection(
         block for block in parsed.blocks if block.content_type is ContentType.HEADING
     ]
     heading_by_id = {block.id: block for block in headings}
-    path_counts: dict[tuple[str, ...], int] = defaultdict(int)
-    for block in headings:
-        if block.section_path:
-            path_counts[
-                tuple(_normalize_label(part) for part in block.section_path)
-            ] += 1
-
     entries = tuple(outline_entries or ())
     observation_ids = [_observation_id(source_binding, item) for item in entries]
     section_ids = [
@@ -440,10 +682,11 @@ def build_source_native_navigation_projection(
         for item_id in observation_ids
     ]
     outline_obs: list[OutlineObservationV1] = []
-    sections: list[NavigationSectionV1] = []
+    sections: list[NavigationSectionV2] = []
     represented: set[str] = set()
     unresolved = False
     parent_stack: list[tuple[int, int]] = []
+    sections_by_number: dict[str, list[str]] = defaultdict(list)
 
     for index, entry in enumerate(entries):
         while parent_stack and parent_stack[-1][0] >= entry.level:
@@ -452,16 +695,55 @@ def build_source_native_navigation_projection(
         parent_observation_id = (
             observation_ids[parent_index] if parent_index is not None else None
         )
-        parent_section_id = (
-            section_ids[parent_index] if parent_index is not None else None
-        )
-        if parent_index is not None and entry.level > entries[parent_index].level + 1:
-            parent_status: Literal["root", "resolved", "ambiguous", "unresolved"] = (
-                "unresolved"
+        section_number = _number_and_title(entry.label)[0]
+        parent_section_id: str | None = None
+        parent_status: Literal["root", "resolved", "ambiguous", "unresolved"]
+        parent_basis: Literal[
+            "root",
+            "authored_outline",
+            "section_number",
+            "native_structure",
+            "unresolved",
+        ]
+        conflict_ids: list[str] = []
+        expected_parent_number = _parsed_number_parent(section_number)
+        if parent_index is not None:
+            authored_parent = sections[parent_index]
+            skips_outline_level = entry.level > entries[parent_index].level + 1
+            number_conflict = _numbering_conflicts(
+                authored_parent.section_number, section_number
             )
-            unresolved = True
+            parent_is_trusted = authored_parent.parent_status in {"root", "resolved"}
+            if skips_outline_level or number_conflict or not parent_is_trusted:
+                parent_status = "unresolved"
+                parent_basis = "unresolved"
+                conflict_ids = [observation_ids[index]]
+                unresolved = True
+            else:
+                parent_status = "resolved"
+                parent_basis = "authored_outline"
+                parent_section_id = authored_parent.section_id
+        elif expected_parent_number is not None:
+            candidates = [
+                section_id
+                for section_id in sections_by_number.get(expected_parent_number, [])
+                if next(
+                    section for section in sections if section.section_id == section_id
+                ).parent_status
+                in {"root", "resolved"}
+            ]
+            if len(candidates) == 1:
+                parent_status = "resolved"
+                parent_basis = "section_number"
+                parent_section_id = candidates[0]
+            else:
+                parent_status = "ambiguous" if len(candidates) > 1 else "unresolved"
+                parent_basis = "unresolved"
+                conflict_ids = [observation_ids[index]]
+                unresolved = True
         else:
-            parent_status = "resolved" if parent_section_id else "root"
+            parent_status = "root"
+            parent_basis = "root"
         parent_stack.append((entry.level, index))
 
         match_status, heading_id = _heading_matches(parsed, entry, page_count)
@@ -501,11 +783,8 @@ def build_source_native_navigation_projection(
                 section_id=section_ids[index],
             )
         )
-        direct, descendants, coverage_status = _coverage_for_heading(
-            parsed, heading_id, path_counts
-        )
         sections.append(
-            NavigationSectionV1(
+            NavigationSectionV2(
                 section_id=section_ids[index],
                 label=entry.label,
                 section_number=_number_and_title(entry.label)[0],
@@ -513,6 +792,7 @@ def build_source_native_navigation_projection(
                 source_observation_ids=[observation_ids[index]],
                 parent_section_id=parent_section_id,
                 parent_status=parent_status,
+                parent_basis=parent_basis,
                 child_section_ids=[],
                 physical_page_number=(
                     entry.physical_page_number
@@ -532,16 +812,23 @@ def build_source_native_navigation_projection(
                     if match_status in {"unmatched", "exact_other_page"}
                     else "not_applicable"
                 ),
-                direct_block_ids=direct,
-                descendant_block_ids=descendants,
-                coverage_status=coverage_status,
+                observed_parsed_section_path=None,
+                direct_block_ids=[],
+                descendant_block_ids=[],
+                direct_coverage_status="unavailable",
+                descendant_coverage_status="unavailable",
+                parser_path_conflict_block_ids=[],
                 conflict_observation_ids=(
-                    [observation_ids[index]]
+                    conflict_ids
+                    if conflict_ids
+                    else [observation_ids[index]]
                     if match_status == "number_conflict"
                     else []
                 ),
             )
         )
+        if section_number:
+            sections_by_number[section_number].append(section_ids[index])
         unresolved = (
             unresolved
             or match_status not in {"unique_exact"}
@@ -551,11 +838,8 @@ def build_source_native_navigation_projection(
     # Preserve parsed numbered headings not represented by a unique authored
     # outline match. This is a local fallback, never a replacement for outline
     # observations.
-    fallback_sections: list[NavigationSectionV1] = []
-    sections_by_number: dict[str, list[str]] = defaultdict(list)
-    for section in sections:
-        if section.section_number:
-            sections_by_number[section.section_number].append(section.section_id)
+    fallback_sections: list[NavigationSectionV2] = []
+    block_order = {block.id: block.order for block in parsed.blocks}
     for block in headings:
         if block.id in represented:
             continue
@@ -568,24 +852,57 @@ def build_source_native_navigation_projection(
             block_id=block.id,
         )
         parent_number = _parsed_number_parent(number)
-        parent_candidates = sections_by_number.get(parent_number or "", [])
-        parent_id = parent_candidates[0] if len(parent_candidates) == 1 else None
-        parent_status = (
-            "root"
-            if parent_number is None
-            else "resolved"
-            if len(parent_candidates) == 1
-            else "ambiguous"
-            if len(parent_candidates) > 1
-            else "unresolved"
+        available_parent_sections = [*sections, *fallback_sections]
+        parent_candidates = (
+            [
+                candidate
+                for candidate in available_parent_sections
+                if candidate.section_number == parent_number
+                and candidate.parent_status in {"root", "resolved"}
+                and (
+                    (
+                        candidate.heading_block_id is not None
+                        and block_order.get(candidate.heading_block_id, -1)
+                        < block.order
+                    )
+                    or (
+                        candidate.heading_block_id is None
+                        and candidate.physical_page_number is not None
+                        and block.page_number is not None
+                        and candidate.physical_page_number < block.page_number
+                    )
+                )
+            ]
+            if parent_number is not None
+            else []
         )
-        direct, descendants, coverage_status = _coverage_for_heading(
-            parsed, block.id, path_counts
+        parent_id = (
+            parent_candidates[0].section_id if len(parent_candidates) == 1 else None
         )
+        parent_status: Literal["root", "resolved", "ambiguous", "unresolved"]
+        parent_basis: Literal[
+            "root",
+            "authored_outline",
+            "section_number",
+            "native_structure",
+            "unresolved",
+        ]
+        if parent_number is None:
+            parent_status = "root"
+            parent_basis = "root"
+        elif len(parent_candidates) == 1:
+            parent_status = "resolved"
+            parent_basis = "section_number"
+        elif len(parent_candidates) > 1:
+            parent_status = "ambiguous"
+            parent_basis = "unresolved"
+        else:
+            parent_status = "unresolved"
+            parent_basis = "unresolved"
         if parent_status in {"ambiguous", "unresolved"}:
             unresolved = True
         fallback_sections.append(
-            NavigationSectionV1(
+            NavigationSectionV2(
                 section_id=section_id,
                 label=title,
                 section_number=number,
@@ -593,84 +910,62 @@ def build_source_native_navigation_projection(
                 source_observation_ids=[],
                 parent_section_id=parent_id,
                 parent_status=parent_status,
+                parent_basis=parent_basis,
                 child_section_ids=[],
                 physical_page_number=block.page_number,
                 printed_page_label=None,
                 heading_block_id=block.id,
                 heading_binding_status="unique_exact",
-                direct_block_ids=direct,
-                descendant_block_ids=descendants,
-                coverage_status=coverage_status,
+                observed_parsed_section_path=(
+                    list(block.section_path) if block.section_path else None
+                ),
+                direct_block_ids=[],
+                descendant_block_ids=[],
+                direct_coverage_status="unavailable",
+                descendant_coverage_status="unavailable",
+                parser_path_conflict_block_ids=[],
                 conflict_observation_ids=[],
             )
         )
         sections_by_number[number].append(section_id)
         represented.add(block.id)
 
-    # Existing ParsedDocument section paths provide a second local fallback
-    # for headings that do not carry a recognized number.
-    sections_by_path: dict[tuple[str, ...], list[str]] = defaultdict(list)
-    for section in sections:
-        if section.heading_block_id:
-            heading = heading_by_id.get(section.heading_block_id)
-            if heading is not None and heading.section_path:
-                sections_by_path[
-                    tuple(_normalize_label(part) for part in heading.section_path)
-                ].append(section.section_id)
-    for section in fallback_sections:
-        if section.heading_block_id:
-            heading = heading_by_id.get(section.heading_block_id)
-            if heading is not None and heading.section_path:
-                sections_by_path[
-                    tuple(_normalize_label(part) for part in heading.section_path)
-                ].append(section.section_id)
-
-    path_fallback_sections: list[NavigationSectionV1] = []
+    # Parsed paths are retained on heading observations but never establish
+    # hierarchy. Numbering, authored outline links, or bound native ancestry do.
+    path_fallback_sections: list[NavigationSectionV2] = []
     for block in headings:
         if block.id in represented or not block.section_path:
             continue
-        normalized_path = tuple(_normalize_label(part) for part in block.section_path)
-        parent_path = normalized_path[:-1]
-        parent_candidates = sections_by_path.get(parent_path, []) if parent_path else []
-        parent_id = parent_candidates[0] if len(parent_candidates) == 1 else None
-        parent_status = (
-            "root"
-            if not parent_path
-            else "resolved"
-            if len(parent_candidates) == 1
-            else "ambiguous"
-            if len(parent_candidates) > 1
-            else "unresolved"
-        )
+        parent_status = "unresolved"
         section_id = _section_id(
             source_binding,
             origin="parsed_heading",
             block_id=block.id,
         )
-        direct, descendants, coverage_status = _coverage_for_heading(
-            parsed, block.id, path_counts
-        )
         path_fallback_sections.append(
-            NavigationSectionV1(
+            NavigationSectionV2(
                 section_id=section_id,
                 label=block.section_path[-1],
                 section_number=None,
                 origin="parsed_heading",
                 source_observation_ids=[],
-                parent_section_id=parent_id,
+                parent_section_id=None,
                 parent_status=parent_status,
+                parent_basis="unresolved",
                 child_section_ids=[],
                 physical_page_number=block.page_number,
                 printed_page_label=None,
                 heading_block_id=block.id,
                 heading_binding_status="unique_exact",
-                direct_block_ids=direct,
-                descendant_block_ids=descendants,
-                coverage_status=coverage_status,
+                observed_parsed_section_path=list(block.section_path),
+                direct_block_ids=[],
+                descendant_block_ids=[],
+                direct_coverage_status="unavailable",
+                descendant_coverage_status="unavailable",
+                parser_path_conflict_block_ids=[],
                 conflict_observation_ids=[],
             )
         )
-        sections_by_path[normalized_path].append(section_id)
         represented.add(block.id)
         if parent_status in {"ambiguous", "unresolved"}:
             unresolved = True
@@ -680,9 +975,40 @@ def build_source_native_navigation_projection(
 
     # Native headings are an additional signal only when the caller has loaded
     # and validated the source-bound sidecar.
-    native_sections: list[NavigationSectionV1] = []
+    native_sections: list[NavigationSectionV2] = []
     native_section_by_ref: dict[str, str] = {}
     for heading in native_headings:
+        block = heading_by_id.get(heading.source_block_id or "")
+        matching_sections = [
+            section
+            for section in [*sections, *fallback_sections]
+            if block is not None and section.heading_block_id == block.id
+        ]
+        if len(matching_sections) != 1:
+            continue
+        section = matching_sections[0]
+        source_observation_ids = list(section.source_observation_ids)
+        if heading.native_ref not in source_observation_ids:
+            source_observation_ids.append(heading.native_ref)
+        conflict_ids = list(section.conflict_observation_ids)
+        block = heading_by_id[block.id]
+        if _normalize_label(heading.text) != _normalize_label(block.text):
+            conflict_ids.append(heading.native_ref)
+        updated = section.model_copy(
+            update={
+                "source_observation_ids": source_observation_ids,
+                "conflict_observation_ids": conflict_ids,
+            }
+        )
+        if section in sections:
+            sections[sections.index(section)] = updated
+        else:
+            fallback_sections[fallback_sections.index(section)] = updated
+        native_section_by_ref[heading.native_ref] = section.section_id
+
+    for heading in native_headings:
+        if heading.native_ref in native_section_by_ref:
+            continue
         block = heading_by_id.get(heading.source_block_id or "")
         existing_sections = [
             section
@@ -711,9 +1037,6 @@ def build_source_native_navigation_projection(
             native_ref=heading.native_ref,
         )
         number, title = _number_and_title(heading.text)
-        direct, descendants, coverage_status = _coverage_for_heading(
-            parsed, block.id if block else None, path_counts
-        )
         if len(existing_sections) > 1:
             binding_status: Literal[
                 "unique_exact",
@@ -731,7 +1054,7 @@ def build_source_native_navigation_projection(
             represented.add(block.id)
         native_section_by_ref[heading.native_ref] = section_id
         native_sections.append(
-            NavigationSectionV1(
+            NavigationSectionV2(
                 section_id=section_id,
                 label=title,
                 section_number=number,
@@ -739,6 +1062,7 @@ def build_source_native_navigation_projection(
                 source_observation_ids=[heading.native_ref],
                 parent_section_id=None,
                 parent_status="unresolved" if heading.native_parent_ref else "root",
+                parent_basis="unresolved" if heading.native_parent_ref else "root",
                 child_section_ids=[],
                 physical_page_number=(
                     heading.physical_pages[0]
@@ -752,16 +1076,27 @@ def build_source_native_navigation_projection(
                     else None
                 ),
                 heading_binding_status=binding_status,
-                direct_block_ids=direct,
-                descendant_block_ids=descendants,
-                coverage_status=coverage_status,
+                observed_parsed_section_path=(
+                    list(block.section_path)
+                    if block is not None and block.section_path
+                    else None
+                ),
+                direct_block_ids=[],
+                descendant_block_ids=[],
+                direct_coverage_status="unavailable",
+                descendant_coverage_status="unavailable",
+                parser_path_conflict_block_ids=[],
                 conflict_observation_ids=[],
             )
         )
 
-    # Native heading ancestry is used only to fill otherwise unresolved parents.
-    # Outline relationships remain authoritative when they already resolve.
+    # Native ancestry can resolve an otherwise missing relationship, but cannot
+    # silently override a conflicting authored outline relationship.
     native_heading_by_ref = {item.native_ref: item for item in native_headings}
+    section_id_by_observation = {
+        item.observation_id: item.section_id for item in outline_obs
+    }
+    outline_observation_by_section = {item.section_id: item for item in outline_obs}
     for heading in native_headings:
         section_id = native_section_by_ref.get(heading.native_ref)
         section = next(
@@ -772,27 +1107,74 @@ def build_source_native_navigation_projection(
             ),
             None,
         )
-        if section is None or section.parent_status in {"root", "resolved"}:
+        if section is None:
             continue
         parent_ref = (
             heading.ancestor_heading_refs[-1] if heading.ancestor_heading_refs else None
         )
-        if parent_ref is None:
-            if section.parent_status not in {"unresolved", "ambiguous"}:
-                continue
-            parent_status = "root"
+        parent_id = native_section_by_ref.get(parent_ref) if parent_ref else None
+        parent_heading = native_heading_by_ref.get(parent_ref) if parent_ref else None
+        outline_observation = outline_observation_by_section.get(section.section_id)
+        authored_parent_id = (
+            section_id_by_observation.get(outline_observation.parent_observation_id)
+            if outline_observation is not None
+            and outline_observation.parent_observation_id is not None
+            else None
+        )
+        outline_root_observed = (
+            outline_observation is not None
+            and outline_observation.parent_observation_id is None
+        )
+        conflict_ids = list(section.conflict_observation_ids)
+        if parent_ref is not None and (parent_heading is None or parent_id is None):
+            parent_status = "unresolved"
+            parent_basis = "unresolved"
             parent_id = None
-        else:
-            parent_heading = native_heading_by_ref.get(parent_ref)
-            parent_id = native_section_by_ref.get(parent_ref)
-            if parent_id is not None:
-                parent_status = "resolved"
-            elif parent_heading is None:
+        elif parent_id is not None:
+            parent_section = next(
+                item
+                for item in [*sections, *native_sections]
+                if item.section_id == parent_id
+            )
+            number_conflict = _numbering_conflicts(
+                parent_section.section_number, section.section_number
+            )
+            outline_conflict = outline_observation is not None and (
+                (outline_root_observed and parent_id is not None)
+                or (authored_parent_id is not None and authored_parent_id != parent_id)
+            )
+            if number_conflict or outline_conflict:
                 parent_status = "unresolved"
+                parent_basis = "unresolved"
+                parent_id = None
+                conflict_ids.append(heading.native_ref)
+                if outline_observation is not None:
+                    conflict_ids.append(outline_observation.observation_id)
             else:
-                parent_status = "ambiguous"
+                parent_status = "resolved"
+                parent_basis = "native_structure"
+        else:
+            numbering_expects_parent = (
+                _parsed_number_parent(section.section_number) is not None
+            )
+            if (
+                outline_observation is not None and authored_parent_id is not None
+            ) or numbering_expects_parent:
+                parent_status = "unresolved"
+                parent_basis = "unresolved"
+                conflict_ids.append(heading.native_ref)
+                if outline_observation is not None:
+                    conflict_ids.append(outline_observation.observation_id)
+            else:
+                parent_status = "root"
+                parent_basis = "native_structure"
         updated = section.model_copy(
-            update={"parent_section_id": parent_id, "parent_status": parent_status}
+            update={
+                "parent_section_id": parent_id,
+                "parent_status": parent_status,
+                "parent_basis": parent_basis,
+                "conflict_observation_ids": conflict_ids,
+            }
         )
         if section in native_sections:
             native_sections[native_sections.index(section)] = updated
@@ -804,17 +1186,50 @@ def build_source_native_navigation_projection(
     sections.extend(native_sections)
     represented_ids = [block.id for block in headings if block.id in represented]
     omitted_ids = [block.id for block in headings if block.id not in represented]
+    sections = _reconcile_block_coverage(parsed, sections, outline_obs, native_headings)
     outline_unresolved = any(
         item.heading_binding_status != "unique_exact"
         or item.destination_status != "resolved"
         for item in outline_obs
     )
-    if not sections:
-        availability: Literal["complete", "partial", "unavailable"] = "unavailable"
-    elif not omitted_ids and not unresolved and not outline_unresolved:
-        availability = "complete"
-    else:
+    any_navigable_location = any(
+        section.physical_page_number is not None or section.heading_block_id is not None
+        for section in sections
+    )
+    if not any_navigable_location:
+        availability: Literal["available", "partial", "unavailable"] = "unavailable"
+    elif omitted_ids or unresolved or outline_unresolved:
         availability = "partial"
+    else:
+        availability = "available"
+    heading_observation_status: Literal["complete", "partial", "unavailable"] = (
+        "unavailable" if not headings else "complete" if not omitted_ids else "partial"
+    )
+    hierarchy_status: Literal["resolved", "partial", "unavailable"] = (
+        "unavailable"
+        if not sections
+        else "partial"
+        if any(
+            section.parent_status in {"ambiguous", "unresolved"} for section in sections
+        )
+        else "resolved"
+    )
+    if not sections or all(
+        section.direct_coverage_status == "unavailable"
+        and section.descendant_coverage_status == "unavailable"
+        for section in sections
+    ):
+        block_coverage_status: Literal["established", "partial", "unavailable"] = (
+            "unavailable"
+        )
+    elif all(
+        section.direct_coverage_status == "reconciled"
+        and section.descendant_coverage_status == "reconciled"
+        for section in sections
+    ):
+        block_coverage_status = "established"
+    else:
+        block_coverage_status = "partial"
 
     # Fill child links after all section sources are collected. Relationships
     # with non-unique parent identities remain explicit and unassigned.
@@ -831,7 +1246,8 @@ def build_source_native_navigation_projection(
     limitations = [
         "Printed page labels are unavailable unless separately established by source evidence.",
         "Page destinations do not establish exact parsed block boundaries.",
-        "Coverage describes existing parsed structural observations, not verified source completeness.",
+        "Navigation and block coverage describe bound source observations, not verified completeness of the original document structure.",
+        "ParsedDocument section paths are preserved as observations and are not used to establish accepted hierarchy or block membership.",
     ]
     if outline_unresolved:
         limitations.append(
@@ -841,11 +1257,9 @@ def build_source_native_navigation_projection(
         limitations.append(
             "One or more parsed heading blocks are not represented in the projection."
         )
-    if any(
-        section.coverage_status in {"ambiguous", "unavailable"} for section in sections
-    ):
+    if block_coverage_status != "established":
         limitations.append("Some section block coverage is ambiguous or unavailable.")
-    projection = SourceNativeNavigationProjectionV1.model_construct(
+    projection = SourceNativeNavigationProjectionV2.model_construct(
         schema_version=SOURCE_NATIVE_NAVIGATION_CONTRACT,
         projection_id="navproj_" + "0" * 64,
         implementation=SOURCE_NATIVE_NAVIGATION_IMPLEMENTATION,
@@ -853,7 +1267,10 @@ def build_source_native_navigation_projection(
         page_count=page_count,
         outline_status="present" if entries else "absent",
         availability=availability,
-        completeness_basis="parsed_structural_observations",
+        heading_observation_status=heading_observation_status,
+        hierarchy_status=hierarchy_status,
+        block_coverage_status=block_coverage_status,
+        completeness_basis="bound_source_observations",
         expected_heading_block_count=len(headings),
         represented_heading_block_ids=represented_ids,
         omitted_heading_block_ids=omitted_ids,
@@ -864,4 +1281,4 @@ def build_source_native_navigation_projection(
     projection = projection.model_copy(
         update={"projection_id": source_native_navigation_identity(projection)}
     )
-    return SourceNativeNavigationProjectionV1.model_validate(projection.model_dump())
+    return SourceNativeNavigationProjectionV2.model_validate(projection.model_dump())

@@ -68,6 +68,12 @@ export type SourceNavigationSection = {
   source_observation_ids: string[];
   parent_section_id: string | null;
   parent_status: "root" | "resolved" | "ambiguous" | "unresolved";
+  parent_basis:
+    | "root"
+    | "authored_outline"
+    | "section_number"
+    | "native_structure"
+    | "unresolved";
   child_section_ids: string[];
   physical_page_number: number | null;
   printed_page_label: string | null;
@@ -78,18 +84,21 @@ export type SourceNavigationSection = {
     | "conflicting"
     | "unmatched"
     | "not_applicable";
+  observed_parsed_section_path: string[] | null;
   direct_block_ids: string[];
   descendant_block_ids: string[];
-  coverage_status:
-    | "parsed_section_path"
-    | "heading_only"
+  direct_coverage_status: "reconciled" | "partial" | "ambiguous" | "unavailable";
+  descendant_coverage_status:
+    | "reconciled"
+    | "partial"
     | "ambiguous"
     | "unavailable";
+  parser_path_conflict_block_ids: string[];
   conflict_observation_ids: string[];
 };
 
 export type SourceNativeNavigationProjection = {
-  schema_version: "source-native-navigation-projection-v1";
+  schema_version: "source-native-navigation-projection-v2";
   projection_id: string;
   implementation: string;
   source_binding: {
@@ -112,8 +121,11 @@ export type SourceNativeNavigationProjection = {
   };
   page_count: number;
   outline_status: "present" | "absent" | "unavailable";
-  availability: "complete" | "partial" | "unavailable";
-  completeness_basis: "parsed_structural_observations";
+  availability: "available" | "partial" | "unavailable";
+  heading_observation_status: "complete" | "partial" | "unavailable";
+  hierarchy_status: "resolved" | "partial" | "unavailable";
+  block_coverage_status: "established" | "partial" | "unavailable";
+  completeness_basis: "bound_source_observations";
   expected_heading_block_count: number;
   represented_heading_block_ids: string[];
   omitted_heading_block_ids: string[];
@@ -148,7 +160,7 @@ export type SourceNativeNavigationProjection = {
 };
 
 export type SourceNativeTerminologyProjection = {
-  schema_version: "source-native-terminology-projection-v1";
+  schema_version: "source-native-terminology-projection-v2";
   projection_id: string;
   source_binding: SourceNativeNavigationProjection["source_binding"];
   native_structure_status: "available" | "unavailable" | "invalid";
@@ -219,6 +231,17 @@ export type SourceNativeTerminologyProjection = {
     continuation_candidates: Array<Record<string, unknown>>;
     unresolved_reason: string | null;
   }>;
+  logical_dictionary_continuations: Array<{
+    continuation_id: string;
+    review_record_sha256: string;
+    source_sha256: string;
+    native_structure_sidecar_id: string;
+    earlier_table_ref: string;
+    later_table_ref: string;
+    earlier_physical_pages: number[];
+    later_physical_pages: number[];
+    status: "source_confirmed";
+  }>;
   parsed_blocks_scanned_for_abbreviations: number;
   abbreviation_candidates: Array<{
     occurrence_id: string;
@@ -235,7 +258,7 @@ export type SourceNativeTerminologyProjection = {
 };
 
 export type SourceNativeInspection = {
-  schema_version: "source-native-inspection-v1";
+  schema_version: "source-native-inspection-v2";
   inspection_id: string;
   navigation: SourceNativeNavigationProjection;
   terminology: SourceNativeTerminologyProjection;

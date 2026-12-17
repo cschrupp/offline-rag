@@ -24,10 +24,11 @@ from offline_rag.ingestion.semantic_source_analysis import (
 )
 from offline_rag.ingestion.source_native_navigation import (
     NavigationSourceBindingV1,
-    SourceNativeNavigationProjectionV1,
+    SourceNativeNavigationProjectionV2,
 )
 
-SOURCE_NATIVE_TERMINOLOGY_CONTRACT = "source-native-terminology-projection-v1"
+SOURCE_NATIVE_TERMINOLOGY_V1_CONTRACT = "source-native-terminology-projection-v1"
+SOURCE_NATIVE_TERMINOLOGY_CONTRACT = "source-native-terminology-projection-v2"
 
 
 class NativeCellEvidenceLocatorV1(StrictModel):
@@ -170,6 +171,57 @@ class SourceDictionaryRecordV1(StrictModel):
         return self
 
 
+class ReviewedTableContinuationV1(StrictModel):
+    """Source-bound evidence that two native tables form one logical list."""
+
+    review_record_sha256: Sha256
+    source_sha256: Sha256
+    native_structure_sidecar_id: StrictStr = Field(pattern=r"^docstruct_[a-f0-9]{64}$")
+    earlier_table_ref: StrictStr = Field(min_length=1)
+    later_table_ref: StrictStr = Field(min_length=1)
+    earlier_physical_pages: list[StrictInt] = Field(min_length=1)
+    later_physical_pages: list[StrictInt] = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def validate_reviewed_tables(self) -> ReviewedTableContinuationV1:
+        if self.earlier_table_ref == self.later_table_ref:
+            raise ValueError("a table cannot continue itself")
+        for pages in (self.earlier_physical_pages, self.later_physical_pages):
+            if any(page < 1 for page in pages) or pages != sorted(set(pages)):
+                raise ValueError("reviewed table pages must be unique and ordered")
+        return self
+
+
+class LogicalDictionaryContinuationV2(StrictModel):
+    """Reviewed relation between distinct, source-bound physical tables."""
+
+    continuation_id: StrictStr = Field(pattern=r"^logicalcont_[a-f0-9]{64}$")
+    review_record_sha256: Sha256
+    source_sha256: Sha256
+    native_structure_sidecar_id: StrictStr = Field(pattern=r"^docstruct_[a-f0-9]{64}$")
+    earlier_table_ref: StrictStr = Field(min_length=1)
+    later_table_ref: StrictStr = Field(min_length=1)
+    earlier_physical_pages: list[StrictInt] = Field(min_length=1)
+    later_physical_pages: list[StrictInt] = Field(min_length=1)
+    status: Literal["source_confirmed"]
+
+    @model_validator(mode="after")
+    def validate_identity(self) -> LogicalDictionaryContinuationV2:
+        if self.earlier_table_ref == self.later_table_ref:
+            raise ValueError("a table cannot continue itself")
+        for pages in (self.earlier_physical_pages, self.later_physical_pages):
+            if any(page < 1 for page in pages) or pages != sorted(set(pages)):
+                raise ValueError(
+                    "logical continuation pages must be unique and ordered"
+                )
+        expected = "logicalcont_" + _canonical_sha256(
+            self.model_dump(mode="json", exclude={"continuation_id"})
+        )
+        if self.continuation_id != expected:
+            raise ValueError("logical continuation identity is invalid")
+        return self
+
+
 class ExplicitAbbreviationCandidateV1(StrictModel):
     """Occurrence-level abbreviation candidate derived from parsed source text."""
 
@@ -187,7 +239,7 @@ class ExplicitAbbreviationCandidateV1(StrictModel):
 class SourceNativeTerminologyProjectionV1(StrictModel):
     """Source-bound inspection output, not a persisted semantic profile."""
 
-    schema_version: Literal[SOURCE_NATIVE_TERMINOLOGY_CONTRACT]
+    schema_version: Literal[SOURCE_NATIVE_TERMINOLOGY_V1_CONTRACT]
     projection_id: StrictStr = Field(pattern=r"^termproj_[a-f0-9]{64}$")
     source_binding: NavigationSourceBindingV1
     native_structure_status: Literal["available", "unavailable", "invalid"]
@@ -242,12 +294,39 @@ class SourceNativeTerminologyProjectionV1(StrictModel):
         return self
 
 
+class SourceNativeTerminologyProjectionV2(SourceNativeTerminologyProjectionV1):
+    """Terminology projection with independently reviewed table relations."""
+
+    schema_version: Literal[SOURCE_NATIVE_TERMINOLOGY_CONTRACT]
+    logical_dictionary_continuations: list[LogicalDictionaryContinuationV2]
+
+    @model_validator(mode="after")
+    def validate_logical_continuations(self) -> SourceNativeTerminologyProjectionV2:
+        continuation_ids = [
+            item.continuation_id for item in self.logical_dictionary_continuations
+        ]
+        if len(continuation_ids) != len(set(continuation_ids)):
+            raise ValueError("logical continuation identities must be unique")
+        pairs = [
+            frozenset((item.earlier_table_ref, item.later_table_ref))
+            for item in self.logical_dictionary_continuations
+        ]
+        if len(pairs) != len(set(pairs)):
+            raise ValueError("logical table pairs must be unique")
+        for item in self.logical_dictionary_continuations:
+            if item.source_sha256 != self.source_binding.source.source_sha256:
+                raise ValueError("logical continuation belongs to another source")
+            if item.native_structure_sidecar_id != self.native_structure_sidecar_id:
+                raise ValueError("logical continuation uses another sidecar")
+        return self
+
+
 class SourceNativeInspectionV1(StrictModel):
     """Combined read-only navigation and terminology product for Sources."""
 
     schema_version: Literal["source-native-inspection-v1"]
     inspection_id: StrictStr = Field(pattern=r"^srcinspect_[a-f0-9]{64}$")
-    navigation: SourceNativeNavigationProjectionV1
+    navigation: SourceNativeNavigationProjectionV2
     terminology: SourceNativeTerminologyProjectionV1
 
     @model_validator(mode="after")
@@ -275,6 +354,13 @@ class SourceNativeInspectionV1(StrictModel):
         return self
 
 
+class SourceNativeInspectionV2(SourceNativeInspectionV1):
+    """Combined inspection response with the versioned terminology projection."""
+
+    schema_version: Literal["source-native-inspection-v2"]
+    terminology: SourceNativeTerminologyProjectionV2
+
+
 def _canonical_sha256(value: object) -> str:
     payload = json.dumps(
         value,
@@ -287,26 +373,29 @@ def _canonical_sha256(value: object) -> str:
 
 
 def source_native_terminology_identity(
-    projection: SourceNativeTerminologyProjectionV1,
+    projection: SourceNativeTerminologyProjectionV1
+    | SourceNativeTerminologyProjectionV2,
 ) -> str:
     """Return a deterministic identity for this source-bound projection."""
     payload = projection.model_dump(mode="json", exclude={"projection_id"})
     return f"termproj_{_canonical_sha256(payload)}"
 
 
-def source_native_inspection_identity(inspection: SourceNativeInspectionV1) -> str:
+def source_native_inspection_identity(
+    inspection: SourceNativeInspectionV1 | SourceNativeInspectionV2,
+) -> str:
     """Return the deterministic identity of the composed source inspection."""
     payload = inspection.model_dump(mode="json", exclude={"inspection_id"})
     return f"srcinspect_{_canonical_sha256(payload)}"
 
 
 def build_source_native_inspection(
-    navigation: SourceNativeNavigationProjectionV1,
-    terminology: SourceNativeTerminologyProjectionV1,
-) -> SourceNativeInspectionV1:
+    navigation: SourceNativeNavigationProjectionV2,
+    terminology: SourceNativeTerminologyProjectionV2,
+) -> SourceNativeInspectionV2:
     """Compose independently versioned products under one source binding."""
-    payload = SourceNativeInspectionV1.model_construct(
-        schema_version="source-native-inspection-v1",
+    payload = SourceNativeInspectionV2.model_construct(
+        schema_version="source-native-inspection-v2",
         inspection_id="srcinspect_" + "0" * 64,
         navigation=navigation,
         terminology=terminology,
@@ -314,7 +403,60 @@ def build_source_native_inspection(
     payload = payload.model_copy(
         update={"inspection_id": source_native_inspection_identity(payload)}
     )
-    return SourceNativeInspectionV1.model_validate(payload.model_dump())
+    return SourceNativeInspectionV2.model_validate(payload.model_dump())
+
+
+def _logical_continuations(
+    source_binding: NavigationSourceBindingV1,
+    native_analysis: NativeDocumentAnalysis | None,
+    reviewed: tuple[ReviewedTableContinuationV1, ...],
+) -> list[LogicalDictionaryContinuationV2]:
+    if not reviewed:
+        return []
+    if native_analysis is None:
+        raise ValueError("reviewed table continuations require native structure")
+    tables = {table.native_ref: table for table in native_analysis.tables}
+    output: list[LogicalDictionaryContinuationV2] = []
+    unordered_pairs: set[frozenset[str]] = set()
+    for evidence in reviewed:
+        if evidence.source_sha256 != source_binding.source.source_sha256:
+            raise ValueError("table continuation evidence belongs to another source")
+        if (
+            evidence.native_structure_sidecar_id
+            != source_binding.native_structure_sidecar_id
+            or evidence.native_structure_sidecar_id
+            != native_analysis.native_structure_sidecar_id
+        ):
+            raise ValueError("table continuation evidence uses another sidecar")
+        earlier = tables.get(evidence.earlier_table_ref)
+        later = tables.get(evidence.later_table_ref)
+        if earlier is None or later is None:
+            raise ValueError("reviewed table continuation references an unknown table")
+        if list(earlier.physical_pages) != evidence.earlier_physical_pages:
+            raise ValueError("earlier table pages disagree with native structure")
+        if list(later.physical_pages) != evidence.later_physical_pages:
+            raise ValueError("later table pages disagree with native structure")
+        pair = frozenset((evidence.earlier_table_ref, evidence.later_table_ref))
+        if pair in unordered_pairs:
+            raise ValueError("physical table pair has duplicate continuation evidence")
+        unordered_pairs.add(pair)
+        identity = {
+            "review_record_sha256": evidence.review_record_sha256,
+            "source_sha256": evidence.source_sha256,
+            "native_structure_sidecar_id": evidence.native_structure_sidecar_id,
+            "earlier_table_ref": evidence.earlier_table_ref,
+            "later_table_ref": evidence.later_table_ref,
+            "earlier_physical_pages": evidence.earlier_physical_pages,
+            "later_physical_pages": evidence.later_physical_pages,
+            "status": "source_confirmed",
+        }
+        output.append(
+            LogicalDictionaryContinuationV2(
+                continuation_id=f"logicalcont_{_canonical_sha256(identity)}",
+                **identity,
+            )
+        )
+    return output
 
 
 def _cell_locator_view(
@@ -364,7 +506,7 @@ def _record_id(
 
 def _section_scope(
     candidate: MnemonicDictionaryCandidate,
-    navigation: SourceNativeNavigationProjectionV1 | None,
+    navigation: SourceNativeNavigationProjectionV2 | None,
 ) -> tuple[str, list[str]]:
     """Resolve the narrowest reconciled source section containing the table."""
     if navigation is None:
@@ -387,8 +529,14 @@ def _section_scope(
     enclosing_sections = [
         section
         for section in navigation.sections
-        if section.coverage_status == "parsed_section_path"
-        and candidate.source_block_id in section.descendant_block_ids
+        if (
+            section.direct_coverage_status == "reconciled"
+            and candidate.source_block_id in section.direct_block_ids
+        )
+        or (
+            section.descendant_coverage_status == "reconciled"
+            and candidate.source_block_id in section.descendant_block_ids
+        )
     ]
     if not enclosing_sections:
         return "unavailable", []
@@ -408,7 +556,7 @@ def _dictionary_record(
     source_binding: NavigationSourceBindingV1,
     candidate: MnemonicDictionaryCandidate,
     *,
-    navigation: SourceNativeNavigationProjectionV1 | None,
+    navigation: SourceNativeNavigationProjectionV2 | None,
 ) -> SourceDictionaryRecordV1:
     section_scope_status, inherited_section_ids = _section_scope(candidate, navigation)
     locators = {
@@ -467,11 +615,12 @@ def build_source_native_terminology_projection(
     source_binding: NavigationSourceBindingV1,
     parsed: ParsedDocument,
     native_analysis: NativeDocumentAnalysis | None,
-    navigation: SourceNativeNavigationProjectionV1 | None = None,
+    navigation: SourceNativeNavigationProjectionV2 | None = None,
+    reviewed_continuations: tuple[ReviewedTableContinuationV1, ...] = (),
     native_structure_status: Literal[
         "available", "unavailable", "invalid"
     ] = "available",
-) -> SourceNativeTerminologyProjectionV1:
+) -> SourceNativeTerminologyProjectionV2:
     """Project existing deterministic observations without classifying meanings."""
     if parsed.document.document_id != source_binding.source.document_id:
         raise ValueError("parsed document does not match terminology source binding")
@@ -525,18 +674,22 @@ def build_source_native_terminology_projection(
     ]
     sidecar_id = source_binding.native_structure_sidecar_id
     sidecar_hash = source_binding.native_structure_sidecar_sha256
+    logical_continuations = _logical_continuations(
+        source_binding, native_analysis, reviewed_continuations
+    )
     limitations = [
         "Native table labels and cell contents are parser observations, not independently reviewed source truth.",
         "Abbreviation expansions are deterministic candidates; distinct contextual senses remain separate and meanings are not validated.",
         "Parsed text spans are optional correspondences and do not replace native cell identity.",
         "Adjacent physical tables remain separate unless a continuation is independently source-supported.",
+        "Confirmed logical continuations preserve the identities and row records of each physical table.",
         "A candidate-header scan does not establish that all document dictionaries or acronyms were found.",
     ]
     if native_analysis is None:
         limitations.append(
             "No source-bound native structure sidecar is available in the selected publication; table dictionary inspection is unavailable."
         )
-    payload = SourceNativeTerminologyProjectionV1.model_construct(
+    payload = SourceNativeTerminologyProjectionV2.model_construct(
         schema_version=SOURCE_NATIVE_TERMINOLOGY_CONTRACT,
         projection_id="termproj_" + "0" * 64,
         source_binding=source_binding,
@@ -560,11 +713,12 @@ def build_source_native_terminology_projection(
         dictionary_records=records,
         parsed_blocks_scanned_for_abbreviations=len(parsed.blocks),
         abbreviation_candidates=abbreviation_records,
+        logical_dictionary_continuations=logical_continuations,
         limitations=limitations,
     )
     payload = payload.model_copy(
         update={"projection_id": source_native_terminology_identity(payload)}
     )
-    return SourceNativeTerminologyProjectionV1.model_validate(
+    return SourceNativeTerminologyProjectionV2.model_validate(
         payload.model_dump(mode="json")
     )

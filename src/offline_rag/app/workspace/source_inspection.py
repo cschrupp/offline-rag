@@ -26,7 +26,7 @@ from offline_rag.ingestion.source_native_navigation import (
     build_source_native_navigation_projection,
 )
 from offline_rag.ingestion.source_native_terminology import (
-    SourceNativeInspectionV1,
+    SourceNativeInspectionV2,
     build_source_native_inspection,
     build_source_native_terminology_projection,
 )
@@ -39,7 +39,7 @@ def load_source_inspection(
     workspace_id: str,
     source_id: str,
     expected_snapshot_id: str,
-) -> SourceNativeInspectionV1:
+) -> SourceNativeInspectionV2:
     """Derive the source inspection products without modifying source artifacts."""
     record = WorkspaceStore(settings).get(workspace_id)
     if record.status is WorkspaceStatus.TOMBSTONED:

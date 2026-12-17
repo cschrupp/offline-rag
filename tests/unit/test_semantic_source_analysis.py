@@ -54,7 +54,8 @@ from offline_rag.ingestion.source_native_navigation import (
     build_source_native_navigation_projection,
 )
 from offline_rag.ingestion.source_native_terminology import (
-    SourceNativeTerminologyProjectionV1,
+    ReviewedTableContinuationV1,
+    SourceNativeTerminologyProjectionV2,
     build_source_native_terminology_projection,
 )
 
@@ -651,7 +652,7 @@ def test_native_grid_dictionary_survives_missing_flattened_block_binding() -> No
         update={"dictionary_records": [mismatched_record]}
     )
     with pytest.raises(ValueError, match="different native structure sidecar"):
-        SourceNativeTerminologyProjectionV1.model_validate(
+        SourceNativeTerminologyProjectionV2.model_validate(
             mismatched_projection.model_dump(mode="json")
         )
 
@@ -727,6 +728,100 @@ def test_dictionary_inherits_scope_from_exact_table_block_binding() -> None:
     assert record.table_block_binding_status == "exact_block_bound"
     assert record.section_scope_status == "inherited"
     assert record.inherited_section_ids == [navigation.sections[0].section_id]
+
+
+def test_dictionary_scope_uses_reconciled_heading_boundaries_not_parser_paths() -> None:
+    parsed = _parsed(
+        [
+            ("Operations", ContentType.HEADING, 9, ["Operations"]),
+            ("Operations dictionary", ContentType.TABLE, 10, ["Operations"]),
+            ("Services", ContentType.HEADING, 11, ["Operations", "Services"]),
+            ("Services dictionary", ContentType.TABLE, 12, ["Operations", "Services"]),
+        ]
+    )
+    native = {
+        "texts": [
+            {
+                "self_ref": "#/texts/0",
+                "parent": {"cref": "#/body"},
+                "label": "section_header",
+                "text": "Operations",
+                "level": 1,
+                "prov": [{"page_no": 9}],
+            },
+            {
+                "self_ref": "#/texts/1",
+                "parent": {"cref": "#/body"},
+                "label": "section_header",
+                "text": "Services",
+                "level": 1,
+                "prov": [{"page_no": 11}],
+            },
+        ],
+        "tables": [
+            _table("#/tables/0", page=10),
+            _table("#/tables/1", page=12),
+        ],
+        "pictures": [],
+        "key_value_items": [],
+        "form_items": [],
+        "field_regions": [],
+        "field_items": [],
+        "groups": [],
+        "body": {"self_ref": "#/body", "children": []},
+    }
+    sidecar = _sidecar(
+        parsed,
+        native,
+        {
+            "#/texts/0": ["block_0"],
+            "#/tables/0": ["block_1"],
+            "#/texts/1": ["block_2"],
+            "#/tables/1": ["block_3"],
+        },
+    )
+    parsed_sha256 = hashlib.sha256(parsed.model_dump_json().encode()).hexdigest()
+    analysis = analyze_native_document_structure(
+        sidecar, parsed, parsed_sha256=parsed_sha256
+    )
+    binding = NavigationSourceBindingV1(
+        workspace_id="ws_fixture",
+        workspace_revision=1,
+        snapshot_id="snap_fixture",
+        source_id="src_fixture",
+        source_version=1,
+        source=source_identity_for_parsed(parsed, parsed_sha256=parsed_sha256),
+        native_structure_sidecar_id=sidecar.sidecar_id,
+        native_structure_sidecar_sha256=artifact_bytes_hash(
+            sidecar.model_dump_json().encode()
+        ).removeprefix("art_"),
+    )
+    navigation = build_source_native_navigation_projection(
+        source_binding=binding,
+        parsed=parsed,
+        page_count=20,
+        outline_entries=(),
+        native_headings=analysis.headings,
+        native_structure_sidecar_id=sidecar.sidecar_id,
+    )
+
+    projection = build_source_native_terminology_projection(
+        source_binding=binding,
+        parsed=parsed,
+        native_analysis=analysis,
+        navigation=navigation,
+    )
+
+    operations, services = navigation.sections
+    operations_record, services_record = projection.dictionary_records
+    assert services.parent_status == "root"
+    assert operations.section_id not in services.descendant_block_ids
+    assert operations_record.section_scope_status == "inherited"
+    assert operations_record.inherited_section_ids == [operations.section_id]
+    assert services_record.section_scope_status == "inherited"
+    assert services_record.inherited_section_ids == [services.section_id]
+    assert operations_record.explicit_row_mode == "Open hole"
+    assert services_record.explicit_row_mode == "Open hole"
 
 
 def test_parameter_description_table_is_not_auto_classified_as_dictionary() -> None:
@@ -805,6 +900,56 @@ def test_continuation_candidates_are_unresolved_not_merged() -> None:
     candidates = extract_mnemonic_dictionary_candidates(result)
     assert candidates
     assert candidates[0].continuation_candidates[0].status == "unresolved_candidate"
+
+    parsed_sha256 = hashlib.sha256(parsed.model_dump_json().encode()).hexdigest()
+    binding = NavigationSourceBindingV1(
+        workspace_id="ws_fixture",
+        workspace_revision=1,
+        snapshot_id="snap_fixture",
+        source_id="src_fixture",
+        source_version=1,
+        source=source_identity_for_parsed(parsed, parsed_sha256=parsed_sha256),
+        native_structure_sidecar_id=sidecar.sidecar_id,
+        native_structure_sidecar_sha256=artifact_bytes_hash(
+            sidecar.model_dump_json().encode()
+        ).removeprefix("art_"),
+    )
+    reviewed = ReviewedTableContinuationV1(
+        review_record_sha256="e" * 64,
+        source_sha256=binding.source.source_sha256,
+        native_structure_sidecar_id=sidecar.sidecar_id,
+        earlier_table_ref="#/tables/0",
+        later_table_ref="#/tables/1",
+        earlier_physical_pages=[10],
+        later_physical_pages=[11],
+    )
+    projection = build_source_native_terminology_projection(
+        source_binding=binding,
+        parsed=parsed,
+        native_analysis=result,
+        reviewed_continuations=(reviewed,),
+    )
+
+    assert [record.table_ref for record in projection.dictionary_records] == [
+        "#/tables/0",
+        "#/tables/1",
+    ]
+    assert len(projection.logical_dictionary_continuations) == 1
+    logical = projection.logical_dictionary_continuations[0]
+    assert logical.status == "source_confirmed"
+    assert logical.earlier_table_ref == "#/tables/0"
+    assert logical.later_table_ref == "#/tables/1"
+    assert logical.earlier_physical_pages == [10]
+    assert logical.later_physical_pages == [11]
+
+    wrong_source = reviewed.model_copy(update={"source_sha256": "f" * 64})
+    with pytest.raises(ValueError, match="another source"):
+        build_source_native_terminology_projection(
+            source_binding=binding,
+            parsed=parsed,
+            native_analysis=result,
+            reviewed_continuations=(wrong_source,),
+        )
 
 
 def test_schwartz_hearst_candidates_keep_exact_occurrences_and_senses() -> None:

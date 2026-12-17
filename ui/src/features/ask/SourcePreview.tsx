@@ -311,13 +311,15 @@ export function SourcePreview({
           {sourceInspectionQuery.data ? (
             <>
               <p className="muted" style={{ margin: 0 }}>
-                {sourceInspectionQuery.data.navigation.availability === "complete"
-                  ? "Complete for the parsed structural observations."
+                {sourceInspectionQuery.data.navigation.availability === "available"
+                  ? "Navigation is available. Structural coverage is reported separately."
                   : sourceInspectionQuery.data.navigation.availability === "partial"
                     ? "Partial map; unresolved entries remain visible."
                     : "No usable structural map is available."}
                 {` ${sourceInspectionQuery.data.navigation.outline_observations.length} authored outline entries · `}
-                {`${sourceInspectionQuery.data.navigation.represented_heading_block_ids.length}/${sourceInspectionQuery.data.navigation.expected_heading_block_count} parsed headings represented.`}
+                {`${sourceInspectionQuery.data.navigation.represented_heading_block_ids.length}/${sourceInspectionQuery.data.navigation.expected_heading_block_count} parsed headings represented · `}
+                {`hierarchy ${sourceInspectionQuery.data.navigation.hierarchy_status} · `}
+                {`block coverage ${sourceInspectionQuery.data.navigation.block_coverage_status}.`}
               </p>
               {sourceInspectionQuery.data.navigation.sections.length > 0 ? (
                 <details>
@@ -459,7 +461,9 @@ function NavigationSectionTree({
           </div>
           <div className="muted">
             {`${section.origin === "pdf_outline" ? "Authored PDF bookmark" : section.origin === "native_heading" ? "Native document heading" : "Parsed heading"} · `}
-            {`parent ${section.parent_status} · coverage ${section.coverage_status}`}
+            {`parent ${section.parent_status} (${section.parent_basis}) · `}
+            {`direct coverage ${section.direct_coverage_status} · `}
+            {`descendant coverage ${section.descendant_coverage_status}`}
           </div>
           {children.length > 0 ? (
             <details>
@@ -675,6 +679,48 @@ function SourceTerminologyLookup({
           ) : null}
         </>
       )}
+      {projection.logical_dictionary_continuations.length > 0 ? (
+        <section className="stack" aria-label="Confirmed table continuations">
+          <h5>Source-confirmed logical dictionary continuations</h5>
+          <p className="muted" style={{ margin: 0 }}>
+            Physical tables and their rows remain separate. These records only
+            show that the source independently confirms the listed tables continue
+            one logical dictionary.
+          </p>
+          <ul>
+            {projection.logical_dictionary_continuations.map((continuation) => (
+              <li key={continuation.continuation_id}>
+                <div>
+                  {`Earlier table ${continuation.earlier_table_ref} · pages ${continuation.earlier_physical_pages.join(", ")}`}
+                </div>
+                <button
+                  type="button"
+                  className="button button-secondary button-small"
+                  onClick={() => onOpenPage(continuation.earlier_physical_pages[0])}
+                >
+                  {`Open page ${continuation.earlier_physical_pages[0]}`}
+                </button>
+                <div>
+                  {`Continues in ${continuation.later_table_ref} · pages ${continuation.later_physical_pages.join(", ")}`}
+                </div>
+                <button
+                  type="button"
+                  className="button button-secondary button-small"
+                  onClick={() => onOpenPage(continuation.later_physical_pages[0])}
+                >
+                  {`Open page ${continuation.later_physical_pages[0]}`}
+                </button>
+                <details>
+                  <summary>Continuation provenance</summary>
+                  <p className="muted">
+                    {`Source-confirmed · review record SHA-256 ${continuation.review_record_sha256} · source SHA-256 ${continuation.source_sha256} · sidecar ${continuation.native_structure_sidecar_id}`}
+                  </p>
+                </details>
+              </li>
+            ))}
+          </ul>
+        </section>
+      ) : null}
       {projection.limitations.length > 0 ? (
         <p className="muted" style={{ margin: 0 }}>
           {projection.limitations.join(" ")}

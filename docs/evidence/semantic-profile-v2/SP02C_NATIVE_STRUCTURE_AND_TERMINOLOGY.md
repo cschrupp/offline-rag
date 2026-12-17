@@ -94,3 +94,150 @@ This later completion does not upgrade SP02C's terminology or semantic-quality
 qualification and does not authorize G1.
 
 SP02D followed the narrow boundary specified here: it preserved the optional sidecar through existing ingestion/artifact custody seams, verified loading and source binding using synthetic fixtures, and captured content-free warning/fallback telemetry. It added no general document model, automatic table merge, semantic enrichment activation, or change to existing ParsedDocument/passage/index identities. No additional source was captured. G1, model execution, source transmission, retrieval, reindexing, workspace mutation, Gold Lab operation, production activation and changes to frozen experiments remain unauthorized.
+
+## PF00–PF-BETA corrective qualification (2026-12-17)
+
+This supplement records R1–R6 corrective work from accepted start
+`80b989b3385258ee3de0153ff45ec0ff3dcc8c15`. It preserves the historical
+SP02C/PF completion records and does not reopen `seneca-4ip.6`, `.7` or `.8`.
+
+### Reconciled navigation and terminology
+
+Navigation is now versioned as `source-native-navigation-projection-v2`,
+implementation `source-native-navigation-reconcile-2`. `ParsedDocument` section
+paths remain observations. Direct block membership is derived from exact,
+source-bound heading boundaries; descendant coverage follows only the
+accepted reconciled hierarchy. Page-only bookmarks do not establish exact
+block membership. Stale destinations, numbering contradictions and conflicting
+native/outline relationships remain observable but unresolved links are
+excluded from accepted ancestry.
+
+The projection reports availability, heading-observation representation,
+hierarchy resolution and block coverage independently. Representing every
+observed heading cannot by itself claim a complete structure or reliable block
+membership. Regression fixtures cover parser-path sibling misnesting,
+page-only destinations, stale destinations, numbering contradictions,
+native/outline parent conflicts and uncertain descendant coverage for a
+possible but unresolved parent.
+
+Terminology applicability inherits only from reconciled direct or descendant
+membership. Explicit row conditions remain separate; a nearby heading or page
+does not establish acquisition-mode applicability. The regenerated private
+projection contains 231 parser-observed dictionary records from 56 native
+tables: 124 exact and 107 ambiguous flattened-text correspondences, 15
+abbreviation candidates and zero explicit row-mode values. Although all 231
+records inherit a section scope, that only establishes structural containment,
+not a qualified definition or meaning.
+
+The source-reviewed B.3 continuation across physical tables `#/tables/43` and
+`#/tables/44` on pages 127 and 128 is represented by digest-bound relation
+`logicalcont_f59e0da42ae15bbadbc95b76051e470e8de9ff7862f02b5a62aaaa8a5a0ce988`.
+The physical table identities remain separate. No source-specific table IDs,
+pages or row counts are embedded in production logic; adjacent tables are not
+joined automatically.
+
+The final private products are stored under
+`/home/user/.local/share/seneca/qualifications/semantic-profile-v2/pf-corrective-r1-r6-20261217`
+(directory mode `0700`, files mode `0600`).
+The summary `qualification-summary-final.json` has SHA-256
+`c94ec81ddafb9bad6978b1a83d7190203a2bf815ca048f2516412dbdae057c81`.
+
+| Product | Identity | SHA-256 | Bytes |
+| --- | --- | --- | ---: |
+| Navigation v2 | `navproj_ad6ba916558cba3e333d2e17045ae5b35af806ce777d78c647e0b218c6780aa0` | `57dd2b27bb79059f6ae141d9570fe417ae024cf0e2972ebb319c5fe62b69051d` | 791,924 |
+| Terminology v2 | `termproj_f98e0f7ec855831784ea791961b67ee288f6dbfa89d796253df713dfb34bef8a` | `9be16afdf1b5ebffc37f7ddb3fbc24e0e24ab23eb9f3c34c351611bb2bc76321` | 1,134,768 |
+
+Navigation represents all 265 parsed heading blocks in 272 records. Hierarchy
+and block coverage are partial: direct membership is 253 reconciled, 12 partial
+and 7 unavailable; descendant membership is 217 reconciled, 40 partial and 15
+unavailable. The 503 parser-path conflict occurrences remain observations.
+The previous 231-candidate artifact's SHA-256
+(`0c868dbfaaf91366f34a0f1c66e58b341eb6c2c97afd6c281a7a9fcd5724c8d6`) was
+verified unchanged.
+
+### Integrated source-inspection qualification
+
+A disposable product fixture exercised the actual publication registry and
+snapshot resolver, source vault, pinned parsed artifact, source-inspection
+service/API, native analysis and `SourcePreview` component. It used the existing
+verified MReX PDF, parsed artifact and native sidecar; no active publication or
+workspace was changed.
+
+| Publication fixture | API result |
+| --- | --- |
+| Bound native sidecar | HTTP 200; 1,453,596 response bytes; 4,417.885 ms direct service timing; 272 sections, 56 tables, 231 dictionary records and 15 abbreviation candidates |
+| No sidecar | HTTP 200; 661,960 response bytes; 1,145.672 ms direct service timing; native structure explicitly unavailable, zero dictionary records and 15 parsed-text abbreviation candidates |
+
+Chromium exercised native-structure loading, dictionary search and definition
+display with applicability shown as unknown, physical-page navigation,
+ambiguous flattened-text provenance and the explicit missing-sidecar state.
+The UI had no page errors. The fixture had no
+registered semantic profile, so that separate request returned HTTP 409; the
+native inspection response was real and unaffected. No generator client was
+constructed and no model call was made. Private browser observations and
+screenshots are retained in the qualification directory above; no source text
+or image is committed. The API/browser observation record is
+`r5-api-browser-observation.json`, SHA-256
+`2d65c8d1e4b32a7d93f29f8ef4bdc80460ce82598a3acdcd54a3683ce848a169`.
+
+Capture enrollment is not exposed at the managed ingestion boundary. The
+Docling parser offers `parse_with_native_structure`, and the snapshot manifest
+can bind an optional sidecar, but current product ingestion does not invoke or
+offer that option. A future minimal path for new sources would make capture an
+explicit managed-ingest choice, stage and validate the sidecar with the parsed
+artifact, then bind it through the existing publication transaction. For
+existing sources, a separately authorized publication revision could reuse
+the PDF and parsed artifact and add a verified sidecar binding through existing
+custody. Neither enrollment nor publication was performed; the private MReX
+sidecar is not attached to an active publication. The earlier audit observed
+zero native-sidecar bindings in the current published corpus; this work did
+not reopen or alter that publication.
+
+### Matched regression results
+
+The baseline and candidate used Python 3.14.5, pytest 9.1.1, the same locked
+Python dependencies and matching tokenizer/Docling fixture assets. The broad
+backend run excluded the same two modules on both revisions because both fail
+collection when optional `torch` is absent:
+`tests/unit/dense/test_dense_onnx_embedder.py` and
+`tests/unit/test_cross_encoder_batching.py`. Collection-only checks confirmed
+the same `ModuleNotFoundError` in both.
+
+| Revision | Passed | Failed | Skipped | Duration |
+| --- | ---: | ---: | ---: | ---: |
+| Accepted start `80b989b3385258ee3de0153ff45ec0ff3dcc8c15` | 2,464 | 90 | 30 | 452.940 s |
+| Corrected candidate | 2,472 | 90 | 29 | 471.540 s |
+
+All 90 failed test identities are shared; there are no baseline-only or
+candidate-only failures. The seven candidate-only tests are new passing
+structural regressions. The one skip-to-pass difference is
+`test_repo_ui_dist_is_local_when_present`: the full baseline run had no built
+`ui/dist`; after supplying the candidate build to the isolated baseline
+worktree, that test passed too. With assets matched, the baseline equivalent
+is 2,465 passed, 90 failed and 29 skipped, plus the seven candidate-only
+passing tests. The 90 inherited failures group into 53 missing ignored local
+corpus/model or qualification artifacts, 15 stale committed digest/evidence
+identities, 11 missing packages (`huggingface_hub` 8, `torch` 2, `docling` 1),
+and 11 existing assertion/fixture expectation mismatches. Exact node IDs and
+JUnit reports are kept privately; raw traceback text includes worktree paths
+and generated IDs, so literal string equality is not the regression criterion.
+Private JUnit report digests are baseline `7d643989743cc63fd7952238f0cf8d68e026c86925d0556a0a0665124607feb0`
+and candidate `a0e34efbf96fca382509b8b46539996d1ea74c568b501286521592fc689b22e9`;
+the private normalized comparison is `r6-backend-comparison.json` (SHA-256
+`786ca8b9f9bdf973df03218dd2091a01e6cf37f204708c4f2270165249cd9f03`).
+
+Focused backend suites passed **49 tests**. The complete frontend suite passed
+**510 tests across 60 files** on its final run. An initial unconstrained run
+had one five-second timeout in an existing conversation-workspace test; that
+test passed on the full rerun. The changed source-inspection UI test passed
+both tests. Frontend lint completed with one existing React Fast Refresh
+warning. Frontend build and TypeScript compilation passed; Vite reported the
+existing large-bundle advisory. Ruff lint and format checks passed on changed
+Python paths using available Ruff 0.16.10; the project lock pins 0.16.6. No
+dependency or lockfile changed. `git diff --check` passed.
+The private frontend check summary is `r6-frontend-checks.json` (SHA-256
+`0a6afa315829b163cf79f2ef37ebb847478fb7cfce10e89df28f71bbda4295a7`).
+
+No inference, publication, Docling conversion, retrieval, index mutation,
+active workspace mutation, Knowledge Memory capture or frozen experiment
+change occurred.

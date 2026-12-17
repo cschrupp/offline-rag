@@ -42,17 +42,20 @@ function inspectionFixture(): SourceNativeInspection {
   }));
 
   return {
-    schema_version: "source-native-inspection-v1",
+    schema_version: "source-native-inspection-v2",
     inspection_id: "srcinspect_fixture",
     navigation: {
-      schema_version: "source-native-navigation-projection-v1",
+      schema_version: "source-native-navigation-projection-v2",
       projection_id: "navproj_fixture",
-      implementation: "source-native-navigation-reconcile-1",
+      implementation: "source-native-navigation-reconcile-2",
       source_binding: sourceBinding,
       page_count: 20,
       outline_status: "present",
       availability: "partial",
-      completeness_basis: "parsed_structural_observations",
+      heading_observation_status: "complete",
+      hierarchy_status: "resolved",
+      block_coverage_status: "partial",
+      completeness_basis: "bound_source_observations",
       expected_heading_block_count: 1,
       represented_heading_block_ids: ["heading_1"],
       omitted_heading_block_ids: [],
@@ -66,14 +69,18 @@ function inspectionFixture(): SourceNativeInspection {
           source_observation_ids: ["navobs_parent"],
           parent_section_id: null,
           parent_status: "root",
+          parent_basis: "root",
           child_section_ids: ["navsec_child"],
           physical_page_number: 3,
           printed_page_label: null,
           heading_block_id: "heading_1",
           heading_binding_status: "unique_exact",
+          observed_parsed_section_path: ["Scope"],
           direct_block_ids: ["heading_1"],
           descendant_block_ids: ["heading_1"],
-          coverage_status: "heading_only",
+          direct_coverage_status: "reconciled",
+          descendant_coverage_status: "reconciled",
+          parser_path_conflict_block_ids: [],
           conflict_observation_ids: [],
         },
         {
@@ -84,21 +91,25 @@ function inspectionFixture(): SourceNativeInspection {
           source_observation_ids: ["#/texts/2"],
           parent_section_id: "navsec_parent",
           parent_status: "resolved",
+          parent_basis: "native_structure",
           child_section_ids: [],
           physical_page_number: 4,
           printed_page_label: null,
           heading_block_id: null,
           heading_binding_status: "not_applicable",
+          observed_parsed_section_path: null,
           direct_block_ids: [],
           descendant_block_ids: [],
-          coverage_status: "unavailable",
+          direct_coverage_status: "unavailable",
+          descendant_coverage_status: "unavailable",
+          parser_path_conflict_block_ids: [],
           conflict_observation_ids: [],
         },
       ],
       limitations: ["Printed page labels are unavailable."],
     },
     terminology: {
-      schema_version: "source-native-terminology-projection-v1",
+      schema_version: "source-native-terminology-projection-v2",
       projection_id: "termproj_fixture",
       source_binding: sourceBinding,
       native_structure_status: "available",
@@ -136,6 +147,7 @@ function inspectionFixture(): SourceNativeInspection {
           unresolved_reason: null,
         },
       ],
+      logical_dictionary_continuations: [],
       parsed_blocks_scanned_for_abbreviations: abbreviationCandidates.length,
       abbreviation_candidates: abbreviationCandidates,
       limitations: ["Candidates require source inspection."],
@@ -181,7 +193,9 @@ describe("source-native source inspection", () => {
     );
 
     expect(await screen.findByText(/Authored PDF bookmark/)).toBeInTheDocument();
-    expect(screen.getByText(/parent resolved · coverage unavailable/)).toBeInTheDocument();
+    expect(
+      screen.getByText(/parent root \(root\) · direct coverage reconciled/),
+    ).toBeInTheDocument();
     expect(screen.getByText(/parser-derived candidates/)).toBeInTheDocument();
     expect(screen.getByText(/table-to-block binding exact_block_bound/)).toBeInTheDocument();
     expect(screen.getByText("Inherited section context: Scope")).toBeInTheDocument();
@@ -202,6 +216,70 @@ describe("source-native source inspection", () => {
     expect(fetchMock.calls.some((call) => call.url.includes("/inspection?snapshot_id=snap_1"))).toBe(true);
     expect(fetchMock.calls.some((call) => call.url.includes("workspace_revision=4"))).toBe(true);
     fetchMock.restore();
+    queryClient.clear();
+  });
+
+  it("keeps confirmed logical continuations separate and navigable by physical page", async () => {
+    const user = userEvent.setup();
+    const inspection = inspectionFixture();
+    inspection.terminology.logical_dictionary_continuations = [
+      {
+        continuation_id: "logicalcont_fixture",
+        review_record_sha256: "e".repeat(64),
+        source_sha256: "a".repeat(64),
+        native_structure_sidecar_id: inspection.terminology.native_structure_sidecar_id!,
+        earlier_table_ref: "#/tables/10",
+        later_table_ref: "#/tables/11",
+        earlier_physical_pages: [127],
+        later_physical_pages: [128],
+        status: "source_confirmed",
+      },
+    ];
+    installFetchMock(async (call) => {
+      if (call.url.includes("/inspection?")) return jsonResponse(inspection);
+      if (call.url.includes("/semantic-profile")) {
+        return errorResponse("not_found", "No semantic profile", 404);
+      }
+      if (call.url.includes("/versions/") && call.url.includes("/content")) {
+        return new Response("%PDF source preview", {
+          status: 200,
+          headers: { "Content-Type": "application/pdf" },
+        });
+      }
+      return errorResponse("not_found", "Not found", 404);
+    });
+    vi.stubGlobal("URL", {
+      ...URL,
+      createObjectURL: vi.fn(() => "blob:source-preview"),
+      revokeObjectURL: vi.fn(),
+    });
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+
+    render(
+      <QueryClientProvider client={queryClient}>
+        <SourcePreview
+          target={{ kind: "source", workspaceId: "ws_1", sourceId: "src_1" }}
+          currentSnapshotId="snap_1"
+          currentSources={[source({ source_id: "src_1" })]}
+          currentWorkspaceRevision={4}
+        />
+      </QueryClientProvider>,
+    );
+
+    expect(
+      await screen.findByRole("heading", {
+        name: "Source-confirmed logical dictionary continuations",
+      }),
+    ).toBeInTheDocument();
+    expect(screen.getByText(/Earlier table #\/tables\/10 · pages 127/)).toBeInTheDocument();
+    expect(screen.getByText(/Continues in #\/tables\/11 · pages 128/)).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Open page 128" }));
+    expect(screen.getByTitle("PDF preview for sops.pdf")).toHaveAttribute(
+      "src",
+      "blob:source-preview#page=128",
+    );
     queryClient.clear();
   });
 });

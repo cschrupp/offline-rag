@@ -24,7 +24,7 @@ def test_source_inspection_route_uses_application_publication_registry(
         captured.update(kwargs)
         return SimpleNamespace(
             model_dump=lambda *, mode: {
-                "schema_version": "source-native-inspection-v1",
+                "schema_version": "source-native-inspection-v2",
                 "mode": mode,
             }
         )
@@ -42,7 +42,7 @@ def test_source_inspection_route_uses_application_publication_registry(
 
     assert response.status_code == 200
     assert response.json() == {
-        "schema_version": "source-native-inspection-v1",
+        "schema_version": "source-native-inspection-v2",
         "mode": "json",
     }
     assert captured == {

@@ -20,10 +20,11 @@ def _parsed(
 ) -> ParsedDocument:
     document_id = "doc_" + "a" * 64
     blocks = []
-    for order, (text, page, section_path) in enumerate(heading_rows):
+    for heading_index, (text, page, section_path) in enumerate(heading_rows):
+        order = len(blocks)
         blocks.append(
             ContentBlock(
-                id=f"block_{order}",
+                id=f"block_{heading_index}",
                 document_id=document_id,
                 order=order,
                 content_type=ContentType.HEADING,
@@ -34,19 +35,15 @@ def _parsed(
         )
         blocks.append(
             ContentBlock(
-                id=f"body_{order}",
+                id=f"body_{heading_index}",
                 document_id=document_id,
-                order=order + len(heading_rows),
+                order=len(blocks),
                 content_type=ContentType.TEXT,
                 text=f"Body for {text}",
                 page_number=page,
                 section_path=section_path,
             )
         )
-    blocks.sort(key=lambda item: item.order)
-    blocks = [
-        block.model_copy(update={"order": index}) for index, block in enumerate(blocks)
-    ]
     return ParsedDocument(
         document=Document(
             document_id=document_id,
@@ -128,7 +125,10 @@ def test_nested_outline_binds_exact_headings_and_parsed_section_coverage() -> No
         ),
     )
 
-    assert projection.availability == "complete"
+    assert projection.availability == "available"
+    assert projection.heading_observation_status == "complete"
+    assert projection.hierarchy_status == "resolved"
+    assert projection.block_coverage_status == "established"
     assert [
         item.heading_binding_status for item in projection.outline_observations
     ] == [
@@ -149,6 +149,118 @@ def test_nested_outline_binds_exact_headings_and_parsed_section_coverage() -> No
     assert projection.sections[0].printed_page_label is None
 
 
+def test_reconciled_sibling_outline_overrides_wrong_parsed_parent_path() -> None:
+    parsed = _parsed(
+        [
+            ("1 Operations", 1, ["1 Operations"]),
+            ("1.1 Tool setup", 3, ["1 Operations", "1.1 Tool setup"]),
+            ("2 Service", 4, ["1 Operations", "2 Service"]),
+        ]
+    )
+    projection = _build(
+        parsed,
+        (
+            _outline(0, "1 Operations", 1),
+            _outline(1, "1.1 Tool setup", 3, level=1, parent=0),
+            _outline(2, "2 Service", 4),
+        ),
+    )
+
+    operations = next(
+        item for item in projection.sections if item.label == "1 Operations"
+    )
+    tools = next(item for item in projection.sections if item.label == "1.1 Tool setup")
+    service = next(item for item in projection.sections if item.label == "2 Service")
+
+    assert service.parent_status == "root"
+    assert service.parent_section_id is None
+    assert "block_0" not in service.descendant_block_ids
+    assert service.direct_block_ids == ["block_2", "body_2"]
+    assert operations.direct_block_ids == ["block_0", "body_0"]
+    assert tools.section_id in operations.child_section_ids
+    assert tools.direct_block_ids == ["block_1", "body_1"]
+    assert service.parser_path_conflict_block_ids == ["block_2", "body_2"]
+    assert service.observed_parsed_section_path == ["1 Operations", "2 Service"]
+    assert projection.hierarchy_status == "resolved"
+
+
+def test_numbering_conflict_preserves_authored_parent_only_as_observation() -> None:
+    parsed = _parsed(
+        [
+            ("2 Other", 1, ["2 Other"]),
+            ("1.1 Child", 2, ["2 Other", "1.1 Child"]),
+        ]
+    )
+    projection = _build(
+        parsed,
+        (
+            _outline(0, "2 Other", 1),
+            _outline(1, "1.1 Child", 2, level=1, parent=0),
+        ),
+    )
+
+    child = next(item for item in projection.sections if item.label == "1.1 Child")
+    assert child.parent_section_id is None
+    assert child.parent_status == "unresolved"
+    assert child.parent_basis == "unresolved"
+    assert projection.outline_observations[1].parent_observation_id == (
+        projection.outline_observations[0].observation_id
+    )
+    assert "2 Other" in (child.observed_parsed_section_path or [])
+    assert projection.hierarchy_status == "partial"
+    assert "block_1" not in projection.sections[0].descendant_block_ids
+
+
+def test_complete_heading_representation_does_not_claim_complete_structure() -> None:
+    parsed = _parsed(
+        [
+            ("Overview", 3, ["Overview"]),
+            ("Overview", 3, ["Overview"]),
+        ]
+    )
+    projection = _build(parsed, (_outline(0, "Overview", 3),))
+
+    assert projection.heading_observation_status == "complete"
+    assert projection.expected_heading_block_count == len(
+        projection.represented_heading_block_ids
+    )
+    assert projection.hierarchy_status == "partial"
+    assert projection.block_coverage_status == "partial"
+    assert projection.availability == "partial"
+
+
+def test_stale_outline_destination_keeps_exact_parsed_heading_separate() -> None:
+    parsed = _parsed(
+        [
+            ("1 Main", 1, ["1 Main"]),
+            ("1.1 Child", 2, ["1 Main", "1.1 Child"]),
+        ]
+    )
+    projection = _build(
+        parsed,
+        (
+            _outline(0, "1 Main", 1),
+            _outline(1, "1.1 Child", 5, level=1, parent=0),
+        ),
+    )
+
+    authored_child = projection.sections[1]
+    parsed_child = next(
+        item
+        for item in projection.sections
+        if item.origin == "parsed_heading" and item.section_number == "1.1"
+    )
+    assert (
+        projection.outline_observations[1].heading_binding_status == "exact_other_page"
+    )
+    assert authored_child.heading_block_id is None
+    assert authored_child.direct_block_ids == []
+    assert parsed_child.heading_block_id == "block_1"
+    assert parsed_child.direct_coverage_status == "reconciled"
+    assert projection.heading_observation_status == "complete"
+    assert projection.availability == "partial"
+
+
 def test_duplicate_title_on_same_page_is_ambiguous_and_not_bound() -> None:
     parsed = _parsed([("Overview", 3, ["Overview"]), ("Overview", 3, ["Overview"])])
     projection = _build(parsed, (_outline(0, "Overview", 3),))
@@ -158,7 +270,8 @@ def test_duplicate_title_on_same_page_is_ambiguous_and_not_bound() -> None:
         projection.outline_observations[0].heading_binding_status == "ambiguous_exact"
     )
     assert projection.outline_observations[0].heading_block_id is None
-    assert projection.sections[0].coverage_status == "unavailable"
+    assert projection.sections[0].direct_coverage_status == "unavailable"
+    assert projection.sections[0].descendant_coverage_status == "unavailable"
     assert len(projection.sections) == 3
 
 
@@ -183,8 +296,51 @@ def test_unmatched_valid_bookmark_is_preserved_as_page_only_navigation() -> None
     assert projection.outline_observations[0].heading_binding_status == "page_only"
     assert projection.sections[0].physical_page_number == 9
     assert projection.sections[0].heading_block_id is None
-    assert projection.sections[0].coverage_status == "unavailable"
+    assert projection.sections[0].direct_coverage_status == "unavailable"
+    assert projection.sections[0].descendant_coverage_status == "unavailable"
     assert projection.availability == "partial"
+    assert projection.block_coverage_status == "unavailable"
+
+
+def test_page_only_bookmark_does_not_assign_exact_block_membership() -> None:
+    parsed = _parsed(
+        [
+            ("1 Main", 1, ["1 Main"]),
+            ("1.1 Detail", 3, ["1 Main", "1.1 Detail"]),
+        ]
+    )
+    parsed = parsed.model_copy(
+        update={
+            "blocks": [
+                block.model_copy(update={"page_number": 2})
+                if block.id == "body_0"
+                else block
+                for block in parsed.blocks
+            ]
+        }
+    )
+    projection = _build(
+        parsed,
+        (
+            _outline(0, "1 Main", 1),
+            _outline(1, "Legacy destination", 2, level=1, parent=0),
+            _outline(2, "1.1 Detail", 3, level=1, parent=0),
+        ),
+    )
+
+    main = next(item for item in projection.sections if item.label == "1 Main")
+    detail = next(item for item in projection.sections if item.label == "1.1 Detail")
+    page_only = next(
+        item for item in projection.sections if item.label == "Legacy destination"
+    )
+
+    assert page_only.heading_block_id is None
+    assert page_only.direct_coverage_status == "unavailable"
+    assert "body_0" not in main.direct_block_ids
+    assert "body_0" not in main.descendant_block_ids
+    assert main.direct_coverage_status == "partial"
+    assert main.descendant_coverage_status == "partial"
+    assert detail.direct_coverage_status == "reconciled"
 
 
 def test_invalid_and_missing_destinations_remain_explicit() -> None:
@@ -224,7 +380,8 @@ def test_numbered_fallback_builds_parent_relationship_without_outline() -> None:
 
     appendix, parent, child = projection.sections
     assert projection.outline_status == "absent"
-    assert projection.availability == "complete"
+    assert projection.availability == "available"
+    assert projection.hierarchy_status == "resolved"
     assert appendix.section_number == "A"
     assert parent.section_number == "A.3"
     assert child.section_number == "A.3.1"
@@ -366,3 +523,67 @@ def test_native_headings_require_the_bound_sidecar_identity() -> None:
             outline_entries=(),
             native_headings=(heading,),
         )
+
+
+def test_native_parent_conflict_with_outline_keeps_shared_heading_identity() -> None:
+    parsed = _parsed(
+        [
+            ("1 Operations", 1, ["1 Operations"]),
+            ("2 Service", 2, ["1 Operations", "2 Service"]),
+        ]
+    )
+    sidecar_id = "docstruct_" + "f" * 64
+    binding = _binding(parsed).model_copy(
+        update={
+            "native_structure_sidecar_id": sidecar_id,
+            "native_structure_sidecar_sha256": "a" * 64,
+        }
+    )
+    headings = (
+        NativeHeadingObservation(
+            native_ref="#/texts/0",
+            text="1 Operations",
+            level=1,
+            physical_pages=(1,),
+            native_parent_ref=None,
+            ancestor_heading_refs=(),
+            source_block_id="block_0",
+        ),
+        NativeHeadingObservation(
+            native_ref="#/texts/1",
+            text="2 Service",
+            level=1,
+            physical_pages=(2,),
+            native_parent_ref="#/texts/0",
+            ancestor_heading_refs=("#/texts/0",),
+            source_block_id="block_1",
+        ),
+    )
+    projection = build_source_native_navigation_projection(
+        source_binding=binding,
+        parsed=parsed,
+        page_count=20,
+        outline_entries=(
+            _outline(0, "1 Operations", 1),
+            _outline(1, "2 Service", 2),
+        ),
+        native_headings=headings,
+        native_structure_sidecar_id=sidecar_id,
+    )
+
+    operations = next(
+        item for item in projection.sections if item.label == "1 Operations"
+    )
+    service = next(item for item in projection.sections if item.label == "2 Service")
+    service_observation = projection.outline_observations[1]
+
+    assert len(projection.sections) == 2
+    assert "#/texts/1" in service.source_observation_ids
+    assert service.parent_status == "unresolved"
+    assert service.parent_section_id is None
+    assert "#/texts/1" in service.conflict_observation_ids
+    assert service_observation.observation_id in service.conflict_observation_ids
+    assert "body_1" not in operations.descendant_block_ids
+    assert service.direct_block_ids == ["block_1", "body_1"]
+    assert operations.descendant_coverage_status == "partial"
+    assert projection.hierarchy_status == "partial"
