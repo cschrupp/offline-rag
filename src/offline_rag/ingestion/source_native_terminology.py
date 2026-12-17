@@ -361,6 +361,25 @@ class SourceNativeInspectionV2(SourceNativeInspectionV1):
     terminology: SourceNativeTerminologyProjectionV2
 
 
+class SourceNativeInspectionV3(SourceNativeInspectionV2):
+    """Inspection response exposing the active supplementary companion."""
+
+    schema_version: Literal["source-native-inspection-v3"]
+    inspection_companion_id: StrictStr | None
+    inspection_companion_status: Literal[
+        "available", "unavailable", "invalid", "conflict"
+    ]
+
+    @model_validator(mode="after")
+    def validate_companion_status(self) -> SourceNativeInspectionV3:
+        if (
+            self.inspection_companion_status == "available"
+            and self.inspection_companion_id is None
+        ):
+            raise ValueError("available companion status requires an identity")
+        return self
+
+
 def _canonical_sha256(value: object) -> str:
     payload = json.dumps(
         value,
@@ -382,7 +401,9 @@ def source_native_terminology_identity(
 
 
 def source_native_inspection_identity(
-    inspection: SourceNativeInspectionV1 | SourceNativeInspectionV2,
+    inspection: SourceNativeInspectionV1
+    | SourceNativeInspectionV2
+    | SourceNativeInspectionV3,
 ) -> str:
     """Return the deterministic identity of the composed source inspection."""
     payload = inspection.model_dump(mode="json", exclude={"inspection_id"})
@@ -404,6 +425,30 @@ def build_source_native_inspection(
         update={"inspection_id": source_native_inspection_identity(payload)}
     )
     return SourceNativeInspectionV2.model_validate(payload.model_dump())
+
+
+def build_source_native_inspection_v3(
+    navigation: SourceNativeNavigationProjectionV2,
+    terminology: SourceNativeTerminologyProjectionV2,
+    *,
+    inspection_companion_id: str | None,
+    inspection_companion_status: Literal[
+        "available", "unavailable", "invalid", "conflict"
+    ],
+) -> SourceNativeInspectionV3:
+    """Compose source inspection and explicit companion availability."""
+    payload = SourceNativeInspectionV3.model_construct(
+        schema_version="source-native-inspection-v3",
+        inspection_id="srcinspect_" + "0" * 64,
+        navigation=navigation,
+        terminology=terminology,
+        inspection_companion_id=inspection_companion_id,
+        inspection_companion_status=inspection_companion_status,
+    )
+    payload = payload.model_copy(
+        update={"inspection_id": source_native_inspection_identity(payload)}
+    )
+    return SourceNativeInspectionV3.model_validate(payload.model_dump())
 
 
 def _logical_continuations(

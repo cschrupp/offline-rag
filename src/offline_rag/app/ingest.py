@@ -239,6 +239,11 @@ def run_product_replace_ingest(
     authorize_workspace_id: str | None = None,
     mutation_kind: object | None = None,
     published_empty_parses: Mapping[str, PublishedEmptyParse] | None = None,
+    capture_native_structure_during_fresh_pdf_conversion: bool = False,
+    on_candidate_ready: Callable[
+        [AppSettings, CanonicalSnapshotManifest, IngestionReport], None
+    ]
+    | None = None,
 ) -> ProductIngestResult:
     """Execute the post-spool full-replace ingest transaction.
 
@@ -366,6 +371,9 @@ def run_product_replace_ingest(
                     on_progress=progress,
                     on_document_phase=document_phase,
                     semantic_enrichment_generator=semantic_enrichment_generator,
+                    capture_native_structure_during_fresh_pdf_conversion=(
+                        capture_native_structure_during_fresh_pdf_conversion
+                    ),
                 ),
             )
         finally:
@@ -468,6 +476,10 @@ def run_product_replace_ingest(
             control.checkpoint("pre_publish")
         if hooks is not None and hooks.before_stage is not None:
             hooks.before_stage("publish")
+        if on_candidate_ready is not None:
+            on_candidate_ready(candidate.settings, identity, ingest_report)
+        if control is not None:
+            control.checkpoint("publish")
         # Publication critical section begins at ProductPublicationRegistry.publish.
         if control is not None:
             control.enter_publication()

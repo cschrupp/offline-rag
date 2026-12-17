@@ -75,6 +75,7 @@ ALLOWED_OPENAPI_PATHS = {
     "/v1/workspaces/{workspace_id}",
     "/v1/workspaces/{workspace_id}/query",
     "/v1/workspaces/{workspace_id}/sources/{source_id}/inspection",
+    "/v1/workspaces/{workspace_id}/sources/{source_id}/inspection-companion",
     "/v1/workspaces/{workspace_id}/conversation/action",
     "/v1/workspaces/{workspace_id}/conversation/turn",
     "/v1/workspaces/{workspace_id}/knowledge",

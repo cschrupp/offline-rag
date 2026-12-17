@@ -295,6 +295,22 @@ describe("F2 canonical intent fingerprints", () => {
         fingerprintAddSources({ workspaceId: "ws_1", revision: 1, files: [fileB] }),
       ),
     ).not.toBe(a1);
+    const addWithCapture = fingerprintAddSources({
+      workspaceId: "ws_1",
+      revision: 1,
+      files: [fileA],
+      nativeStructureCapturePolicy: "fresh_pdf_conversion",
+    });
+    expect(addWithCapture).not.toBe(
+      fingerprintAddSources({
+        workspaceId: "ws_1",
+        revision: 1,
+        files: [fileA],
+      }),
+    );
+    expect(JSON.parse(addWithCapture)).toMatchObject({
+      native_structure_capture_policy: "fresh_pdf_conversion",
+    });
 
     const rename = IntentHandle.newIntent();
     const r1 = rename.prepare(
@@ -335,6 +351,21 @@ describe("F2 canonical intent fingerprints", () => {
         }),
       ),
     ).not.toBe(rep1);
+    const replaceWithCapture = fingerprintReplaceSource({
+      workspaceId: "ws_1",
+      sourceId: "src_1",
+      revision: 1,
+      file: fileA,
+      nativeStructureCapturePolicy: "fresh_pdf_conversion",
+    });
+    expect(replaceWithCapture).not.toBe(
+      fingerprintReplaceSource({
+        workspaceId: "ws_1",
+        sourceId: "src_1",
+        revision: 1,
+        file: fileA,
+      }),
+    );
   });
 
   it("create workspace reuses key after network ambiguity and rotates after edit", async () => {

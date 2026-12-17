@@ -1,4 +1,7 @@
 export type WorkspaceStatus = "active" | "empty" | "tombstoned";
+export type NativeStructureCapturePolicy =
+  | "disabled"
+  | "fresh_pdf_conversion";
 
 export type Workspace = {
   workspace_id: string;
@@ -258,8 +261,14 @@ export type SourceNativeTerminologyProjection = {
 };
 
 export type SourceNativeInspection = {
-  schema_version: "source-native-inspection-v2";
+  schema_version: "source-native-inspection-v2" | "source-native-inspection-v3";
   inspection_id: string;
+  inspection_companion_id?: string | null;
+  inspection_companion_status?:
+    | "available"
+    | "unavailable"
+    | "invalid"
+    | "conflict";
   navigation: SourceNativeNavigationProjection;
   terminology: SourceNativeTerminologyProjection;
 };

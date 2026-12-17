@@ -202,6 +202,7 @@ def run_ingestion(
     on_document_phase: ObservabilityReporter | None = None,
     semantic_enrichment_generator: Generator | None = None,
     capture_docling_native_structure: bool = False,
+    capture_native_structure_during_fresh_pdf_conversion: bool = False,
 ) -> IngestionReport:
     from offline_rag.ingestion.semantic_enrichment import (
         enrich_semantic_source_profile,
@@ -337,7 +338,10 @@ def run_ingestion(
                 expected_parse_config_hash=cfg_hash,
                 expected_digest=(
                     prior_source_entry.processed_artifact_hash
-                    if capture_docling_native_structure
+                    if (
+                        capture_docling_native_structure
+                        or capture_native_structure_during_fresh_pdf_conversion
+                    )
                     and isinstance(parser, DoclingPdfParser)
                     and prior_source_entry is not None
                     and prior_source_entry.parsed_artifact_id == artifact_id
@@ -371,7 +375,10 @@ def run_ingestion(
             else:
                 try:
                     if isinstance(parser, DoclingPdfParser):
-                        if capture_docling_native_structure:
+                        if capture_docling_native_structure or (
+                            capture_native_structure_during_fresh_pdf_conversion
+                            and reused is None
+                        ):
                             native_capture_result = parser.parse_with_native_structure(
                                 source.absolute_path,
                                 document_id=doc_id,
@@ -435,7 +442,15 @@ def run_ingestion(
                 artifact_hash=artifact_hash,
             )
             native_receipt_metadata = None
+            native_capture_status: str | None = None
             if isinstance(parser, DoclingPdfParser):
+                fresh_capture_requested = (
+                    capture_native_structure_during_fresh_pdf_conversion
+                    and reused is None
+                )
+                capture_enabled = (
+                    capture_docling_native_structure or fresh_capture_requested
+                )
                 try:
                     entry, native_receipt_metadata = retain_native_capture(
                         settings.paths.processed,
@@ -444,14 +459,27 @@ def run_ingestion(
                         parsed,
                         entry,
                         prior_source_entry,
-                        enabled=capture_docling_native_structure,
+                        enabled=capture_enabled,
                         result=native_capture_result,
                         persistence_ms=parsed_persistence_ms,
                     )
+                    if native_receipt_metadata is not None:
+                        native_capture_status = str(
+                            native_receipt_metadata.get("status", "unknown")
+                        )
+                    elif entry.native_structure_sidecar_id is not None:
+                        native_capture_status = "existing_binding_retained"
+                    elif capture_native_structure_during_fresh_pdf_conversion:
+                        native_capture_status = "not_captured_reused_parse"
+                    elif capture_docling_native_structure:
+                        native_capture_status = "unavailable"
                 except Exception as exc:
-                    raise InternalIngestionError(
-                        "native structure capture custody failed"
-                    ) from exc
+                    if fresh_capture_requested and not capture_docling_native_structure:
+                        native_capture_status = "failed_optional_capture"
+                    else:
+                        raise InternalIngestionError(
+                            "native structure capture custody failed"
+                        ) from exc
             semantic_profile_status = "available"
             semantic_profile_failure: str | None = None
             semantic_profile_coverage: dict[str, object] | None = None
@@ -550,6 +578,11 @@ def run_ingestion(
                     processed_artifact=entry.processed_artifact,
                     metadata={
                         "semantic_profile_status": semantic_profile_status,
+                        **(
+                            {"native_structure_capture_status": native_capture_status}
+                            if native_capture_status is not None
+                            else {}
+                        ),
                         **(
                             {"native_structure_capture": native_receipt_metadata}
                             if native_receipt_metadata is not None

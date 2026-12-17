@@ -241,3 +241,156 @@ The private frontend check summary is `r6-frontend-checks.json` (SHA-256
 No inference, publication, Docling conversion, retrieval, index mutation,
 active workspace mutation, Knowledge Memory capture or frozen experiment
 change occurred.
+
+## PF-BETA integrated closeout supplement (2026-12-17)
+
+This is the final provider-free closeout from authorized starting candidate
+`bdb872e162ef86a735d1555f753dbb0c00a52de2` on `research/ssc02-04`. It
+supersedes only the test totals and product-demonstration status for this
+increment; the earlier SP02C and corrective records above remain historical.
+The verified `origin/main` baseline was
+`3c8350cef54066f9853d1b8a3b288eca1643f6f8`, an ancestor of the starting
+candidate.
+
+### Demo A — Existing MReX sidecar enrollment
+
+The demonstration used a private disposable copy of the existing verified
+source and artifacts. Its pre-enrollment manifest records 18 copied artifacts.
+All 18 are present and checksum-verified; only the disposable `workspace.json`
+pointer changed during enrollment. The original source, history, snapshot,
+corpus manifest, parsed artifact, native sidecar, chunks and dense/lexical
+indexes were byte-identical to their pre-enrollment copies. No active workspace
+or publication was touched.
+
+| Bound item | Identity |
+| --- | --- |
+| Source / version / SHA-256 | `src_e6408dc2e10e4c5f816fff5ee5f8e9ae` / v1 / `006510a0fcbf13aece059ce7b50b34928e358531d9c4e7672607e7d8f83d941b` |
+| Parsed artifact / SHA-256 | `parsed_6854b1153db4491d55e4729a05d97e219386a8b395e8d3f2c9d4a2233eb64833` / `fe121d271a1f4560316f9ad6a34f3decc9580cee50802299ce1e6638c9aabe1e` |
+| Native sidecar / SHA-256 | `docstruct_48b79153b520ecf8ab003ac5c2b55cd366fb4832e0243527988db0aa117b20c2` / `a218a3ce7885b0b6956aba244cee4ea1be495f118c5f9f99aafb594b57edd9d5` |
+| Retrieval snapshot, unchanged | `snap_c0f8478af54ad69e916541ea3c952b4adafcd5351a2691567ff8a06f30b20564` |
+| Selected inspection companion / SHA-256 | `inspcomp_629749f272a9c770b08c3badd1e602657a2426a172a68d04c4b128db2c1a34d0` / `7ba6178b29655f3aa99328022c7b3f31f0c58b6e71ff1eba8a0e221f618061fa` |
+
+The sidecar had no standard capture receipt. Enrollment therefore recorded
+`qualification_import` provenance and existing evidence references; it did
+not manufacture capture provenance. The source-inspection API returned HTTP
+200 before and after enrollment. The private response changed from 809,234
+bytes (`srcinspect_76588d4fa4f30b748e7cd804951bb1a3a98870c640eb5581172c55c3aa9db618`,
+SHA-256 `45c82d81f182445e9d4d29a9c332ef885df6eb141abf694eec22d12e68ef1721`)
+to 1,593,062 bytes (7,064.45 ms observed,
+`srcinspect_d63f3571658fa41dd18872fddcdfa4ce5cb16cddf4586ba7167a5f3fa2587be8`,
+SHA-256 `6f165a693c53927d7c0300b987cc957a6ddf64daa3ee897b6f012b2de73961a1`).
+The before-enrollment request was 4,378.53 ms and its response is also retained
+privately.
+
+The enrolled response contains 272 navigation sections and 193 outline
+observations. All 265 observed parsed heading blocks are represented; structure
+and block coverage remain partial. Direct block coverage is 253 reconciled, 12
+partial and 7 unavailable; descendant coverage is 200 reconciled, 59 partial
+and 13 unavailable. The 1.0 section is a root and 1.1/1.2 are its authored
+outline children. Native inspection reports 56 tables, 231 parser-observed
+dictionary records and 15 parsed-text abbreviation candidates. These remain
+observations rather than verified definitions or applicability judgments.
+
+Chromium verified the actual Sources UI before and after enrollment, including
+refresh without changing the retrieval snapshot, native dictionary search,
+page navigation and the unavailable-before/available-after state. No browser
+page errors occurred. The API identity and values were also checked directly.
+No conversion, chunking, embedding, retrieval, generation or Knowledge Memory
+operation occurred. Private source-derived responses and screenshots remain
+under `/home/user/.local/share/seneca/qualifications/semantic-profile-v2/pf-beta-demos-20261217/demo-a`
+(directories `0700`, files `0600`).
+
+### Demo B — Fresh managed PDF capture and replacement
+
+A separate disposable workspace ingested one 2,178-byte synthetic PDF,
+`born_digital_reference.pdf`, SHA-256
+`d81dc0d89641eb0cad9176051865e1ef13e8ee77f926f3f157e935eac08cfcbf`. The
+successful managed Add Sources operation was
+`wop_6dd8dcf6410a4270b85d01aa0fe4e1f5`; it performed one PDF conversion,
+created one parsed artifact, one chunk set and one CPU ONNX embedding, and
+completed the retrieval publication. It made zero generation calls. Total
+observed operation time was 72,526 ms, including 18,229 ms Docling conversion
+and 15,148 ms converter initialization.
+
+The capture receipt is `doccap_19318d0683a0bc9da29c343044cdb1a7be50fde78d0a37fb5a4137c2ce493ca7`
+(SHA-256 `153a793395a6dd17e328951d35602461e134ae6d27a6efaff09437d0c6746873`),
+bound to parsed artifact
+`parsed_f94220ecacfc7b99c9c586e1897cc329631c2cf7b99da70406b5c1a06ed3b426`
+(SHA-256 `1898bfbf8571d102ffb68712364416a15c2bf0348d7a5ec9e40a02b82cc2fdae`)
+and native sidecar
+`docstruct_1409417eeef0a3de5dc71851f35f6950e129537c12eaad02c3d9f72ec7673501`
+(SHA-256 `2d7cc0b50a594b89e85bd9016658f5ea47bb309d6b35ced47879d9375f913cfd`).
+The receipt reports zero conversion warnings. This synthetic fixture had no
+useful authored headings or native tables, so it verifies managed capture and
+custody, not positive table extraction.
+
+The subsequent successful source replacement operation
+`wop_cb80b17f8e5649b5b028ca1d0b2d261f` reused the parsed artifact, chunk and
+embedding (one each; generated counts zero) and retained the same retrieval
+snapshot `snap_36a17693a472f29aa414548613f52c8c60ee4c8d20463edd5aed161090f8b269`.
+The selected companion is
+`inspcomp_7cc7e835ba40f1baf785b5a79ce31a202d43c6de274bbdf77dcc7cfdd8559d5e`
+(SHA-256 `bde5f09925017f659e32cde0d218a1380b6823712ab73b519fed87b82dd6c4e6`).
+The replacement completed in 2,805 ms. Qualification found and corrected a
+binding-field typo before this successful replacement; the failed attempt was
+preserved and did not replace the successful operation record. The workspace
+finished at revision 5 with the same snapshot and verified companion binding.
+
+The private browser and operation evidence is under
+`/home/user/.local/share/seneca/qualifications/semantic-profile-v2/pf-beta-demos-20261217/demo-b`
+(directories `0700`, files `0600`). The UI displayed captured native
+availability, but the fixture had zero tables, zero headings and zero
+abbreviation candidates. MReX Demo A supplies the positive structural
+inspection example. No generation or mutation of a protected workspace or
+scientific artifact occurred.
+
+### Final backend comparison against the authorized starting candidate
+
+The full locked backend command was run on `bdb872e162ef86a735d1555f753dbb0c00a52de2`
+and the final code candidate with the same Python 3.14.5 / pytest 9.1.1
+environment. The two optional-`torch` modules were excluded from both runs
+because the environment lacks `torch`. The recorded runs produced:
+
+| Revision | Passed | Failed | Skipped | Test cases |
+| --- | ---: | ---: | ---: | ---: |
+| Starting candidate | 2,471 | 90 | 30 | 2,591 |
+| Final code candidate | 2,491 | 90 | 29 | 2,610 |
+
+All 90 failing test identities are shared; no candidate-only or baseline-only
+failed test identity was found. The candidate contributes 19 additional
+passing test identities. One common static-bundle test passed only on the
+candidate run because `ui/dist` was present there; it was skipped on the
+starting-candidate run. A targeted repeat in an isolated baseline with the
+same placeholder Docling provisioning files reproduced the candidate's
+`test_ingest_pdf_via_pipeline` failure. Both fail because the environment does
+not have the `docling` Python package (`ModuleNotFoundError` on direct import),
+so this test is environment-blocked rather than a candidate regression.
+
+The identical failure count and IDs do not make the suite an absolute PASS.
+The 90 shared failures group by observed blocker as follows: 38 tests need
+unavailable frozen Gold authoring artifacts; 14 need missing historical
+benchmark chunk manifests; 5 need absent historical D2 workspace artifacts;
+16 hit stale committed engineering-evidence source hashes; 1 checks a stale
+source-inventory path set; 12 require unavailable optional imports (8
+`huggingface_hub`, 2 `torch`, and 2 `docling`); and 4 are existing conversation
+trace-terminalization failures. The two `torch`-dependent test modules that
+fail collection without `torch` were excluded equally from both full runs.
+The Docling ingestion test was additionally rerun in the isolated baseline
+after copying the candidate's placeholder provisioning files; both revisions
+then reached the same failure because the `docling` Python package is absent.
+These remain environment, stale-evidence or inherited maintenance concerns,
+not attributable PF-BETA regressions. No unrelated failure was repaired or
+test assertion weakened. The complete frontend suite passed **512 tests
+across 60 files**. TypeScript typecheck and production frontend build passed.
+ESLint exited successfully with one pre-existing React Fast Refresh warning.
+Ruff lint passed on changed Python files. Newly changed blocks were formatted
+with the project Ruff formatter; whole-file format check still flags older
+formatting in `journal.py`, `lifecycle.py`, `models.py`, `store.py`, and
+`pipeline.py`, so no blanket formatting PASS is claimed. The final full-run
+JUnit XML files and browser/source outputs remain private; no source-derived
+text or screenshot is committed.
+
+The full qualification preserved the protected original experiments and their
+observations. No inference, retrieval, reindexing, Knowledge Memory capture,
+production activation, merge or release operation was performed. Independent
+SOL review remains pending.

@@ -136,13 +136,19 @@ export function fingerprintAddSources(params: {
   workspaceId: string;
   revision: number;
   files: File[];
+  nativeStructureCapturePolicy?: "disabled" | "fresh_pdf_conversion";
 }): string {
-  return JSON.stringify({
+  const fingerprint: Record<string, unknown> = {
     op: "add_sources",
     workspace_id: params.workspaceId,
     expected_revision: params.revision,
     files: params.files.map(fileIdentity),
-  });
+  };
+  if (params.nativeStructureCapturePolicy === "fresh_pdf_conversion") {
+    fingerprint.native_structure_capture_policy =
+      params.nativeStructureCapturePolicy;
+  }
+  return JSON.stringify(fingerprint);
 }
 
 export function fingerprintRenameSource(params: {
@@ -165,14 +171,20 @@ export function fingerprintReplaceSource(params: {
   sourceId: string;
   revision: number;
   file: File;
+  nativeStructureCapturePolicy?: "disabled" | "fresh_pdf_conversion";
 }): string {
-  return JSON.stringify({
+  const fingerprint: Record<string, unknown> = {
     op: "replace_source",
     workspace_id: params.workspaceId,
     source_id: params.sourceId,
     expected_revision: params.revision,
     file: fileIdentity(params.file),
-  });
+  };
+  if (params.nativeStructureCapturePolicy === "fresh_pdf_conversion") {
+    fingerprint.native_structure_capture_policy =
+      params.nativeStructureCapturePolicy;
+  }
+  return JSON.stringify(fingerprint);
 }
 
 export function fingerprintRemoveSource(params: {

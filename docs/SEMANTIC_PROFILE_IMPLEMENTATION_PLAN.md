@@ -105,4 +105,54 @@ One consolidated engineering handoff per principal gate or coherent work package
 
 **Historical next-work statement (2026-12-13):** The prior SP01–SP02/G1 preparation language above records the then-current proposal only. It was superseded by the 2026-12-16 post-forensic revision 2 and is not an instruction to resume G1.
 
-**Current immediate work (2026-12-16):** Complete the deterministic PF00 source survey and documentation consolidation; implement the outline-first PF01 projection; implement native-cell-bound PF02 source-authored terminology; then integrate both products in the existing Sources workflow under PF-BETA. The machine-readable survey inventory is kept in private qualification custody; its aggregate report is [PF00_CORPUS_STRUCTURE_SURVEY.md](evidence/semantic-profile-v2/PF00_CORPUS_STRUCTURE_SURVEY.md). Existing source, parse, native sidecar, profile, passage, index, workspace, Knowledge Memory, and Gold Lab identities remain unchanged. The complete accepted revision 2 decisions and verified Appendix B.3 observation are in [SEMANTIC_PROFILE_V2_DESIGN.md](SEMANTIC_PROFILE_V2_DESIGN.md#6-post-forensic-design-revision-2--source-native-deterministic-products).
+**Current immediate work (2026-12-16):** Complete the deterministic PF00 source survey and documentation consolidation; implement the outline-first PF01 projection; implement native-cell-bound PF02 source-authored terminology; then integrate both products in the existing Sources workflow under PF-BETA. The machine-readable survey inventory is kept in private qualification custody; its aggregate report is [PF00_CORPUS_STRUCTURE_SURVEY.md](evidence/semantic-profile-v2/PF00_CORPUS_STRUCTURE_SURVEY.md). Existing source, parse, native sidecar, profile, passage, index, workspace, Knowledge Memory, and Gold Lab identities remain unchanged. The complete accepted revision 2 decisions and verified Appendix B.3 observation are in [SEMANTIC_PROFILE_V2_DESIGN.md](SEMANTIC_PROFILE_V2_DESIGN.md).
+
+## PF-BETA — Deterministic source inspection and lifecycle closeout (2026-12-17)
+
+Implementation is complete on the authorized `research/ssc02-04` branch and
+awaits independent review. The increment extends the existing Sources page,
+workspace lifecycle, managed ingestion, immutable artifact storage, and
+publication coordination. It adds an inspection companion with independent
+identity, explicit existing-sidecar enrollment, and a disabled-by-default
+fresh-PDF-conversion capture option. Full evidence and limitations are in
+[SP02C/PF-BETA qualification](evidence/semantic-profile-v2/SP02C_NATIVE_STRUCTURE_AND_TERMINOLOGY.md#pf-beta-integrated-closeout-supplement-2026-12-17).
+
+### Narrow release dependency inventory
+
+The release baseline was verified as `origin/main` at
+`3c8350cef54066f9853d1b8a3b288eca1643f6f8` on 2026-12-17; it is an ancestor of
+the implementation starting revision `bdb872e162ef86a735d1555f753dbb0c00a52de2`.
+This inventory identifies the beta dependency closure only. It is not a
+release branch or merge authorization.
+
+| Beta dependency | Release-baseline equivalent / integration note |
+| --- | --- |
+| `src/offline_rag/ingestion/docling_structure.py`, `native_capture.py`, and the bounded changes to `docling_parser.py` | Reuse the baseline Docling parser and existing processed-artifact custody. The native sidecar/capture receipt are additional immutable artifact types; they do not redefine `ParsedDocument`. |
+| `source_native_navigation.py`, `source_native_terminology.py`, and the source-bound portions of `semantic_source_analysis.py` | New deterministic projection/analysis code. Keep only behavior needed by the Sources inspection contract. `semantic_source_analysis.py` currently imports common locator/term types and the deterministic seed from experimental `semantic_profile_discovery.py`; this is the main avoidable release dependency. Before a narrow integration candidate, extract only those shared source-evidence primitives into an appropriately owned deterministic module and leave model-facing SP02 contracts out. |
+| `app/workspace/inspection_companion.py`, `inspection_enrollment.py`, and `source_inspection.py` | New immutable companion, enrollment, and read-only service seams. Reuse baseline workspace records, snapshot resolver, publication registry, source vault, artifact writer/verifier, leases, mutation coordinator, and operation journal. |
+| Bounded changes to `app/workspace/models.py`, `store.py`, `journal.py`, `lifecycle.py`, `app/ingest.py`, and `ingestion/pipeline.py` | Extend existing workspace persistence, managed-operation policy, rollback/recovery, and one-conversion parser path. Preserve the baseline's disabled-by-default behavior and publication transaction. |
+| Bounded changes to `api/workspaces.py` and `WorkspacePage.tsx`; `SourcePreview.tsx`; API client, query keys, idempotency and types | Extend the existing workspace source-inspection API and Sources UI. Keep the existing PDF preview/page navigation and refresh primitives; no second application or state-management framework. |
+| Focused tests for capture, companion custody, navigation, terminology, API, lifecycle and UI | Add beside existing parser, workspace, ingestion, source-inspection, and frontend tests. Include the OpenAPI route in the existing explicit route contract. |
+
+Research-only paths to exclude from a beta integration candidate include
+`semantic_enrichment.py`, SP02 task/experiment/execution/materializer modules,
+model-facing SP02 schemas and their exporter, adaptive tool-execution code,
+catalog-aware research retrieval representations, G1 diagnostics, private
+qualification packages, and their launchers. Existing baseline semantic
+catalog/recovery functionality remains untouched. No runtime dependency or
+lockfile change is required. The narrow shared-type extraction above must be
+reviewed as part of preparing an actual release candidate; until then, this
+inventory is the dependency assessment, not permission to merge the research
+branch.
+
+### Current operation boundary
+
+PF-CLOSEOUT, PF-ENROLL-01, PF-ENROLL-02, and the integrated qualification are
+implemented and privately demonstrated. Review issues remain open pending
+independent acceptance. Existing MReX source/parse/sidecar enrollment ran in a
+disposable copy and preserved its retrieval snapshot and indexed artifacts.
+One separate synthetic PDF was ingested once with native capture during the
+fresh conversion; a later managed replacement reused the parse/chunk/vector
+artifacts and carried the verified companion without another conversion.
+Neither demonstration used generation. G1 remains incomplete and retired;
+PF03+ and any production activation remain separately gated.

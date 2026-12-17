@@ -161,3 +161,42 @@ The retained Rev D source renders for physical pages 127–128 and the source-bo
 ### 6.4 Deferred research and release boundaries
 
 PF03A and PF03B remain prerequisites to any new live model-extraction comparison. PF04 and PF05 remain gated research. PF06A–PF06D remain planned retrieval comparisons; none are part of the deterministic beta. The original G1 run, its charged attempts, and all prior MReX experiments remain unchanged. No inference, embedding, retrieval, reindexing, source conversion, OCR, workspace publication, or Gold Lab operation is implied by this design revision.
+
+### 6.5 PF-BETA lifecycle decisions — design revision 3
+
+The following decisions govern deterministic source inspection and its managed
+product lifecycle. They refine the revision 2 boundary without changing the
+source-native architecture:
+
+1. Numbering conventions are established per document. Integer roots, decimal
+   roots, nested decimal numbers, appendices, and unnumbered headings are not
+   globally normalized into one scheme.
+2. Corroborated authored hierarchy takes precedence over incomplete parser
+   hierarchy. Parser paths remain diagnostic observations; affirmative
+   contradictions and unresolved relationships remain visible.
+3. Retrieval publication and supplementary source inspection have independent
+   identities. Enrollment does not revise corpus, passage, index, or retrieval
+   snapshot identities.
+4. Native structure is selected through an immutable inspection companion
+   bound to an exact workspace, retrieval snapshot, source version, parsed
+   artifact, sidecar, and capture/import provenance.
+5. Ordinary ingestion may capture native structure during the same fresh PDF
+   conversion that establishes the canonical parse.
+6. Enabling capture does not implicitly reconvert previously parsed PDFs.
+   Existing valid enrolled bindings may be reused; private unenrolled sidecars
+   require explicit enrollment.
+7. A verified retained sidecar may be explicitly enrolled without parsing,
+   chunking, embedding, retrieval, or a new publication.
+8. Native inspection reports independent available, partial, unavailable,
+   invalid, and conflicting states. A parser-observed dictionary candidate is
+   not a verified definition or applicability judgment.
+9. Inspection enrollment is not semantic enrichment, retrieval activation,
+   or evidence available to grounded answer generation.
+10. The deterministic beta excludes the SP02 model-facing experiment,
+    adaptive source expansion, semantic-profile materialization, and research
+    retrieval representations.
+
+The beta retains the existing Sources inspection endpoint and UI. The capture
+policy is disabled by default; when enabled, the companion is selected only
+after the ordinary candidate snapshot commits. The original G1 experiment
+remains incomplete and retired.

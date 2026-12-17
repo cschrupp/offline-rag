@@ -22,7 +22,7 @@ from offline_rag.ingestion.semantic_profile_discovery import (
 from offline_rag.ingestion.semantic_source_analysis import NativeHeadingObservation
 
 SOURCE_NATIVE_NAVIGATION_CONTRACT = "source-native-navigation-projection-v2"
-SOURCE_NATIVE_NAVIGATION_IMPLEMENTATION = "source-native-navigation-reconcile-2"
+SOURCE_NATIVE_NAVIGATION_IMPLEMENTATION = "source-native-navigation-reconcile-3"
 
 _SECTION_NUMBER = re.compile(
     r"^\s*(?P<number>(?:[A-Z](?:\.\d+)+|\d+(?:\.\d+)*(?:[A-Z])?))"
@@ -378,20 +378,88 @@ def _observation_id(
     )
 
 
-def _parsed_number_parent(number: str | None) -> str | None:
+def _number_parent_candidates(number: str | None) -> tuple[str, ...]:
+    """Return document-local parent-number forms compatible with a child."""
     if number is None or "." not in number:
-        return None
-    prefix = number.rsplit(".", 1)[0]
-    return prefix
+        return ()
+    parts = number.split(".")
+    if len(parts) == 2 and parts[1] != "0":
+        # Some manuals number the overview as 1.0 and its first-level sections
+        # as 1.1, 1.2. Others use 1 as the parent of 1.1. Keep both forms and
+        # let source-bound document evidence select one.
+        return (parts[0], f"{parts[0]}.0")
+    return (".".join(parts[:-1]),)
+
+
+def _decimal_root_prefixes(
+    parsed: ParsedDocument,
+    entries: tuple[PdfOutlineEntry, ...],
+) -> set[str]:
+    """Identify decimal-root conventions from authored or ordered evidence."""
+    prefixes: set[str] = set()
+    stack: list[tuple[int, int]] = []
+    for index, entry in enumerate(entries):
+        while stack and stack[-1][0] >= entry.level:
+            stack.pop()
+        parent_index = stack[-1][1] if stack else None
+        child_number = _number_and_title(entry.label)[0]
+        parent_number = (
+            _number_and_title(entries[parent_index].label)[0]
+            if parent_index is not None
+            else None
+        )
+        if (
+            child_number is not None
+            and len(child_number.split(".")) == 2
+            and child_number.split(".")[1] != "0"
+            and parent_number == f"{child_number.split('.')[0]}.0"
+        ):
+            prefixes.add(child_number.split(".")[0])
+        stack.append((entry.level, index))
+
+    if prefixes:
+        return prefixes
+
+    numbered_headings = [
+        (_number_and_title(block.text)[0], block.order)
+        for block in parsed.blocks
+        if block.content_type is ContentType.HEADING
+    ]
+    numbers = {number for number, _ in numbered_headings if number is not None}
+    decimal_roots = [
+        number
+        for number in numbers
+        if number is not None
+        and len(number.split(".")) == 2
+        and number.split(".")[1] == "0"
+    ]
+    for decimal_root in decimal_roots:
+        prefix = decimal_root.split(".")[0]
+        if prefix in numbers:
+            continue
+        root_order = next(
+            order for number, order in numbered_headings if number == decimal_root
+        )
+        has_later_sibling = any(
+            number is not None
+            and len(number.split(".")) == 2
+            and number.split(".")[0] == prefix
+            and number.split(".")[1] != "0"
+            and order > root_order
+            for number, order in numbered_headings
+        )
+        if has_later_sibling:
+            prefixes.add(prefix)
+    return prefixes
 
 
 def _numbering_conflicts(parent_number: str | None, child_number: str | None) -> bool:
     """Return whether explicit numbering contradicts a proposed parent."""
-    expected_parent = _parsed_number_parent(child_number)
+    expected_parents = _number_parent_candidates(child_number)
     return (
-        expected_parent is not None
+        bool(expected_parents)
         and parent_number is not None
-        and expected_parent != parent_number
+        and parent_number not in expected_parents
     )
 
 
@@ -591,6 +659,7 @@ def _reconcile_block_coverage(
             descendant_status = "unavailable"
         elif direct_status in {"ambiguous", "unavailable"} or (
             direct_status == "partial"
+            or bool(section.conflict_observation_ids)
             or section.section_id in unresolved_parent_targets
             or any(
                 candidate.section_id in partial_sections for candidate in child_sections
@@ -676,6 +745,7 @@ def build_source_native_navigation_projection(
     ]
     heading_by_id = {block.id: block for block in headings}
     entries = tuple(outline_entries or ())
+    decimal_root_prefixes = _decimal_root_prefixes(parsed, entries)
     observation_ids = [_observation_id(source_binding, item) for item in entries]
     section_ids = [
         _section_id(source_binding, origin="pdf_outline", observation_id=item_id)
@@ -706,7 +776,7 @@ def build_source_native_navigation_projection(
             "unresolved",
         ]
         conflict_ids: list[str] = []
-        expected_parent_number = _parsed_number_parent(section_number)
+        expected_parent_numbers = _number_parent_candidates(section_number)
         if parent_index is not None:
             authored_parent = sections[parent_index]
             skips_outline_level = entry.level > entries[parent_index].level + 1
@@ -723,9 +793,20 @@ def build_source_native_navigation_projection(
                 parent_status = "resolved"
                 parent_basis = "authored_outline"
                 parent_section_id = authored_parent.section_id
-        elif expected_parent_number is not None:
+        elif (
+            section_number is not None
+            and len(section_number.split(".")) == 2
+            and section_number.split(".")[1] == "0"
+            and section_number.split(".")[0] in decimal_root_prefixes
+        ):
+            # A source-supported decimal-root convention makes 1.0 a root,
+            # rather than silently rewriting it to the integer label 1.
+            parent_status = "root"
+            parent_basis = "root"
+        elif expected_parent_numbers:
             candidates = [
                 section_id
+                for expected_parent_number in expected_parent_numbers
                 for section_id in sections_by_number.get(expected_parent_number, [])
                 if next(
                     section for section in sections if section.section_id == section_id
@@ -851,13 +932,18 @@ def build_source_native_navigation_projection(
             origin="parsed_heading",
             block_id=block.id,
         )
-        parent_number = _parsed_number_parent(number)
+        parent_numbers = _number_parent_candidates(number)
+        decimal_root = (
+            len(number.split(".")) == 2
+            and number.split(".")[1] == "0"
+            and number.split(".")[0] in decimal_root_prefixes
+        )
         available_parent_sections = [*sections, *fallback_sections]
         parent_candidates = (
             [
                 candidate
                 for candidate in available_parent_sections
-                if candidate.section_number == parent_number
+                if candidate.section_number in parent_numbers
                 and candidate.parent_status in {"root", "resolved"}
                 and (
                     (
@@ -873,11 +959,12 @@ def build_source_native_navigation_projection(
                     )
                 )
             ]
-            if parent_number is not None
+            if parent_numbers and not decimal_root
             else []
         )
+        parent_candidate_ids = {candidate.section_id for candidate in parent_candidates}
         parent_id = (
-            parent_candidates[0].section_id if len(parent_candidates) == 1 else None
+            next(iter(parent_candidate_ids)) if len(parent_candidate_ids) == 1 else None
         )
         parent_status: Literal["root", "resolved", "ambiguous", "unresolved"]
         parent_basis: Literal[
@@ -887,13 +974,13 @@ def build_source_native_navigation_projection(
             "native_structure",
             "unresolved",
         ]
-        if parent_number is None:
+        if not parent_numbers or decimal_root:
             parent_status = "root"
             parent_basis = "root"
-        elif len(parent_candidates) == 1:
+        elif len(parent_candidate_ids) == 1:
             parent_status = "resolved"
             parent_basis = "section_number"
-        elif len(parent_candidates) > 1:
+        elif len(parent_candidate_ids) > 1:
             parent_status = "ambiguous"
             parent_basis = "unresolved"
         else:
@@ -1061,8 +1148,12 @@ def build_source_native_navigation_projection(
                 origin="native_heading",
                 source_observation_ids=[heading.native_ref],
                 parent_section_id=None,
-                parent_status="unresolved" if heading.native_parent_ref else "root",
-                parent_basis="unresolved" if heading.native_parent_ref else "root",
+                parent_status=(
+                    "unresolved" if heading.ancestor_heading_refs else "root"
+                ),
+                parent_basis=(
+                    "unresolved" if heading.ancestor_heading_refs else "root"
+                ),
                 child_section_ids=[],
                 physical_page_number=(
                     heading.physical_pages[0]
@@ -1090,8 +1181,9 @@ def build_source_native_navigation_projection(
             )
         )
 
-    # Native ancestry can resolve an otherwise missing relationship, but cannot
-    # silently override a conflicting authored outline relationship.
+    # Native ancestry may fill a relationship that stronger source evidence did
+    # not establish. Missing or flat native ancestry is not affirmative evidence
+    # against an authored or numbering-derived relationship.
     native_heading_by_ref = {item.native_ref: item for item in native_headings}
     section_id_by_observation = {
         item.observation_id: item.section_id for item in outline_obs
@@ -1126,10 +1218,34 @@ def build_source_native_navigation_projection(
             and outline_observation.parent_observation_id is None
         )
         conflict_ids = list(section.conflict_observation_ids)
-        if parent_ref is not None and (parent_heading is None or parent_id is None):
+        stronger_parent_established = section.parent_status in {
+            "root",
+            "resolved",
+        } and (section.parent_basis in {"authored_outline", "section_number", "root"})
+        if parent_ref is None:
+            native_root_resolves_parser_path = (
+                heading.level == 1
+                and section.origin == "parsed_heading"
+                and section.parent_status == "unresolved"
+                and section.parent_basis == "unresolved"
+            )
+            if stronger_parent_established or section.parent_status == "ambiguous":
+                continue
+            if (
+                section.parent_status == "unresolved"
+                and not native_root_resolves_parser_path
+            ):
+                continue
+            parent_status = "root"
+            parent_basis = "native_structure"
+            parent_id = None
+        elif parent_heading is None or parent_id is None:
+            if stronger_parent_established:
+                continue
             parent_status = "unresolved"
             parent_basis = "unresolved"
             parent_id = None
+            conflict_ids.append(heading.native_ref)
         elif parent_id is not None:
             parent_section = next(
                 item
@@ -1139,11 +1255,57 @@ def build_source_native_navigation_projection(
             number_conflict = _numbering_conflicts(
                 parent_section.section_number, section.section_number
             )
+            accepted_parent_conflict = stronger_parent_established and (
+                (section.parent_status == "root" and parent_id is not None)
+                or (
+                    section.parent_section_id is not None
+                    and section.parent_section_id != parent_id
+                )
+            )
             outline_conflict = outline_observation is not None and (
                 (outline_root_observed and parent_id is not None)
                 or (authored_parent_id is not None and authored_parent_id != parent_id)
             )
-            if number_conflict or outline_conflict:
+            if accepted_parent_conflict or outline_conflict:
+                conflict_ids.append(heading.native_ref)
+                if outline_observation is not None:
+                    conflict_ids.append(outline_observation.observation_id)
+                conflicted = section.model_copy(
+                    update={"conflict_observation_ids": conflict_ids}
+                )
+                if section in native_sections:
+                    native_sections[native_sections.index(section)] = conflicted
+                else:
+                    sections[sections.index(section)] = conflicted
+                if parent_id is not None and parent_id in {
+                    item.section_id for item in [*sections, *native_sections]
+                }:
+                    possible_parent = next(
+                        item
+                        for item in [*sections, *native_sections]
+                        if item.section_id == parent_id
+                    )
+                    possible_parent_with_conflict = possible_parent.model_copy(
+                        update={
+                            "conflict_observation_ids": [
+                                *possible_parent.conflict_observation_ids,
+                                heading.native_ref,
+                            ]
+                        }
+                    )
+                    if possible_parent in native_sections:
+                        native_sections[native_sections.index(possible_parent)] = (
+                            possible_parent_with_conflict
+                        )
+                    else:
+                        sections[sections.index(possible_parent)] = (
+                            possible_parent_with_conflict
+                        )
+                unresolved = True
+                continue
+            if stronger_parent_established and section.parent_section_id == parent_id:
+                continue
+            if number_conflict:
                 parent_status = "unresolved"
                 parent_basis = "unresolved"
                 parent_id = None
@@ -1154,8 +1316,8 @@ def build_source_native_navigation_projection(
                 parent_status = "resolved"
                 parent_basis = "native_structure"
         else:
-            numbering_expects_parent = (
-                _parsed_number_parent(section.section_number) is not None
+            numbering_expects_parent = bool(
+                _number_parent_candidates(section.section_number)
             )
             if (
                 outline_observation is not None and authored_parent_id is not None
@@ -1210,7 +1372,9 @@ def build_source_native_navigation_projection(
         if not sections
         else "partial"
         if any(
-            section.parent_status in {"ambiguous", "unresolved"} for section in sections
+            section.parent_status in {"ambiguous", "unresolved"}
+            or section.conflict_observation_ids
+            for section in sections
         )
         else "resolved"
     )

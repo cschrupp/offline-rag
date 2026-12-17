@@ -8,11 +8,17 @@ import pytest
 
 from offline_rag.app.errors import AppError
 from offline_rag.app.workspace import source_inspection
+from offline_rag.app.workspace.inspection_companion import (
+    InspectionProvenanceV1,
+    InspectionSourceBindingV1,
+    build_inspection_companion,
+)
 from offline_rag.app.workspace.models import WorkspaceStatus
 from offline_rag.core.ids import artifact_bytes_hash
 from offline_rag.domain.blocks import ContentBlock, ContentType, ParsedDocument
 from offline_rag.domain.documents import Document
 from offline_rag.ingestion.docling_parser import PdfOutlineEntry, PdfOutlineReadResult
+from offline_rag.ingestion.semantic_profile_discovery import source_identity_for_parsed
 from offline_rag.ingestion.semantic_source_analysis import NativeDocumentAnalysis
 
 
@@ -102,6 +108,38 @@ def _test_inputs():
 
 def _publication(snapshot):
     return SimpleNamespace(resolve_snapshot=lambda _corpus, _snapshot: snapshot)
+
+
+def _install_source_inspection_inputs(
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    record,
+    source_bytes: bytes,
+    parsed_bytes: bytes,
+) -> None:
+    monkeypatch.setattr(
+        source_inspection,
+        "WorkspaceStore",
+        lambda _settings: SimpleNamespace(get=lambda _workspace_id: record),
+    )
+    monkeypatch.setattr(
+        source_inspection,
+        "load_active_source_content",
+        lambda *_args, **_kwargs: SimpleNamespace(
+            data=source_bytes,
+            content_type="application/pdf",
+        ),
+    )
+    monkeypatch.setattr(
+        source_inspection,
+        "read_pinned_artifact",
+        lambda *_args, **_kwargs: parsed_bytes,
+    )
+    monkeypatch.setattr(
+        source_inspection,
+        "read_pdf_outline_metadata",
+        lambda _data: _outline(),
+    )
 
 
 def test_load_source_inspection_is_read_only_and_snapshot_bound(
@@ -285,3 +323,209 @@ def test_published_native_sidecar_is_pinned_into_both_products(
     )
     assert inspection.terminology.native_structure_status == "available"
     assert inspection.terminology.native_structure_sidecar_sha256 == expected_sha256
+
+
+def test_selected_companion_exposes_verified_native_structure(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    settings, record, snapshot, source_bytes, parsed_bytes = _test_inputs()
+    parsed = ParsedDocument.model_validate_json(parsed_bytes)
+    sidecar_id = "docstruct_" + "e" * 64
+    companion = build_inspection_companion(
+        workspace_id="ws_fixture",
+        snapshot_id="snap_fixture",
+        sources=[
+            InspectionSourceBindingV1(
+                workspace_source_id="src_fixture",
+                source_version=2,
+                source=source_identity_for_parsed(
+                    parsed, parsed_sha256=hashlib.sha256(parsed_bytes).hexdigest()
+                ),
+                native_structure_sidecar_id=sidecar_id,
+                native_structure_sidecar_sha256="f" * 64,
+                provenance=InspectionProvenanceV1(
+                    kind="qualification_import",
+                    evidence_references=["sha256:" + "1" * 64],
+                ),
+            )
+        ],
+    )
+    record.inspection_companion_id = companion.inspection_companion_id
+    record.inspection_companion_snapshot_id = "snap_fixture"
+    _install_source_inspection_inputs(
+        monkeypatch,
+        record=record,
+        source_bytes=source_bytes,
+        parsed_bytes=parsed_bytes,
+    )
+
+    class FakeCompanionStore:
+        def __init__(self, _settings):
+            pass
+
+        def load(self, _identity, *, expected_workspace_id, expected_snapshot_id):
+            assert expected_workspace_id == "ws_fixture"
+            assert expected_snapshot_id == "snap_fixture"
+            return companion, "art_" + "2" * 64
+
+    sidecar = SimpleNamespace(sidecar_id=sidecar_id)
+    monkeypatch.setattr(
+        source_inspection, "InspectionCompanionStore", FakeCompanionStore
+    )
+    monkeypatch.setattr(
+        source_inspection,
+        "load_docling_native_structure_sidecar",
+        lambda _root, actual_id, _parsed, *, parsed_sha256, expected_digest: (
+            sidecar
+            if actual_id == sidecar_id
+            and len(parsed_sha256) == 64
+            and expected_digest == "art_" + "f" * 64
+            else pytest.fail("selected companion sidecar must be pinned")
+        ),
+    )
+    monkeypatch.setattr(
+        source_inspection,
+        "analyze_native_document_structure",
+        lambda *_args, **_kwargs: NativeDocumentAnalysis(
+            tables=(),
+            headings=(),
+            continuation_candidates=(),
+            native_structure_sidecar_id=sidecar_id,
+        ),
+    )
+
+    inspection = source_inspection.load_source_inspection(
+        settings,
+        publication=_publication(snapshot),
+        workspace_id="ws_fixture",
+        source_id="src_fixture",
+        expected_snapshot_id="snap_fixture",
+    )
+
+    assert inspection.inspection_companion_id == companion.inspection_companion_id
+    assert inspection.inspection_companion_status == "available"
+    assert inspection.terminology.native_structure_status == "available"
+    assert (
+        inspection.navigation.source_binding.native_structure_sidecar_id == sidecar_id
+    )
+
+
+def test_invalid_selected_companion_does_not_fall_back_to_legacy_sidecar(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    settings, record, snapshot, source_bytes, parsed_bytes = _test_inputs()
+    record.inspection_companion_id = "inspcomp_" + "a" * 64
+    record.inspection_companion_snapshot_id = "snap_fixture"
+    snapshot.corpus_manifest.documents[0].native_structure_sidecar_id = (
+        "docstruct_" + "b" * 64
+    )
+    snapshot.corpus_manifest.documents[0].native_structure_sidecar_hash = (
+        "art_" + "c" * 64
+    )
+    _install_source_inspection_inputs(
+        monkeypatch,
+        record=record,
+        source_bytes=source_bytes,
+        parsed_bytes=parsed_bytes,
+    )
+
+    class InvalidCompanionStore:
+        def __init__(self, _settings):
+            pass
+
+        def load(self, *_args, **_kwargs):
+            raise ValueError("corrupt selected companion")
+
+    monkeypatch.setattr(
+        source_inspection, "InspectionCompanionStore", InvalidCompanionStore
+    )
+    monkeypatch.setattr(
+        source_inspection,
+        "load_docling_native_structure_sidecar",
+        lambda *_args, **_kwargs: pytest.fail(
+            "invalid selected companion must not fall back to a legacy sidecar"
+        ),
+    )
+
+    inspection = source_inspection.load_source_inspection(
+        settings,
+        publication=_publication(snapshot),
+        workspace_id="ws_fixture",
+        source_id="src_fixture",
+        expected_snapshot_id="snap_fixture",
+    )
+
+    assert inspection.inspection_companion_status == "invalid"
+    assert inspection.terminology.native_structure_status == "invalid"
+    assert inspection.navigation.sections
+
+
+def test_conflicting_companion_and_legacy_bindings_remain_explicit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    settings, record, snapshot, source_bytes, parsed_bytes = _test_inputs()
+    parsed = ParsedDocument.model_validate_json(parsed_bytes)
+    companion_sidecar_id = "docstruct_" + "d" * 64
+    companion = build_inspection_companion(
+        workspace_id="ws_fixture",
+        snapshot_id="snap_fixture",
+        sources=[
+            InspectionSourceBindingV1(
+                workspace_source_id="src_fixture",
+                source_version=2,
+                source=source_identity_for_parsed(
+                    parsed, parsed_sha256=hashlib.sha256(parsed_bytes).hexdigest()
+                ),
+                native_structure_sidecar_id=companion_sidecar_id,
+                native_structure_sidecar_sha256="e" * 64,
+                provenance=InspectionProvenanceV1(
+                    kind="qualification_import",
+                    evidence_references=["sha256:" + "2" * 64],
+                ),
+            )
+        ],
+    )
+    record.inspection_companion_id = companion.inspection_companion_id
+    record.inspection_companion_snapshot_id = "snap_fixture"
+    snapshot.corpus_manifest.documents[0].native_structure_sidecar_id = (
+        "docstruct_" + "f" * 64
+    )
+    snapshot.corpus_manifest.documents[0].native_structure_sidecar_hash = (
+        "art_" + "a" * 64
+    )
+    _install_source_inspection_inputs(
+        monkeypatch,
+        record=record,
+        source_bytes=source_bytes,
+        parsed_bytes=parsed_bytes,
+    )
+
+    class FakeCompanionStore:
+        def __init__(self, _settings):
+            pass
+
+        def load(self, *_args, **_kwargs):
+            return companion, "art_" + "b" * 64
+
+    monkeypatch.setattr(
+        source_inspection, "InspectionCompanionStore", FakeCompanionStore
+    )
+    monkeypatch.setattr(
+        source_inspection,
+        "load_docling_native_structure_sidecar",
+        lambda *_args, **_kwargs: pytest.fail(
+            "conflicting sources must not select either sidecar"
+        ),
+    )
+
+    inspection = source_inspection.load_source_inspection(
+        settings,
+        publication=_publication(snapshot),
+        workspace_id="ws_fixture",
+        source_id="src_fixture",
+        expected_snapshot_id="snap_fixture",
+    )
+
+    assert inspection.inspection_companion_status == "conflict"
+    assert inspection.terminology.native_structure_status == "invalid"
+    assert inspection.navigation.sections

@@ -310,6 +310,32 @@ export function SourcePreview({
           ) : null}
           {sourceInspectionQuery.data ? (
             <>
+              {sourceInspectionQuery.data.inspection_companion_status ===
+              "conflict" ? (
+                <p className="muted" role="status">
+                  Native structure has conflicting source bindings and was not
+                  loaded.
+                </p>
+              ) : sourceInspectionQuery.data.inspection_companion_status ===
+                "invalid" ||
+                sourceInspectionQuery.data.terminology.native_structure_status ===
+                  "invalid" ? (
+                <p className="muted" role="status">
+                  Supplementary native structure could not be verified. Parsed
+                  text inspection remains available.
+                </p>
+              ) : sourceInspectionQuery.data.terminology.native_structure_status ===
+                "unavailable" ? (
+                <p className="muted" role="status">
+                  Native table inspection is unavailable for this source.
+                  Parsed abbreviation candidates are unreviewed observations.
+                </p>
+              ) : sourceInspectionQuery.data.inspection_companion_id ? (
+                <p className="muted" role="status">
+                  Verified native structure is enrolled for this retrieval
+                  snapshot.
+                </p>
+              ) : null}
               <p className="muted" style={{ margin: 0 }}>
                 {sourceInspectionQuery.data.navigation.availability === "available"
                   ? "Navigation is available. Structural coverage is reported separately."

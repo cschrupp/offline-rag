@@ -391,6 +391,167 @@ def test_numbered_fallback_builds_parent_relationship_without_outline() -> None:
     assert projection.omitted_heading_block_ids == []
 
 
+def test_integer_root_numbering_supports_authored_decimal_children() -> None:
+    parsed = _parsed(
+        [
+            ("1 OVERVIEW", 1, ["1 OVERVIEW"]),
+            ("1.1 BASIC PRINCIPLE", 2, ["1 OVERVIEW", "1.1 BASIC PRINCIPLE"]),
+            ("1.2 TOOL OPERATION", 3, ["1 OVERVIEW", "1.2 TOOL OPERATION"]),
+        ]
+    )
+    projection = _build(
+        parsed,
+        (
+            _outline(0, "1 OVERVIEW", 1),
+            _outline(1, "1.1 BASIC PRINCIPLE", 2, level=1, parent=0),
+            _outline(2, "1.2 TOOL OPERATION", 3, level=1, parent=0),
+        ),
+    )
+
+    root, first, second = projection.sections
+    assert root.section_number == "1"
+    assert root.parent_status == "root"
+    assert first.parent_section_id == root.section_id
+    assert second.parent_section_id == root.section_id
+    assert root.child_section_ids == [first.section_id, second.section_id]
+
+
+def test_decimal_root_numbering_supports_authored_children() -> None:
+    parsed = _parsed(
+        [
+            ("1.0 OVERVIEW", 1, ["1.0 OVERVIEW"]),
+            ("1.1 BASIC PRINCIPLE", 2, ["1.0 OVERVIEW", "1.1 BASIC PRINCIPLE"]),
+            ("1.2 TOOL OPERATION", 3, ["1.0 OVERVIEW", "1.2 TOOL OPERATION"]),
+        ]
+    )
+    projection = _build(
+        parsed,
+        (
+            _outline(0, "1.0 OVERVIEW", 1),
+            _outline(1, "1.1 BASIC PRINCIPLE", 2, level=1, parent=0),
+            _outline(2, "1.2 TOOL OPERATION", 3, level=1, parent=0),
+        ),
+    )
+
+    root, first, second = projection.sections
+    assert root.section_number == "1.0"
+    assert root.parent_status == "root"
+    assert first.parent_section_id == root.section_id
+    assert second.parent_section_id == root.section_id
+    assert root.child_section_ids == [first.section_id, second.section_id]
+
+
+def test_decimal_root_numbering_supports_nested_decimal_sections() -> None:
+    parsed = _parsed(
+        [
+            ("1.0 OVERVIEW", 1, ["1.0 OVERVIEW"]),
+            ("1.1 BASIC PRINCIPLE", 2, ["1.0 OVERVIEW", "1.1 BASIC PRINCIPLE"]),
+            (
+                "1.1.1 SIGNAL ACQUISITION",
+                3,
+                ["1.0 OVERVIEW", "1.1 BASIC PRINCIPLE", "1.1.1 SIGNAL ACQUISITION"],
+            ),
+        ]
+    )
+    projection = _build(
+        parsed,
+        (
+            _outline(0, "1.0 OVERVIEW", 1),
+            _outline(1, "1.1 BASIC PRINCIPLE", 2, level=1, parent=0),
+            _outline(2, "1.1.1 SIGNAL ACQUISITION", 3, level=2, parent=1),
+        ),
+    )
+
+    root, first, nested = projection.sections
+    assert first.parent_section_id == root.section_id
+    assert nested.parent_section_id == first.section_id
+    assert projection.hierarchy_status == "resolved"
+
+
+def test_ambiguous_integer_and_decimal_root_conventions_remain_unresolved() -> None:
+    parsed = _parsed(
+        [
+            ("1 OVERVIEW", 1, ["1 OVERVIEW"]),
+            ("1.0 GENERAL", 2, ["1.0 GENERAL"]),
+            ("1.1 BASIC PRINCIPLE", 3, ["1.1 BASIC PRINCIPLE"]),
+        ]
+    )
+    projection = _build(parsed)
+
+    child = next(item for item in projection.sections if item.section_number == "1.1")
+    assert child.parent_status == "ambiguous"
+    assert child.parent_section_id is None
+    assert projection.hierarchy_status == "partial"
+
+
+def test_decimal_root_convention_can_be_inferred_from_ordered_headings() -> None:
+    parsed = _parsed(
+        [
+            ("1.0 OVERVIEW", 1, ["1.0 OVERVIEW"]),
+            ("1.1 BASIC PRINCIPLE", 2, ["1.0 OVERVIEW", "1.1 BASIC PRINCIPLE"]),
+            ("1.2 TOOL OPERATION", 3, ["1.0 OVERVIEW", "1.2 TOOL OPERATION"]),
+        ]
+    )
+    projection = _build(parsed)
+
+    root, first, second = projection.sections
+    assert root.parent_status == "root"
+    assert first.parent_section_id == root.section_id
+    assert second.parent_section_id == root.section_id
+
+
+def test_flat_native_heading_observations_do_not_erase_authored_hierarchy() -> None:
+    parsed = _parsed(
+        [
+            ("1.0 OVERVIEW", 1, ["1.0 OVERVIEW"]),
+            ("1.1 BASIC PRINCIPLE", 2, ["1.0 OVERVIEW", "1.1 BASIC PRINCIPLE"]),
+        ]
+    )
+    sidecar_id = "docstruct_" + "f" * 64
+    binding = _binding(parsed).model_copy(
+        update={
+            "native_structure_sidecar_id": sidecar_id,
+            "native_structure_sidecar_sha256": "a" * 64,
+        }
+    )
+    native_headings = (
+        NativeHeadingObservation(
+            native_ref="#/texts/0",
+            text="1.0 OVERVIEW",
+            level=1,
+            physical_pages=(1,),
+            native_parent_ref=None,
+            ancestor_heading_refs=(),
+            source_block_id="block_0",
+        ),
+        NativeHeadingObservation(
+            native_ref="#/texts/1",
+            text="1.1 BASIC PRINCIPLE",
+            level=1,
+            physical_pages=(2,),
+            native_parent_ref=None,
+            ancestor_heading_refs=(),
+            source_block_id="block_1",
+        ),
+    )
+    projection = build_source_native_navigation_projection(
+        source_binding=binding,
+        parsed=parsed,
+        page_count=20,
+        outline_entries=(
+            _outline(0, "1.0 OVERVIEW", 1),
+            _outline(1, "1.1 BASIC PRINCIPLE", 2, level=1, parent=0),
+        ),
+        native_headings=native_headings,
+        native_structure_sidecar_id=sidecar_id,
+    )
+
+    root, child = projection.sections
+    assert child.parent_section_id == root.section_id
+    assert child.parent_basis == "authored_outline"
+    assert projection.hierarchy_status == "resolved"
+
+
 def test_parsed_section_path_fallback_and_multiple_headings_on_one_page() -> None:
     parsed = _parsed(
         [
@@ -579,7 +740,7 @@ def test_native_parent_conflict_with_outline_keeps_shared_heading_identity() -> 
 
     assert len(projection.sections) == 2
     assert "#/texts/1" in service.source_observation_ids
-    assert service.parent_status == "unresolved"
+    assert service.parent_status == "root"
     assert service.parent_section_id is None
     assert "#/texts/1" in service.conflict_observation_ids
     assert service_observation.observation_id in service.conflict_observation_ids

@@ -6,6 +6,7 @@ import hashlib
 
 from offline_rag.app.errors import AppError, ErrorCode, SafeErrorDetails
 from offline_rag.app.publication import ProductPublicationRegistry
+from offline_rag.app.workspace.inspection_companion import InspectionCompanionStore
 from offline_rag.app.workspace.models import WorkspaceStatus
 from offline_rag.app.workspace.source_content import load_active_source_content
 from offline_rag.app.workspace.store import WorkspaceStore
@@ -26,8 +27,8 @@ from offline_rag.ingestion.source_native_navigation import (
     build_source_native_navigation_projection,
 )
 from offline_rag.ingestion.source_native_terminology import (
-    SourceNativeInspectionV2,
-    build_source_native_inspection,
+    SourceNativeInspectionV3,
+    build_source_native_inspection_v3,
     build_source_native_terminology_projection,
 )
 
@@ -39,7 +40,7 @@ def load_source_inspection(
     workspace_id: str,
     source_id: str,
     expected_snapshot_id: str,
-) -> SourceNativeInspectionV2:
+) -> SourceNativeInspectionV3:
     """Derive the source inspection products without modifying source artifacts."""
     record = WorkspaceStore(settings).get(workspace_id)
     if record.status is WorkspaceStatus.TOMBSTONED:
@@ -125,15 +126,82 @@ def load_source_inspection(
         )
 
         outline = read_pdf_outline_metadata(source_bytes)
+        selected_companion_id = getattr(record, "inspection_companion_id", None)
+        companion_status = "unavailable"
+        companion_binding = None
+        selection_invalid = False
+        if selected_companion_id is not None:
+            try:
+                companion, _companion_digest = InspectionCompanionStore(settings).load(
+                    selected_companion_id,
+                    expected_workspace_id=workspace_id,
+                    expected_snapshot_id=record.current_snapshot_id,
+                )
+                companion_status = "available"
+                companion_binding = next(
+                    (
+                        item
+                        for item in companion.sources
+                        if item.workspace_source_id == source_id
+                    ),
+                    None,
+                )
+                if companion_binding is not None and (
+                    companion_binding.source_version != source.version
+                    or companion_binding.source != source_identity
+                ):
+                    raise ValueError(
+                        "companion source version or parse binding conflicts"
+                    )
+            except OSError, ValueError, TypeError, RuntimeError:
+                companion_status = "invalid"
+                selection_invalid = True
+
         sidecar = None
-        if manifest_entry.native_structure_sidecar_id is not None:
-            sidecar = load_docling_native_structure_sidecar(
-                settings.paths.processed,
-                manifest_entry.native_structure_sidecar_id,
-                parsed,
-                parsed_sha256=parsed_sha256,
-                expected_digest=manifest_entry.native_structure_sidecar_hash,
+        resolved_sidecar_sha256 = None
+        native_status = "unavailable"
+        if selection_invalid:
+            native_status = "invalid"
+        else:
+            legacy_id = manifest_entry.native_structure_sidecar_id
+            legacy_digest = manifest_entry.native_structure_sidecar_hash
+            companion_id = (
+                companion_binding.native_structure_sidecar_id
+                if companion_binding is not None
+                else None
             )
+            companion_digest = (
+                "art_" + companion_binding.native_structure_sidecar_sha256
+                if companion_binding is not None
+                else None
+            )
+            binding_conflict = bool(
+                companion_id is not None
+                and legacy_id is not None
+                and (companion_id != legacy_id or companion_digest != legacy_digest)
+            )
+            if binding_conflict:
+                companion_status = "conflict"
+                native_status = "invalid"
+            else:
+                sidecar_id = companion_id or legacy_id
+                sidecar_digest = companion_digest or legacy_digest
+                if sidecar_id is not None:
+                    try:
+                        sidecar = load_docling_native_structure_sidecar(
+                            settings.paths.processed,
+                            sidecar_id,
+                            parsed,
+                            parsed_sha256=parsed_sha256,
+                            expected_digest=sidecar_digest,
+                        )
+                        resolved_sidecar_sha256 = sidecar_digest.removeprefix("art_")
+                        native_status = "available"
+                    except OSError, ValueError, TypeError, RuntimeError:
+                        native_status = "invalid"
+                        companion_status = (
+                            "invalid" if companion_id is not None else companion_status
+                        )
         binding = NavigationSourceBindingV1(
             workspace_id=workspace_id,
             workspace_revision=record.revision,
@@ -142,11 +210,7 @@ def load_source_inspection(
             source_version=source.version,
             source=source_identity,
             native_structure_sidecar_id=(sidecar.sidecar_id if sidecar else None),
-            native_structure_sidecar_sha256=(
-                manifest_entry.native_structure_sidecar_hash.removeprefix("art_")
-                if sidecar and manifest_entry.native_structure_sidecar_hash
-                else None
-            ),
+            native_structure_sidecar_sha256=resolved_sidecar_sha256,
         )
         native_analysis = (
             analyze_native_document_structure(
@@ -170,11 +234,14 @@ def load_source_inspection(
             parsed=parsed,
             native_analysis=native_analysis,
             navigation=navigation,
-            native_structure_status="available"
-            if sidecar is not None
-            else "unavailable",
+            native_structure_status=native_status,
         )
-        return build_source_native_inspection(navigation, terminology)
+        return build_source_native_inspection_v3(
+            navigation,
+            terminology,
+            inspection_companion_id=selected_companion_id,
+            inspection_companion_status=companion_status,
+        )
     except AppError:
         raise
     except (OSError, ValueError, TypeError, RuntimeError) as exc:
