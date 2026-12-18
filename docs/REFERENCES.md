@@ -1,6 +1,6 @@
 # Seneca — research and design references
 
-**Updated:** 2026-12-16
+**Updated:** 2026-12-16 (original catalog); 2026-12-18 (section 8)
 
 **Repository baseline examined:** `2746f1376cebaa356f57f0c61b98b0735a257361`
 
@@ -10,7 +10,7 @@
 
 This catalog consolidates references for Gold Lab's Guided Scientific Workflow (GSW01–GSW07), independent Review Runs, portable human review and retrieval evaluation. It also includes foundational IR/RAG literature relevant to the existing pipeline. It is a targeted bibliography, not an exhaustive audit of every Seneca dependency, model, or historical design decision.
 
-External product documentation establishes observable interaction patterns, not empirical proof that those patterns work in Seneca. HCI guidance and scientific literature inform the design; Seneca-specific recommendations below are derived design hypotheses. Existing accepted contracts, artifact custody and Human Authority remain controlling. Links and bibliographic metadata were checked against public documentation or publication records on the update date; this is not a claim of full-text review of every paper or firsthand testing of every product.
+External product documentation establishes observable interaction patterns, not empirical proof that those patterns work in Seneca. HCI guidance and scientific literature inform the design; Seneca-specific recommendations below are derived design hypotheses. Existing accepted contracts, artifact custody and Human Authority remain controlling. Links and bibliographic metadata were checked against public documentation or publication records on the respective update dates; this is not a claim of full-text review of every paper or firsthand testing of every product.
 
 ## 1. Comparable scientific and annotation applications
 
@@ -128,3 +128,28 @@ Research informing the discovery-first profile redesign. These are annotated ref
 | SSC-REF-24 | Docling, [Heading hierarchy](https://docling-project.github.io/docling/usage/heading_levels/). | Upstream heading-hierarchy capability to monitor. Confirm the installed/locked version before consuming it; no dependency upgrade is implied. |
 
 Retain IR-01–07 as existing retrieval foundations. External vocabulary mapping is a distinct, versioned activity; source-only metadata comparisons must not silently introduce external definitions. No source-specific proprietary text or model output belongs in this bibliography.
+
+## 8. PageIndex and structure-aware document retrieval (2026-12-18)
+
+Supplemental research note against Seneca candidate `cf8aead361822cafbc072c921aef127a703e2000`. Public sources reviewed 2026-12-18; no PageIndex runtime, hosted service, benchmark or Seneca inference was executed for this note.
+
+**Disposition:** Retain Seneca's existing architecture, accepted slice boundaries, canonical ingestion and retrieval paths, source-native companion custody, and Gold Lab evaluation. PageIndex is an external architectural reference, not an integration target or a competing workflow. No new dependency, parser, vectorless alternative, benchmark arm, migration, implementation authorization or roadmap change follows from this note.
+
+| ID | Reference | Relevance and limits |
+| --- | --- | --- |
+| SSC-REF-25 | PageIndex Team, [PageIndex introduction](https://pageindex.ai/blog/pageindex-intro) (2025); [open-source repository](https://github.com/VectifyAI/PageIndex), inspected revision [75804be](https://github.com/VectifyAI/PageIndex/tree/75804be856f44098d955f677d2b6ac83e8a5a4dd). | Tree-based document indexing and reasoning-guided navigation. Technical product article and MIT-licensed source, not peer-reviewed evidence of superiority. Distinguish local OSS behavior from hosted PageIndex capabilities. |
+| SSC-REF-26 | PageIndex, pinned Flash source: [main.py](https://github.com/VectifyAI/PageIndex/blob/75804be856f44098d955f677d2b6ac83e8a5a4dd/pageindex/flash/main.py), [embedded_toc.py](https://github.com/VectifyAI/PageIndex/blob/75804be856f44098d955f677d2b6ac83e8a5a4dd/pageindex/flash/embedded_toc.py), [api.py](https://github.com/VectifyAI/PageIndex/blob/75804be856f44098d955f677d2b6ac83e8a5a4dd/pageindex/flash/api.py), [tree_optimize.py](https://github.com/VectifyAI/PageIndex/blob/75804be856f44098d955f677d2b6ac83e8a5a4dd/pageindex/flash/tree_optimize.py). | Deterministic layout/bookmark analysis; full/skeleton/ignore bookmark-use policies; optional summaries and tree optimization; page-cost-based routing-tree shaping. The low-level Flash API exposes summary/optimization switches; default SDK or optimization behavior must not be assumed inference-free. Source inspection only, not an offline-execution qualification. |
+| SSC-REF-27 | Pulivarthi et al., [RIT-RAG: Navigating Document Corpora with Retrieval-Induced Trees](https://arxiv.org/abs/2610.11370) (2026, preprint). | Hybrid lexical/dense retrieval followed by query-specific tree induction is particularly relevant to Seneca's direction. Its PageIndex-inspired comparator uses an initially selected document and an earlier revision; it is not evidence against every current PageIndex variant. No public implementation was verified in this review. |
+| SSC-REF-28 | [Hierarchical Abstract Tree for Cross-Document Retrieval-Augmented Generation](https://arxiv.org/abs/2605.00529) (2026, preprint). | Additional research on hierarchical cross-document retrieval; no new abstraction-generation or graph-indexing work is proposed. See also SSC-REF-17 (RAPTOR). |
+| SSC-REF-29 | [MMLongBench-Doc](https://arxiv.org/abs/2407.01523) (2024); Zhang, [MMLongBench-Doc-V2](https://arxiv.org/abs/2608.03397) (2026, preprint), [V2 repository](https://github.com/VectifyAI/MMLongBench-Doc-V2). | Long multimodal document QA, including revised annotations and evaluation methodology. Report dataset version and judge method; V1 and V2 results are not directly interchangeable, and semantic judging is not equivalent to independent technical-expert gold adjudication. |
+| SSC-REF-30 | [FinanceBench](https://arxiv.org/abs/2311.11944) (2023); VectifyAI [Mafin2.5-FinanceBench](https://github.com/VectifyAI/Mafin2.5-FinanceBench). | Financial document QA reference; vendor result on the public sample concerns a complete product, not the OSS tree index in isolation or a technical-document retrieval metric. No independent replication here. |
+| SSC-REF-31 | VectifyAI [PageIndex-OSS-Benchmark](https://github.com/VectifyAI/PageIndex-OSS-Benchmark), [pageindex-benchmarks](https://github.com/VectifyAI/pageindex-benchmarks), and [page-search-benchmark](https://github.com/VectifyAI/page-search-benchmark). | Useful examples of reproducible reporting, page recall, model-call budgets and evaluation exclusions. The OSS benchmark's selected text-oriented 62-question/34-document subset excludes important multimodal and arithmetic cases. Proprietary page search compared with standalone embeddings is not a controlled comparison against Seneca's hybrid retrieval. Do not compare end-to-end answer accuracy directly with retrieval recall or nDCG. |
+
+### Transferable design observations (not implementation tasks)
+
+1. **Assess native hierarchy confidence from evidence rather than assuming bookmarks are correct.** Use authored outlines when corroborated by parsed page/heading structure; distinguish useful partial hierarchy from inconsistent outlines. Preserve observed labels and locators, expose conflicts and missing parents rather than inventing a hierarchy, and keep deterministic evidence separate from any future learned repair. This is a design observation for future source-native structure work, not a revision of PF-BETA acceptance criteria.
+2. **Separate source-faithful structure from any derived routing view.** A future routing representation could collapse same-page siblings or oversized trees under explicit cost bounds while retaining stable references, original headings and recoverable evidence. Never overwrite the authoritative source-native companion or silently change canonical chunk/index identity. Defer until authorized retrieval work demonstrates the need.
+3. **Route within retrieved evidence, rather than replace hybrid retrieval.** If later experiments warrant hierarchy-aware navigation, use bounded query-specific subtrees across independently retrieved candidate documents, preserving the ability to cite original evidence and avoiding premature commitment to one document. RIT-RAG is a relevant comparator for a future authorized study; no new arm is requested now.
+4. **Keep navigation and source inspection honest.** Page-level or bounding-box highlights are useful only where an actual source-native locator is verified. Missing or uncertain locator information should remain visibly unavailable; derived summaries or routing confidence cannot be passed off as source text or locator evidence.
+
+No parallel PageIndex workflow, provider call, experimental run, reindex, production change or implementation pivot is authorized. Continue Seneca's existing corrective and qualification sequence; revisit these observations only at an already-authorized design decision where they address an observed problem.
