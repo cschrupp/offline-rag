@@ -7,16 +7,18 @@ import json
 import logging
 import re
 from time import perf_counter
-from typing import Any
+from typing import Annotated, Any, Literal
 from urllib.parse import quote
 
-from fastapi import APIRouter, Header, Request, Response
+from fastapi import APIRouter, Body, Header, Query, Request, Response
 from fastapi.responses import JSONResponse
 from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
+    StrictBool,
     StrictInt,
+    StrictStr,
     field_validator,
     model_validator,
 )
@@ -51,14 +53,23 @@ from offline_rag.app.operations import OperationHandle
 from offline_rag.app.query import MAX_QUESTION_CHARS, run_workspace_query
 from offline_rag.app.runtime import ApplicationRuntime
 from offline_rag.app.workspace.etag import format_etag, parse_if_match
+from offline_rag.app.workspace.inspection_enrollment import (
+    enroll_existing_native_sidecar,
+)
 from offline_rag.app.workspace.lifecycle import SourceUpload, WorkspaceLifecycleService
 from offline_rag.app.workspace.memory import MAX_TEXT, SemanticEmbed, WorkspaceMemory
-from offline_rag.app.workspace.models import ManagedOperationKind
+from offline_rag.app.workspace.models import (
+    ManagedNativeStructureCapturePolicy,
+    ManagedOperationKind,
+)
 from offline_rag.app.workspace.mutation_ops import ManagedOperationStore
 from offline_rag.app.workspace.source_content import (
     SourceContentPayload,
     load_active_source_content,
     load_versioned_source_content,
+)
+from offline_rag.app.workspace.source_inspection import (
+    load_source_inspection,
 )
 from offline_rag.app.workspace.store import WorkspaceStore
 from offline_rag.app.workspace.study import (
@@ -85,6 +96,9 @@ from offline_rag.app.workspace.training import (
 from offline_rag.app.workspace.upload_spool import (
     WorkspaceUploadSpool,
     spool_workspace_multipart,
+)
+from offline_rag.ingestion.source_native_terminology import (
+    SourceNativeInspectionV3,
 )
 
 router = APIRouter(tags=["workspaces"])
@@ -182,6 +196,28 @@ class WorkspaceCreateRequest(BaseModel):
 
     title: str = Field(min_length=1, max_length=256)
     description: str = Field(default="", max_length=4096)
+
+
+class InspectionEnrollmentRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    snapshot_id: str = Field(min_length=1, max_length=256)
+    native_structure_sidecar_id: str = Field(pattern=r"^docstruct_[a-f0-9]{64}$")
+
+
+class InspectionEnrollmentResponse(BaseModel):
+    """Versioned result of selecting a verified inspection companion."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    workspace_id: StrictStr
+    source_id: StrictStr
+    snapshot_id: StrictStr
+    inspection_companion_id: StrictStr
+    inspection_companion_sha256: StrictStr
+    workspace_revision: StrictInt
+    provenance_kind: Literal["managed_capture", "qualification_import"]
+    idempotent: StrictBool
 
 
 class WorkspacePatchRequest(BaseModel):
@@ -481,6 +517,9 @@ async def add_sources(
     workspace_id: str,
     idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
     if_match: str | None = Header(default=None, alias="If-Match"),
+    native_structure_capture_policy: Annotated[
+        ManagedNativeStructureCapturePolicy, Query()
+    ] = ManagedNativeStructureCapturePolicy.DISABLED,
 ) -> JSONResponse:
     runtime = _runtime(request)
     key = _require_idempotency_key(idempotency_key)
@@ -499,6 +538,13 @@ async def add_sources(
             for u in uploads
         ]
     }
+    if (
+        native_structure_capture_policy
+        is not ManagedNativeStructureCapturePolicy.DISABLED
+    ):
+        payload["native_structure_capture_policy"] = (
+            native_structure_capture_policy.value
+        )
     lifecycle = _lifecycle(request)
 
     def worker(handle: OperationHandle) -> None:
@@ -507,6 +553,7 @@ async def add_sources(
             expected_revision=expected,
             idempotency_key=key,
             uploads=uploads,
+            native_structure_capture_policy=native_structure_capture_policy,
             control=handle,
         )
 
@@ -538,6 +585,64 @@ def get_source(request: Request, workspace_id: str, source_id: str) -> JSONRespo
     )
 
 
+@router.get(
+    "/v1/workspaces/{workspace_id}/sources/{source_id}/inspection",
+    response_model=SourceNativeInspectionV3,
+)
+def get_source_inspection(
+    request: Request,
+    workspace_id: str,
+    source_id: str,
+    snapshot_id: str = Query(min_length=1),
+) -> SourceNativeInspectionV3:
+    """Derive source-native inspection products for the exact publication."""
+    runtime = _runtime(request)
+    runtime.require_ready()
+    inspection = load_source_inspection(
+        runtime.settings,
+        publication=runtime.publication,
+        workspace_id=workspace_id,
+        source_id=source_id,
+        expected_snapshot_id=snapshot_id,
+    )
+    return inspection
+
+
+@router.post(
+    "/v1/workspaces/{workspace_id}/sources/{source_id}/inspection-companion",
+    response_model=InspectionEnrollmentResponse,
+)
+def enroll_source_inspection_companion(
+    request: Request,
+    workspace_id: str,
+    source_id: str,
+    body: Annotated[InspectionEnrollmentRequest, Body()],
+    if_match: str | None = Header(default=None, alias="If-Match"),
+) -> InspectionEnrollmentResponse:
+    """Enroll an already captured, source-bound sidecar without reingestion."""
+    runtime = _runtime(request)
+    runtime.require_ready()
+    result = enroll_existing_native_sidecar(
+        runtime.settings,
+        publication=runtime.publication,
+        workspace_id=workspace_id,
+        source_id=source_id,
+        native_structure_sidecar_id=body.native_structure_sidecar_id,
+        expected_revision=parse_if_match(if_match),
+        expected_snapshot_id=body.snapshot_id,
+    )
+    return InspectionEnrollmentResponse(
+        workspace_id=result.workspace_id,
+        source_id=result.source_id,
+        snapshot_id=result.snapshot_id,
+        inspection_companion_id=result.inspection_companion_id,
+        inspection_companion_sha256=result.inspection_companion_sha256,
+        workspace_revision=result.workspace_revision,
+        provenance_kind=result.provenance_kind,
+        idempotent=result.idempotent,
+    )
+
+
 @router.put("/v1/workspaces/{workspace_id}/sources/{source_id}")
 async def replace_source(
     request: Request,
@@ -545,6 +650,9 @@ async def replace_source(
     source_id: str,
     idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
     if_match: str | None = Header(default=None, alias="If-Match"),
+    native_structure_capture_policy: Annotated[
+        ManagedNativeStructureCapturePolicy, Query()
+    ] = ManagedNativeStructureCapturePolicy.DISABLED,
 ) -> JSONResponse:
     runtime = _runtime(request)
     key = _require_idempotency_key(idempotency_key)
@@ -560,6 +668,13 @@ async def replace_source(
         "content_type": upload.content_type,
         "content_sha256": upload.digest(),
     }
+    if (
+        native_structure_capture_policy
+        is not ManagedNativeStructureCapturePolicy.DISABLED
+    ):
+        payload["native_structure_capture_policy"] = (
+            native_structure_capture_policy.value
+        )
     lifecycle = _lifecycle(request)
 
     def worker(handle: OperationHandle) -> None:
@@ -569,6 +684,7 @@ async def replace_source(
             expected_revision=expected,
             idempotency_key=key,
             upload=upload,
+            native_structure_capture_policy=native_structure_capture_policy,
             control=handle,
         )
 
@@ -714,9 +830,7 @@ async def workspace_conversation_turn(
             record = WorkspaceStore(runtime.settings).get(workspace_id)
             records = WorkspaceMemory(runtime.settings, workspace_id).recall(
                 topic, embed=_memory_embedder(runtime)
-            )[
-                "records"
-            ]
+            )["records"]
             runtime.operations.promote_query_preflight(operation)
             try:
                 answer, contributors = synthesize_discussions(
@@ -760,7 +874,10 @@ async def workspace_conversation_turn(
             runtime.operations.release(operation)
     if is_learning_history_request(validated[0]):
         recall = await run_in_threadpool(
-            learning_history_response, runtime.settings, workspace_id, validated[0],
+            learning_history_response,
+            runtime.settings,
+            workspace_id,
+            validated[0],
             embed=_memory_embedder(runtime),
         )
         return JSONResponse(recall, headers={"Cache-Control": "no-store"})
@@ -870,7 +987,8 @@ def get_workspace_knowledge(
     runtime = _runtime(request)
     memory = WorkspaceMemory(runtime.settings, workspace_id)
     return JSONResponse(
-        memory.recall(topic, embed=_memory_embedder(runtime)), headers={"Cache-Control": "no-store"}
+        memory.recall(topic, embed=_memory_embedder(runtime)),
+        headers={"Cache-Control": "no-store"},
     )
 
 

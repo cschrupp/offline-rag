@@ -71,6 +71,107 @@ describe("B1 upload transport — multipart contract", () => {
     expect(calls[1]!.formData.getAll("files")).toHaveLength(4);
     expect(calls[1]!.headers.get("Idempotency-Key")).toBe("key-n2");
   });
+
+  it("sends fresh-conversion capture as an explicit opt-in query parameter", async () => {
+    const paths: string[] = [];
+    installUploadHandlerForTests(async (call) => {
+      paths.push(call.path);
+      return {
+        status: 202,
+        body: operation({ operation_id: `capture_${paths.length}` }),
+      };
+    });
+
+    const file = new File(["pdf"], "manual.pdf", { type: "application/pdf" });
+    await addSources({
+      workspaceId: "ws_1",
+      files: [file],
+      revision: 3,
+      idempotencyKey: "capture-disabled",
+    });
+    await addSources({
+      workspaceId: "ws_1",
+      files: [file],
+      revision: 3,
+      idempotencyKey: "capture-enabled",
+      nativeStructureCapturePolicy: "fresh_pdf_conversion",
+    });
+
+    expect(paths).toEqual([
+      "/v1/workspaces/ws_1/sources",
+      "/v1/workspaces/ws_1/sources?native_structure_capture_policy=fresh_pdf_conversion",
+    ]);
+  });
+
+  it("exposes the opt-in on Add Sources and submits the frozen policy", async () => {
+    const user = userEvent.setup();
+    const mock = installFetchMock(async (call) => {
+      if (call.url === "/health/ready") return jsonResponse({ status: "ready" });
+      if (call.url === "/v1/capabilities") return jsonResponse(capabilities());
+      if (call.url === "/v1/workspaces/ws_1") {
+        return jsonResponse(
+          workspace({
+            workspace_id: "ws_1",
+            status: "empty",
+            source_count: 0,
+            current_snapshot_id: null,
+          }),
+        );
+      }
+      if (call.url === "/v1/workspaces/ws_1/sources" && call.method === "GET") {
+        return jsonResponse({ workspace_id: "ws_1", revision: 1, sources: [] });
+      }
+      if (
+        call.url.startsWith("/v1/workspaces/ws_1/sources?") &&
+        call.method === "POST"
+      ) {
+        return jsonResponse(
+          operation({ operation_id: "op_capture", status: "pending" }),
+          { status: 202 },
+        );
+      }
+      if (call.url === "/v1/operations/op_capture") {
+        return jsonResponse(
+          operation({
+            operation_id: "op_capture",
+            status: "succeeded",
+            progress_stage: "ready",
+          }),
+        );
+      }
+      if (call.url === "/v1/workspaces") return jsonResponse([]);
+      return errorResponse("not_found", "x", 404);
+    });
+
+    renderApp("/workspaces/ws_1");
+    await user.click(
+      (await screen.findAllByRole("button", { name: "+ Add sources" }))[0]!,
+    );
+    const dialog = await screen.findByRole("dialog", { name: /add sources/i });
+    await user.upload(
+      within(dialog).getByLabelText(/source files/i),
+      new File(["pdf"], "manual.pdf", { type: "application/pdf" }),
+    );
+    const capture = await within(dialog).findByRole("checkbox", {
+      name: /capture native structure during fresh pdf conversion/i,
+    });
+    await user.click(capture);
+    await user.click(
+      within(dialog).getByRole("button", { name: /^add sources$/i }),
+    );
+
+    await waitFor(() => {
+      expect(
+        mock.calls.some(
+          (call) =>
+            call.method === "POST" &&
+            call.url ===
+              "/v1/workspaces/ws_1/sources?native_structure_capture_policy=fresh_pdf_conversion",
+        ),
+      ).toBe(true);
+    });
+    mock.restore();
+  });
 });
 
 describe("B1 upload — error copy", () => {

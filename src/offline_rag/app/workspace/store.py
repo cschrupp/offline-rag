@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable
 from pathlib import Path
 from typing import TypeVar
@@ -201,6 +202,104 @@ class WorkspaceStore:
 
         return self._with_lease(workspace_id, _body, lease=lease)
 
+    def select_inspection_companion(
+        self,
+        workspace_id: str,
+        *,
+        inspection_companion_id: str,
+        expected_revision: int,
+        expected_snapshot_id: str,
+        lease: WorkspaceMutationLease | None = None,
+    ) -> WorkspaceRecord:
+        """Select a verified companion using workspace revision/snapshot CAS."""
+
+        if re.fullmatch(r"inspcomp_[a-f0-9]{64}", inspection_companion_id) is None:
+            raise AppError(
+                ErrorCode.REQUEST_INVALID,
+                details=SafeErrorDetails(reason="invalid_inspection_companion_id"),
+            )
+
+        def _body() -> WorkspaceRecord:
+            self._assert_no_transition_journal(workspace_id)
+            current = self.get(workspace_id)
+            if current.revision != expected_revision:
+                raise AppError(
+                    ErrorCode.WORKSPACE_CONFLICT,
+                    details=SafeErrorDetails(
+                        workspace_id=workspace_id, reason="revision_conflict"
+                    ),
+                )
+            if current.current_snapshot_id != expected_snapshot_id:
+                raise AppError(
+                    ErrorCode.WORKSPACE_CONFLICT,
+                    details=SafeErrorDetails(
+                        workspace_id=workspace_id,
+                        snapshot_id=expected_snapshot_id,
+                        reason="snapshot_conflict",
+                    ),
+                )
+            from offline_rag.app.workspace.inspection_companion import (
+                InspectionCompanionStore,
+            )
+
+            try:
+                companion, _digest = InspectionCompanionStore(self.settings).load(
+                    inspection_companion_id,
+                    expected_workspace_id=workspace_id,
+                    expected_snapshot_id=expected_snapshot_id,
+                )
+            except (OSError, ValueError, TypeError, RuntimeError) as exc:
+                raise AppError(
+                    ErrorCode.WORKSPACE_STATE_UNAVAILABLE,
+                    details=SafeErrorDetails(
+                        workspace_id=workspace_id,
+                        reason="inspection_companion_not_verified",
+                    ),
+                ) from exc
+            sources_by_id = {
+                source.source_id: source
+                for source in current.sources
+                if source.active
+            }
+            for binding in companion.sources:
+                source = sources_by_id.get(binding.workspace_source_id)
+                if (
+                    source is None
+                    or source.version != binding.source_version
+                    or source.document_id != binding.source.document_id
+                    or source.content_hash != binding.source.source_sha256
+                ):
+                    raise AppError(
+                        ErrorCode.WORKSPACE_STATE_UNAVAILABLE,
+                        details=SafeErrorDetails(
+                            workspace_id=workspace_id,
+                            source_id=binding.workspace_source_id,
+                            reason="inspection_companion_source_binding_mismatch",
+                        ),
+                    )
+            if current.inspection_companion_id == inspection_companion_id:
+                if current.inspection_companion_snapshot_id != expected_snapshot_id:
+                    raise AppError(
+                        ErrorCode.WORKSPACE_STATE_UNAVAILABLE,
+                        details=SafeErrorDetails(
+                            workspace_id=workspace_id,
+                            reason="inspection_companion_selection_corrupt",
+                        ),
+                    )
+                return current
+            selected = current.model_copy(
+                update={
+                    "inspection_companion_id": inspection_companion_id,
+                    "inspection_companion_snapshot_id": expected_snapshot_id,
+                    "revision": advance_revision(current.revision),
+                    "updated_at": utc_now(),
+                }
+            )
+            self._write(selected)
+            return selected
+
+        return self._with_lease(workspace_id, _body, lease=lease)
+
     def tombstone(
         self,
         workspace_id: str,
@@ -222,6 +321,8 @@ class WorkspaceStore:
                 update={
                     "status": WorkspaceStatus.TOMBSTONED,
                     "current_snapshot_id": None,
+                    "inspection_companion_id": None,
+                    "inspection_companion_snapshot_id": None,
                     "revision": advance_revision(record.revision),
                     "updated_at": utc_now(),
                 }

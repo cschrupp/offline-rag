@@ -1,4 +1,7 @@
 export type WorkspaceStatus = "active" | "empty" | "tombstoned";
+export type NativeStructureCapturePolicy =
+  | "disabled"
+  | "fresh_pdf_conversion";
 
 export type Workspace = {
   workspace_id: string;
@@ -30,6 +33,216 @@ export type SourceListResponse = {
   workspace_id: string;
   revision: number;
   sources: Source[];
+};
+
+export type SourceNavigationSection = {
+  section_id: string;
+  label: string;
+  section_number: string | null;
+  origin: "pdf_outline" | "parsed_heading" | "native_heading";
+  source_observation_ids: string[];
+  parent_section_id: string | null;
+  parent_status: "root" | "resolved" | "ambiguous" | "unresolved";
+  parent_basis:
+    | "root"
+    | "authored_outline"
+    | "section_number"
+    | "native_structure"
+    | "unresolved";
+  child_section_ids: string[];
+  physical_page_number: number | null;
+  printed_page_label: string | null;
+  heading_block_id: string | null;
+  heading_binding_status:
+    | "unique_exact"
+    | "ambiguous"
+    | "conflicting"
+    | "unmatched"
+    | "not_applicable";
+  observed_parsed_section_path: string[] | null;
+  direct_block_ids: string[];
+  descendant_block_ids: string[];
+  direct_coverage_status: "reconciled" | "partial" | "ambiguous" | "unavailable";
+  descendant_coverage_status:
+    | "reconciled"
+    | "partial"
+    | "ambiguous"
+    | "unavailable";
+  parser_path_conflict_block_ids: string[];
+  conflict_observation_ids: string[];
+};
+
+export type SourceNativeNavigationProjection = {
+  schema_version: "source-native-navigation-projection-v2";
+  projection_id: string;
+  implementation: string;
+  source_binding: {
+    workspace_id: string;
+    workspace_revision: number;
+    snapshot_id: string;
+    source_id: string;
+    source_version: number;
+    source: {
+      document_id: string;
+      source_sha256: string;
+      parsed_artifact_id: string;
+      parsed_sha256: string;
+      parse_config_hash: string;
+      parser_name: string;
+      parser_version: string;
+    };
+    native_structure_sidecar_id: string | null;
+    native_structure_sidecar_sha256: string | null;
+  };
+  page_count: number;
+  outline_status: "present" | "absent" | "unavailable";
+  availability: "available" | "partial" | "unavailable";
+  heading_observation_status: "complete" | "partial" | "unavailable";
+  hierarchy_status: "resolved" | "partial" | "unavailable";
+  block_coverage_status: "established" | "partial" | "unavailable";
+  completeness_basis: "bound_source_observations";
+  expected_heading_block_count: number;
+  represented_heading_block_ids: string[];
+  omitted_heading_block_ids: string[];
+  outline_observations: Array<{
+    observation_id: string;
+    ordinal: number;
+    level: number;
+    authored_label: string;
+    authored_original_label: string | null;
+    authored_marker: string | null;
+    parent_observation_id: string | null;
+    physical_page_number: number | null;
+    destination_status: "resolved" | "missing" | "invalid";
+    destination_kind: string | null;
+    destination_x: number | null;
+    destination_y: number | null;
+    section_number: string | null;
+    heading_binding_status:
+      | "unique_exact"
+      | "ambiguous_exact"
+      | "number_conflict"
+      | "exact_other_page"
+      | "unmatched"
+      | "page_only"
+      | "invalid_destination"
+      | "missing_destination";
+    heading_block_id: string | null;
+    section_id: string;
+  }>;
+  sections: SourceNavigationSection[];
+  limitations: string[];
+};
+
+export type SourceNativeTerminologyProjection = {
+  schema_version: "source-native-terminology-projection-v2";
+  projection_id: string;
+  source_binding: SourceNativeNavigationProjection["source_binding"];
+  native_structure_status: "available" | "unavailable" | "invalid";
+  native_structure_sidecar_id: string | null;
+  native_structure_sidecar_sha256: string | null;
+  dictionary_detection_status:
+    | "candidate_header_scan_complete"
+    | "native_structure_unavailable";
+  native_table_count_inspected: number;
+  dictionary_candidate_count: number;
+  dictionary_unresolved_count: number;
+  dictionary_records: Array<{
+    record_id: string;
+    navigation_projection_id: string | null;
+    section_scope_status: "inherited" | "ambiguous" | "unavailable";
+    inherited_section_ids: string[];
+    dictionary_kind:
+      | "acronym_dictionary"
+      | "mnemonic_dictionary"
+      | "curve_dictionary"
+      | "identifier_dictionary";
+    table_ref: string;
+    row_index: number | null;
+    physical_pages: number[];
+    parsed_section_path: string[] | null;
+    section_heading_evidence: Array<Record<string, unknown>>;
+    identifier_header: string | null;
+    description_header: string | null;
+    mode_header: string | null;
+    observed_identifier: string | null;
+    source_description: string | null;
+    explicit_row_mode: string | null;
+    applicability_status: "explicit" | "unknown" | "ambiguous";
+    support_state: "parser_observed_candidate" | "unresolved";
+    table_block_binding_status:
+      | "exact_block_bound"
+      | "ambiguous"
+      | "unmapped";
+    cell_association_status: "available" | "unavailable" | "ambiguous";
+    flattened_text_correspondence: "exact" | "ambiguous" | "unmapped";
+    cell_locators: Record<
+      string,
+      {
+        native_structure_sidecar_id: string;
+        table_ref: string;
+        cell_ref: string;
+        row_start: number | null;
+        // Native table coordinates are optional when the parser omitted them.
+        row_end: number | null;
+        column_start: number | null;
+        column_end: number | null;
+        row_span: number | null;
+        column_span: number | null;
+        native_text: string;
+        physical_pages: number[];
+        bbox: Record<string, unknown> | null;
+        source_block_id: string | null;
+        block_binding_status:
+          | "exact_block_bound"
+          | "ambiguous"
+          | "unmapped";
+        literal_span_status: "exact" | "ambiguous" | "unmapped";
+        literal_span_locators: Array<Record<string, unknown>>;
+        cell_position_status: "available" | "unavailable" | "invalid";
+        cell_position_issue: string | null;
+      }
+    >;
+    continuation_candidates: Array<Record<string, unknown>>;
+    unresolved_reason: string | null;
+  }>;
+  logical_dictionary_continuations: Array<{
+    continuation_id: string;
+    review_record_sha256: string;
+    source_sha256: string;
+    native_structure_sidecar_id: string;
+    earlier_table_ref: string;
+    later_table_ref: string;
+    earlier_physical_pages: number[];
+    later_physical_pages: number[];
+    status: "source_confirmed";
+  }>;
+  parsed_blocks_scanned_for_abbreviations: number;
+  abbreviation_candidates: Array<{
+    occurrence_id: string;
+    observed_spelling: string;
+    normalized_lookup_label: string;
+    candidate_expansion: string;
+    occurrence_locator: Record<string, unknown>;
+    expansion_locator: Record<string, unknown>;
+    contextual_section_path: string[];
+    derivation: "schwartz_hearst_candidate";
+    support_state: "candidate_not_reviewed";
+  }>;
+  limitations: string[];
+};
+
+export type SourceNativeInspection = {
+  schema_version: "source-native-inspection-v2" | "source-native-inspection-v3";
+  inspection_id: string;
+  inspection_companion_id?: string | null;
+  inspection_companion_status?:
+    | "available"
+    | "unavailable"
+    | "invalid"
+    | "conflict";
+  navigation: SourceNativeNavigationProjection;
+  terminology: SourceNativeTerminologyProjection;
 };
 
 export type OperationStatus =

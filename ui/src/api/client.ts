@@ -14,7 +14,9 @@ import type {
   GenerationSettingsState,
   HealthReady,
   Operation,
+  NativeStructureCapturePolicy,
   Source,
+  SourceNativeInspection,
   SourceListResponse,
   Workspace,
   WorkspaceQueryResponse,
@@ -206,6 +208,7 @@ export function addSources(params: {
   files: File[];
   revision: number;
   idempotencyKey: string;
+  nativeStructureCapturePolicy?: NativeStructureCapturePolicy;
   signal?: AbortSignal;
 }): Promise<Operation> {
   const form = new FormData();
@@ -215,7 +218,11 @@ export function addSources(params: {
   // Dedicated multipart transport (XHR): abortable, honest interruption
   // classification, browser-owned Content-Type boundary.
   return uploadMultipart<Operation>({
-    path: `/v1/workspaces/${params.workspaceId}/sources`,
+    path:
+      `/v1/workspaces/${params.workspaceId}/sources` +
+      (params.nativeStructureCapturePolicy === "fresh_pdf_conversion"
+        ? "?native_structure_capture_policy=fresh_pdf_conversion"
+        : ""),
     formData: form,
     idempotencyKey: params.idempotencyKey,
     ifMatch: params.revision,
@@ -247,11 +254,15 @@ export function replaceSource(params: {
   file: File;
   revision: number;
   idempotencyKey: string;
+  nativeStructureCapturePolicy?: NativeStructureCapturePolicy;
 }): Promise<Operation> {
   const form = new FormData();
   form.append("files", params.file, params.file.name);
   return apiRequest<Operation>(
-    `/v1/workspaces/${params.workspaceId}/sources/${params.sourceId}`,
+    `/v1/workspaces/${params.workspaceId}/sources/${params.sourceId}` +
+      (params.nativeStructureCapturePolicy === "fresh_pdf_conversion"
+        ? "?native_structure_capture_policy=fresh_pdf_conversion"
+        : ""),
     {
       method: "PUT",
       idempotencyKey: params.idempotencyKey,
@@ -545,4 +556,19 @@ export function getSourceVersionContent(params: {
     `/versions/${params.version}/content` +
     `?workspace_revision=${params.workspaceRevision}`;
   return fetchSourceBytes(path, params.signal);
+}
+
+export function getSourceInspection(params: {
+  workspaceId: string;
+  sourceId: string;
+  snapshotId: string;
+  signal?: AbortSignal;
+}): Promise<SourceNativeInspection> {
+  const path =
+    `/v1/workspaces/${encodeURIComponent(params.workspaceId)}/sources/` +
+    `${encodeURIComponent(params.sourceId)}/inspection` +
+    `?snapshot_id=${encodeURIComponent(params.snapshotId)}`;
+  return apiRequest<SourceNativeInspection>(path, {
+    signal: params.signal,
+  });
 }

@@ -292,6 +292,8 @@ class EmptyTransitionCoordinator:
                     update={
                         "sources": [],
                         "current_snapshot_id": None,
+                        "inspection_companion_id": None,
+                        "inspection_companion_snapshot_id": None,
                         "status": WorkspaceStatus.EMPTY,
                         "revision": advance_revision(prior.revision),
                         "updated_at": utc_now(),
