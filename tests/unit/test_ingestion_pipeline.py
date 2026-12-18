@@ -21,6 +21,7 @@ from offline_rag.domain.documents import Document
 from offline_rag.domain.ingestion import FileIngestionStatus, IngestionStatus
 from offline_rag.ingestion.docling_artifacts import write_provisioning_manifest
 from offline_rag.ingestion.docling_parser import (
+    DoclingNativeStructureCaptureError,
     DoclingNativeStructureCaptureTelemetry,
     DoclingNativeStructureParseResult,
     DoclingPdfParser,
@@ -510,3 +511,95 @@ def test_native_structure_capture_uses_ingestion_custody_and_reuses_receipt(
         assert state_path.read_bytes() == state.model_dump_json().encode()
         path.write_bytes(original)
     assert calls == 2
+
+
+@pytest.mark.parametrize(
+    ("failure_stage", "expected_conversion_count", "expected_fallback_parse_count"),
+    [
+        ("preflight", 1, 1),
+        ("after_conversion", 1, 0),
+    ],
+)
+def test_optional_native_capture_failure_preserves_one_canonical_conversion(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    failure_stage: str,
+    expected_conversion_count: int,
+    expected_fallback_parse_count: int,
+) -> None:
+    docs = tmp_path / "docs"
+    docs.mkdir()
+    pdf = docs / "capture-failure.pdf"
+    pdf.write_bytes(b"%PDF synthetic optional capture failure")
+    settings = _settings(tmp_path)
+    parse_config = "f" * 64
+    conversion_count = 0
+    fallback_parse_count = 0
+
+    def build_parsed(document_id: str, content_hash: str) -> ParsedDocument:
+        parsed = _parsed_pdf(
+            path=pdf,
+            document_id=document_id,
+            content_hash=content_hash,
+            body="Canonical parsed content survives optional native capture failure.",
+            include_ocr_warning=False,
+            parse_config_hash=parse_config,
+        )
+        return parsed.model_copy(
+            update={
+                "parser_name": DoclingPdfParser.name,
+                "parser_version": DoclingPdfParser.version,
+                "metadata": {"parser_stack": {"docling_version": "fixture"}},
+                "document": parsed.document.model_copy(
+                    update={"parser_version": DoclingPdfParser.version}
+                ),
+            }
+        )
+
+    def parse(self, _path, *, document_id, content_hash):
+        nonlocal conversion_count, fallback_parse_count
+        conversion_count += 1
+        fallback_parse_count += 1
+        return build_parsed(document_id, content_hash)
+
+    def parse_with_native(self, _path, *, document_id, content_hash):
+        nonlocal conversion_count
+        if failure_stage == "preflight":
+            raise DoclingNativeStructureCaptureError("capture_preflight_failed")
+        conversion_count += 1
+        raise DoclingNativeStructureCaptureError(
+            "capture_validation_failed",
+            parsed_document=build_parsed(document_id, content_hash),
+        )
+
+    monkeypatch.setattr(
+        DoclingPdfParser, "parse_config_hash", lambda _self: parse_config
+    )
+    monkeypatch.setattr(DoclingPdfParser, "parse", parse)
+    monkeypatch.setattr(
+        DoclingPdfParser, "parse_with_native_structure", parse_with_native
+    )
+
+    report = run_ingestion(
+        settings=settings,
+        inputs=[pdf],
+        corpus_name="optional-native-failure",
+        capture_native_structure_during_fresh_pdf_conversion=True,
+    )
+
+    assert report.status is IngestionStatus.SUCCESS
+    assert report.files_parsed == 1
+    assert conversion_count == expected_conversion_count
+    assert fallback_parse_count == expected_fallback_parse_count
+    result = report.files[0]
+    assert result.metadata["native_structure_capture_status"] == (
+        "failed_optional_capture"
+    )
+    assert result.metadata["native_structure_capture_failure_class"] in {
+        "capture_preflight_failed",
+        "capture_validation_failed",
+    }
+    persisted = ParsedDocument.model_validate_json(
+        (settings.paths.processed / f"{result.parsed_artifact_id}.json").read_bytes()
+    )
+    assert persisted.blocks[0].text.startswith("Canonical parsed content")

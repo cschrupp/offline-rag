@@ -1228,6 +1228,7 @@ def build_source_native_navigation_projection(
                 and section.origin == "parsed_heading"
                 and section.parent_status == "unresolved"
                 and section.parent_basis == "unresolved"
+                and not _number_parent_candidates(section.section_number)
             )
             if stronger_parent_established or section.parent_status == "ambiguous":
                 continue

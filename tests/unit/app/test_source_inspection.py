@@ -7,7 +7,7 @@ from types import SimpleNamespace
 import pytest
 
 from offline_rag.app.errors import AppError
-from offline_rag.app.workspace import source_inspection
+from offline_rag.app.workspace import inspection_enrollment, source_inspection
 from offline_rag.app.workspace.inspection_companion import (
     InspectionProvenanceV1,
     InspectionSourceBindingV1,
@@ -408,6 +408,93 @@ def test_selected_companion_exposes_verified_native_structure(
     assert (
         inspection.navigation.source_binding.native_structure_sidecar_id == sidecar_id
     )
+
+
+def test_selected_managed_capture_revalidates_receipt_before_inspection(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    settings, record, snapshot, source_bytes, parsed_bytes = _test_inputs()
+    parsed = ParsedDocument.model_validate_json(parsed_bytes)
+    sidecar_id = "docstruct_" + "e" * 64
+    receipt_id = "doccap_" + "3" * 64
+    receipt_sha256 = "4" * 64
+    companion = build_inspection_companion(
+        workspace_id="ws_fixture",
+        snapshot_id="snap_fixture",
+        sources=[
+            InspectionSourceBindingV1(
+                workspace_source_id="src_fixture",
+                source_version=2,
+                source=source_identity_for_parsed(
+                    parsed, parsed_sha256=hashlib.sha256(parsed_bytes).hexdigest()
+                ),
+                native_structure_sidecar_id=sidecar_id,
+                native_structure_sidecar_sha256="f" * 64,
+                provenance=InspectionProvenanceV1(
+                    kind="managed_capture",
+                    receipt_id=receipt_id,
+                    receipt_sha256=receipt_sha256,
+                ),
+            )
+        ],
+    )
+    record.inspection_companion_id = companion.inspection_companion_id
+    record.inspection_companion_snapshot_id = "snap_fixture"
+    _install_source_inspection_inputs(
+        monkeypatch,
+        record=record,
+        source_bytes=source_bytes,
+        parsed_bytes=parsed_bytes,
+    )
+
+    class FakeCompanionStore:
+        def __init__(self, _settings):
+            pass
+
+        def load(self, *_args, **_kwargs):
+            return companion, "art_" + "2" * 64
+
+    monkeypatch.setattr(
+        source_inspection, "InspectionCompanionStore", FakeCompanionStore
+    )
+    sidecar = SimpleNamespace(sidecar_id=sidecar_id)
+    monkeypatch.setattr(
+        source_inspection,
+        "load_docling_native_structure_sidecar",
+        lambda *_args, **_kwargs: sidecar,
+    )
+    receipt_checks: list[tuple[str, object, str]] = []
+
+    def reject_corrupt_receipt(
+        _root, actual_receipt_id, actual_sidecar, *, expected_digest
+    ):
+        receipt_checks.append((actual_receipt_id, actual_sidecar, expected_digest))
+        raise ValueError("pinned capture receipt is unavailable")
+
+    monkeypatch.setattr(
+        inspection_enrollment,
+        "load_native_capture_receipt",
+        reject_corrupt_receipt,
+    )
+    monkeypatch.setattr(
+        source_inspection,
+        "analyze_native_document_structure",
+        lambda *_args, **_kwargs: pytest.fail(
+            "inspection must not use a sidecar with invalid capture provenance"
+        ),
+    )
+
+    inspection = source_inspection.load_source_inspection(
+        settings,
+        publication=_publication(snapshot),
+        workspace_id="ws_fixture",
+        source_id="src_fixture",
+        expected_snapshot_id="snap_fixture",
+    )
+
+    assert receipt_checks == [(receipt_id, sidecar, "art_" + receipt_sha256)]
+    assert inspection.inspection_companion_status == "invalid"
+    assert inspection.terminology.native_structure_status == "invalid"
 
 
 def test_invalid_selected_companion_does_not_fall_back_to_legacy_sidecar(

@@ -195,9 +195,21 @@ def load_source_inspection(
                             parsed_sha256=parsed_sha256,
                             expected_digest=sidecar_digest,
                         )
+                        if companion_binding is not None:
+                            from offline_rag.app.workspace.inspection_enrollment import (
+                                _verify_provenance_artifact,
+                            )
+
+                            _verify_provenance_artifact(
+                                settings,
+                                binding=companion_binding,
+                                sidecar=sidecar,
+                            )
                         resolved_sidecar_sha256 = sidecar_digest.removeprefix("art_")
                         native_status = "available"
                     except OSError, ValueError, TypeError, RuntimeError:
+                        sidecar = None
+                        resolved_sidecar_sha256 = None
                         native_status = "invalid"
                         companion_status = (
                             "invalid" if companion_id is not None else companion_status

@@ -748,3 +748,41 @@ def test_native_parent_conflict_with_outline_keeps_shared_heading_identity() -> 
     assert service.direct_block_ids == ["block_1", "body_1"]
     assert operations.descendant_coverage_status == "partial"
     assert projection.hierarchy_status == "partial"
+
+
+def test_flat_native_observation_preserves_unresolved_numbered_ancestry() -> None:
+    parsed = _parsed([("1.1 Unresolved child", 1, ["1.1 Unresolved child"])])
+    sidecar_id = "docstruct_" + "f" * 64
+    binding = _binding(parsed).model_copy(
+        update={
+            "native_structure_sidecar_id": sidecar_id,
+            "native_structure_sidecar_sha256": "a" * 64,
+        }
+    )
+    projection = build_source_native_navigation_projection(
+        source_binding=binding,
+        parsed=parsed,
+        page_count=20,
+        outline_entries=(),
+        native_headings=(
+            NativeHeadingObservation(
+                native_ref="#/texts/0",
+                text="1.1 Unresolved child",
+                level=1,
+                physical_pages=(1,),
+                native_parent_ref=None,
+                ancestor_heading_refs=(),
+                source_block_id="block_0",
+            ),
+        ),
+        native_structure_sidecar_id=sidecar_id,
+    )
+
+    child = next(
+        item for item in projection.sections if item.label == "Unresolved child"
+    )
+
+    assert child.section_number == "1.1"
+    assert child.parent_status == "unresolved"
+    assert child.parent_basis == "unresolved"
+    assert child.parent_section_id is None

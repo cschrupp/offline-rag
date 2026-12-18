@@ -40,7 +40,10 @@ from offline_rag.ingestion.discovery import (
     discover_sources,
     validate_corpus_name,
 )
-from offline_rag.ingestion.docling_parser import DoclingPdfParser
+from offline_rag.ingestion.docling_parser import (
+    DoclingNativeStructureCaptureError,
+    DoclingPdfParser,
+)
 from offline_rag.ingestion.markdown_parser import MarkdownParser
 from offline_rag.ingestion.native_capture import retain_native_capture
 from offline_rag.ingestion.persistence import (
@@ -365,6 +368,7 @@ def run_ingestion(
                     "published non-searchable artifact failed verification"
                 )
             native_capture_result = None
+            native_capture_failure_class: str | None = None
             parsed_persistence_ms = 0
             if reused is not None:
                 parsed, artifact_hash = reused
@@ -379,12 +383,28 @@ def run_ingestion(
                             capture_native_structure_during_fresh_pdf_conversion
                             and reused is None
                         ):
-                            native_capture_result = parser.parse_with_native_structure(
-                                source.absolute_path,
-                                document_id=doc_id,
-                                content_hash=content_hash,
-                            )
-                            parsed = native_capture_result.parsed_document
+                            try:
+                                native_capture_result = (
+                                    parser.parse_with_native_structure(
+                                        source.absolute_path,
+                                        document_id=doc_id,
+                                        content_hash=content_hash,
+                                    )
+                                )
+                                parsed = native_capture_result.parsed_document
+                            except DoclingNativeStructureCaptureError as exc:
+                                if capture_docling_native_structure:
+                                    raise
+                                native_capture_failure_class = exc.failure_class
+                                parsed = (
+                                    exc.parsed_document
+                                    if exc.parsed_document is not None
+                                    else parser.parse(
+                                        source.absolute_path,
+                                        document_id=doc_id,
+                                        content_hash=content_hash,
+                                    )
+                                )
                         else:
                             parsed = parser.parse(
                                 source.absolute_path,
@@ -452,27 +472,44 @@ def run_ingestion(
                     capture_docling_native_structure or fresh_capture_requested
                 )
                 try:
-                    entry, native_receipt_metadata = retain_native_capture(
-                        settings.paths.processed,
-                        source.absolute_path,
-                        parser,
-                        parsed,
-                        entry,
-                        prior_source_entry,
-                        enabled=capture_enabled,
-                        result=native_capture_result,
-                        persistence_ms=parsed_persistence_ms,
-                    )
-                    if native_receipt_metadata is not None:
-                        native_capture_status = str(
-                            native_receipt_metadata.get("status", "unknown")
+                    if fresh_capture_requested and native_capture_failure_class:
+                        # The native-only preflight failed before conversion, or
+                        # capture validation failed after producing `parsed`.
+                        # Carry any previous binding, but never retry conversion.
+                        entry, _ = retain_native_capture(
+                            settings.paths.processed,
+                            source.absolute_path,
+                            parser,
+                            parsed,
+                            entry,
+                            prior_source_entry,
+                            enabled=False,
+                            result=None,
+                            persistence_ms=parsed_persistence_ms,
                         )
-                    elif entry.native_structure_sidecar_id is not None:
-                        native_capture_status = "existing_binding_retained"
-                    elif capture_native_structure_during_fresh_pdf_conversion:
-                        native_capture_status = "not_captured_reused_parse"
-                    elif capture_docling_native_structure:
-                        native_capture_status = "unavailable"
+                        native_capture_status = "failed_optional_capture"
+                    else:
+                        entry, native_receipt_metadata = retain_native_capture(
+                            settings.paths.processed,
+                            source.absolute_path,
+                            parser,
+                            parsed,
+                            entry,
+                            prior_source_entry,
+                            enabled=capture_enabled,
+                            result=native_capture_result,
+                            persistence_ms=parsed_persistence_ms,
+                        )
+                        if native_receipt_metadata is not None:
+                            native_capture_status = str(
+                                native_receipt_metadata.get("status", "unknown")
+                            )
+                        elif entry.native_structure_sidecar_id is not None:
+                            native_capture_status = "existing_binding_retained"
+                        elif capture_native_structure_during_fresh_pdf_conversion:
+                            native_capture_status = "not_captured_reused_parse"
+                        elif capture_docling_native_structure:
+                            native_capture_status = "unavailable"
                 except Exception as exc:
                     if fresh_capture_requested and not capture_docling_native_structure:
                         native_capture_status = "failed_optional_capture"
@@ -581,6 +618,15 @@ def run_ingestion(
                         **(
                             {"native_structure_capture_status": native_capture_status}
                             if native_capture_status is not None
+                            else {}
+                        ),
+                        **(
+                            {
+                                "native_structure_capture_failure_class": (
+                                    native_capture_failure_class
+                                )
+                            }
+                            if native_capture_failure_class is not None
                             else {}
                         ),
                         **(

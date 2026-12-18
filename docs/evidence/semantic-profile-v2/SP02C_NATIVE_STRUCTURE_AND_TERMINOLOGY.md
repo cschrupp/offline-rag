@@ -394,3 +394,99 @@ The full qualification preserved the protected original experiments and their
 observations. No inference, retrieval, reindexing, Knowledge Memory capture,
 production activation, merge or release operation was performed. Independent
 SOL review remains pending.
+
+## PF-BETA-R1 independent-review corrections (2026-12-18)
+
+This bounded successor addresses IR-PFB-01 through IR-PFB-04 without changing
+the companion architecture:
+
+- Optional native-capture preflight or post-conversion validation failure is
+  isolated from otherwise successful canonical ingestion. A parsed document
+  produced by the one conversion is retained; preflight failure uses the
+  ordinary parser exactly once. Required capture still fails closed.
+- Managed sidecar inspection revalidates its capture receipt against the
+  pinned receipt digest before using the sidecar.
+- Companion availability is aggregated per desired document and verified
+  binding. An unavailable new capture does not downgrade a valid retained
+  binding for a reused parse; genuinely missing bindings keep the result
+  partial.
+- A flat native heading such as `1.1` remains an unresolved child when its
+  numbered parent is absent; it is not promoted to a synthetic root.
+
+Focused fault-injection and regression coverage passed **54 tests** across
+`test_inspection_companion.py`, `test_source_inspection.py`,
+`test_ingestion_pipeline.py`, and `test_source_native_navigation.py`.
+
+The integrated managed-capture qualification used only the private synthetic
+2,345-byte PDF (`SHA-256 2724425c5b5086f4b94be36d690c65854f68edeba6a2895a24c20e8eb0f0d073`).
+The canonical add operation `wop_303e1255fb624cceac0198c92a46c555` produced
+snapshot `snap_98d792d642b8ffcd4818ed8d9fab3f2dfdf738396175d0671a0a2e37d04a6ddb`
+with one parsed document, three chunks, one native sidecar, and one capture
+receipt. The final same-content reuse operation
+`wop_da65fab14f8a48ffb6111788239171f2` retained that exact snapshot and the
+verified structure, reused parsing/chunking/embeddings, and left the measured
+conversion invocation count at **1**. An earlier intermediate reuse operation
+reported `partial`; that exposed the mixed-outcome aggregation defect. The
+corrected final reuse operation reports `available`. No second conversion was
+used to reach either outcome.
+
+The existing Sources UI was exercised in Chromium against the isolated
+qualification server. It displayed the verified structure state, both
+authored outline observations, `3/3` parsed headings represented, and the
+native terminology table with its RSP/NMR row observations. The table rows
+remain explicitly unresolved rather than presented as verified definitions.
+The redacted browser receipt and screenshot digest are in the private
+verification manifest; no source text or screenshot is committed.
+
+### Matched backend regression qualification
+
+The authorized starting candidate was `cf8aead361822cafbc072c921aef127a703e2000`.
+Baseline and successor used the same Python 3.14.5 / pytest 9.1.1 environment,
+test command, environment variables, model/test assets, and placeholder
+Docling provisioning files. The two optional Torch-dependent modules were
+excluded equally from both runs because Torch is not installed.
+
+| Run | Passed | Failed | Skipped | Collected |
+| --- | ---: | ---: | ---: | ---: |
+| Starting candidate | 2,491 | 90 | 29 | 2,610 |
+| Successor | 2,497 | 90 | 29 | 2,616 |
+
+All **90 failure node IDs are identical** between the two runs; there are no
+candidate-only or baseline-only failed identities. The successor adds six
+passing tests. The exact shared node IDs, failure signatures, and each skip
+identity/reason are retained in the private redacted manifest alongside both
+JUnit records.
+
+The shared failures are attributable to the same unavailable or stale
+baseline inputs in both worktrees: 38 missing locked Gold authoring artifacts;
+13 absent historical chunk manifests; 5 absent/stale D2 workspace artifacts;
+8 stale engineering-evidence source hashes; 9 stale Slice 18D evidence
+expectations; 12 unavailable optional imports (8 `huggingface_hub`, 2 `torch`,
+2 `docling`); 4 existing conversation trace-terminalization failures; and 1
+missing local CPU embedding artifact set. The 29 equal skips cover the absent
+offline image, missing optional `onnx`/`torch` imports, unprovisioned local
+exports and embedding assets, and the absent historical rerank artifact. The
+excluded modules are `tests/unit/dense/test_dense_onnx_embedder.py` and
+`tests/unit/test_cross_encoder_batching.py`; both require Torch during
+collection. Failure identity equality is not an absolute suite pass.
+
+The full frontend suite remains **512/512 across 60 files**; no frontend source
+changed in this corrective slice. Typecheck and production build pass. ESLint
+exits successfully with one existing React Fast Refresh warning. Ruff lint
+passes for all nine changed Python files. The changed test file was formatted;
+`ruff format --check` still identifies one pre-existing formatter difference
+at `pipeline.py:874`, outside the changed hunk. `git diff --check` passes.
+
+The private verification manifest records fixture, parsed/sidecar/receipt
+digests, operation and snapshot identities, conversion counters, exact test
+identities and exclusions, browser evidence, and before/after preservation
+checks. Existing Demo A remained 28 files / 18,807,117 bytes with tree digest
+`6390ec3bcb4968ca8b37d29947912c4a8eb24c763b4a379dc0975bce27f04682`; Demo B
+remained 77 files / 1,103,175 bytes with tree digest
+`403e561a971fa1677b098f83dc50c673645ec3dee586db00e925421cf52deff7`.
+The original workspace at `127.0.0.1:8080` was not stopped or modified. The
+isolated qualification server and browser were shut down after verification.
+
+No retrieval or generation ran, and no production activation, workspace
+mutation, Knowledge Memory capture, Gold Lab operation, merge, or release
+occurred. Independent SOL review remains pending.

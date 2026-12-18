@@ -17,6 +17,7 @@ from offline_rag.app.workspace.inspection_companion import (
     build_inspection_companion,
 )
 from offline_rag.app.workspace.inspection_enrollment import (
+    prepare_inspection_companion_for_publication,
     verified_companion_bindings,
 )
 from offline_rag.app.workspace.models import (
@@ -96,6 +97,174 @@ def test_companion_rejects_incomplete_import_provenance() -> None:
             kind="qualification_import",
             evidence_references=[],
         )
+
+
+def test_mixed_native_capture_outcomes_publish_partial_companion(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    settings = _settings(tmp_path)
+    good_source = SimpleNamespace(
+        source_id="src_good", document_id="doc_good", active=True
+    )
+    failed_source = SimpleNamespace(
+        source_id="src_failed", document_id="doc_failed", active=True
+    )
+    state = SimpleNamespace(
+        current_manifest="manifest.json",
+        sources={
+            "good": SimpleNamespace(document_id="doc_good"),
+            "failed": SimpleNamespace(document_id="doc_failed"),
+        },
+    )
+    manifest = SimpleNamespace(
+        documents=[
+            SimpleNamespace(document_id="doc_good"),
+            SimpleNamespace(document_id="doc_failed"),
+        ]
+    )
+    monkeypatch.setattr(
+        inspection_enrollment,
+        "corpus_state_path",
+        lambda *_args: tmp_path / "state.json",
+    )
+    monkeypatch.setattr(inspection_enrollment, "load_corpus_state", lambda _path: state)
+    monkeypatch.setattr(
+        inspection_enrollment, "load_corpus_manifest", lambda _path: manifest
+    )
+    good_binding = _binding().model_copy(
+        update={"workspace_source_id": good_source.source_id}
+    )
+    monkeypatch.setattr(
+        inspection_enrollment,
+        "_binding_from_fresh_capture",
+        lambda *_args, **_kwargs: good_binding,
+    )
+
+    class FakeCompanionStore:
+        def __init__(self, _settings):
+            pass
+
+        def save(self, _companion):
+            return "art_" + "a" * 64
+
+    monkeypatch.setattr(
+        inspection_enrollment, "InspectionCompanionStore", FakeCompanionStore
+    )
+
+    report = SimpleNamespace(
+        files=[
+            SimpleNamespace(
+                document_id="doc_good",
+                metadata={"native_structure_capture_status": "captured"},
+            ),
+            SimpleNamespace(
+                document_id="doc_failed",
+                metadata={"native_structure_capture_status": "failed_optional_capture"},
+            ),
+        ]
+    )
+    result = prepare_inspection_companion_for_publication(
+        settings,
+        previous_record=SimpleNamespace(
+            inspection_companion_id=None, workspace_id="ws_fixture"
+        ),
+        desired_sources=[good_source, failed_source],
+        candidate_snapshot_id="snap_candidate",
+        candidate_corpus_root=tmp_path,
+        candidate_manifest_root=tmp_path,
+        corpus_name="fixture",
+        ingestion_report=report,
+    )
+
+    assert result.inspection_companion_id is not None
+    assert result.status == "partial"
+    assert result.reason == "some_native_bindings_unavailable"
+
+
+def test_reused_parse_is_available_when_verified_prior_binding_is_retained(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    settings = _settings(tmp_path)
+    source = SimpleNamespace(source_id="src_good", document_id="doc_good", active=True)
+    binding = _binding().model_copy(
+        update={
+            "workspace_source_id": source.source_id,
+            "source": _binding().source.model_copy(update={"document_id": "doc_good"}),
+        }
+    )
+    previous_companion = build_inspection_companion(
+        workspace_id="ws_fixture",
+        snapshot_id="snap_previous",
+        sources=[binding],
+    )
+    monkeypatch.setattr(
+        inspection_enrollment,
+        "corpus_state_path",
+        lambda *_args: tmp_path / "state.json",
+    )
+    monkeypatch.setattr(
+        inspection_enrollment,
+        "load_corpus_state",
+        lambda _path: SimpleNamespace(
+            current_manifest="manifest.json",
+            sources={"good": SimpleNamespace(document_id="doc_good")},
+        ),
+    )
+    monkeypatch.setattr(
+        inspection_enrollment,
+        "load_corpus_manifest",
+        lambda _path: SimpleNamespace(
+            documents=[SimpleNamespace(document_id="doc_good")]
+        ),
+    )
+
+    class FakeCompanionStore:
+        def __init__(self, _settings):
+            pass
+
+        def load(self, *_args, **_kwargs):
+            return previous_companion, "art_" + "a" * 64
+
+        def save(self, _companion):
+            return "art_" + "b" * 64
+
+    monkeypatch.setattr(
+        inspection_enrollment, "InspectionCompanionStore", FakeCompanionStore
+    )
+    monkeypatch.setattr(
+        inspection_enrollment,
+        "verified_companion_bindings",
+        lambda *_args, **_kwargs: ([binding], False),
+    )
+    report = SimpleNamespace(
+        files=[
+            SimpleNamespace(
+                document_id="doc_good",
+                metadata={
+                    "native_structure_capture_status": "not_captured_reused_parse"
+                },
+            )
+        ]
+    )
+
+    result = prepare_inspection_companion_for_publication(
+        settings,
+        previous_record=SimpleNamespace(
+            inspection_companion_id=previous_companion.inspection_companion_id,
+            current_snapshot_id="snap_previous",
+            workspace_id="ws_fixture",
+        ),
+        desired_sources=[source],
+        candidate_snapshot_id="snap_reused",
+        candidate_corpus_root=tmp_path,
+        candidate_manifest_root=tmp_path,
+        corpus_name="fixture",
+        ingestion_report=report,
+    )
+
+    assert result.status == "available"
+    assert result.reason is None
+    assert result.inspection_companion_id is not None
 
 
 def test_verified_companion_binding_carries_identical_parse_to_new_source_version(
