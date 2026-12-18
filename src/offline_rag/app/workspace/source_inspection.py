@@ -18,10 +18,10 @@ from offline_rag.ingestion.docling_structure import (
     load_docling_native_structure_sidecar,
 )
 from offline_rag.ingestion.io import read_pinned_artifact
-from offline_rag.ingestion.source_evidence import source_identity_for_parsed
 from offline_rag.ingestion.semantic_source_analysis import (
     analyze_native_document_structure,
 )
+from offline_rag.ingestion.source_evidence import source_identity_for_parsed
 from offline_rag.ingestion.source_native_navigation import (
     NavigationSourceBindingV1,
     build_source_native_navigation_projection,
