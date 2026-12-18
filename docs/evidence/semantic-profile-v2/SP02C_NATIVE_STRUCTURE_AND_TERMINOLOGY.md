@@ -490,3 +490,47 @@ isolated qualification server and browser were shut down after verification.
 No retrieval or generation ran, and no production activation, workspace
 mutation, Knowledge Memory capture, Gold Lab operation, merge, or release
 occurred. Independent SOL review remains pending.
+
+## PF-BETA-R2 independent-review corrections (2026-12-18)
+
+The bounded successor closes the three remaining PF-BETA review edge cases:
+
+- Optional capture now isolates failures while enumerating conversion warnings
+  after the canonical parsed document has been constructed. A fault-injected
+  parser test exercises the real parser boundary through `run_ingestion`: the
+  optional path succeeds with one conversion and an explicit capture failure,
+  while required capture fails closed. Neither path publishes a sidecar or
+  receipt for the invalid capture; ordinary parser and source-identity failures
+  remain outside this telemetry-only exception boundary.
+- Companion completeness is determined from verified bindings for desired
+  capture-relevant documents, not success-like status strings. Mixed outcomes
+  remain partial when a desired document lacks a verified selected binding,
+  including `existing_binding_retained`, `reused`, and
+  `not_captured_reused_parse`. The positive retained-binding control still
+  reports available, and no state sidecar is implicitly enrolled.
+- Native-only numbered headings apply the document-local numbering safeguards.
+  An unassociated `1.1` with no established parent remains unresolved while
+  retaining its physical page; a `1.0` decimal root remains valid when that
+  convention is corroborated by the same document.
+
+The focused enrollment, source-inspection, ingestion, and navigation suites pass
+**61 tests**. Ruff lint, Ruff formatting checks on the six changed Python files,
+and `git diff --check` pass.
+
+The matched backend command and assets were held constant against exact starting
+candidate `cf1ab90e22ceed5f9a702f3f9d993a0ef8caf02d`: Python 3.14.5, pytest
+9.1.1, the project environment, matching tokenizer and Docling test assets, and
+the same built frontend asset. The two Torch-dependent collection modules were
+excluded equally. The starting candidate records **2,497 passed, 90 failed,
+29 skipped** (2,616 cases); the successor records **2,504 passed, 90 failed,
+29 skipped** (2,623 cases). All 90 failed node IDs and all 29 skipped node IDs
+match exactly; the seven added regression cases pass. This is not an absolute
+backend-suite pass and does not resolve the inherited failures.
+
+Demo A/B artifacts, the prior synthetic browser walkthrough, protected
+experiments, and the R1 verification manifest remain unchanged. The browser
+walkthrough was not repeated because this corrective changes no UI and the
+existing integrated capture evidence remains applicable. No model inference,
+source publication, retrieval, reindexing, production activation, workspace
+mutation, Knowledge Memory change, Gold Lab operation, merge, or release was
+performed. Independent SOL review remains pending.

@@ -786,3 +786,91 @@ def test_flat_native_observation_preserves_unresolved_numbered_ancestry() -> Non
     assert child.parent_status == "unresolved"
     assert child.parent_basis == "unresolved"
     assert child.parent_section_id is None
+
+
+def test_native_only_numbered_heading_preserves_unresolved_parent_and_page() -> None:
+    parsed = _parsed([("Unnumbered parsed heading", 2, ["Unnumbered parsed heading"])])
+    sidecar_id = "docstruct_" + "f" * 64
+    binding = _binding(parsed).model_copy(
+        update={
+            "native_structure_sidecar_id": sidecar_id,
+            "native_structure_sidecar_sha256": "a" * 64,
+        }
+    )
+
+    projection = build_source_native_navigation_projection(
+        source_binding=binding,
+        parsed=parsed,
+        page_count=20,
+        outline_entries=(),
+        native_headings=(
+            NativeHeadingObservation(
+                native_ref="#/texts/4",
+                text="1.1 Native-only child",
+                level=1,
+                physical_pages=(4,),
+                native_parent_ref=None,
+                ancestor_heading_refs=(),
+                source_block_id=None,
+            ),
+        ),
+        native_structure_sidecar_id=sidecar_id,
+    )
+
+    child = next(
+        item for item in projection.sections if item.label == "Native-only child"
+    )
+    assert child.origin == "native_heading"
+    assert child.section_number == "1.1"
+    assert child.heading_binding_status == "not_applicable"
+    assert child.parent_status == "unresolved"
+    assert child.parent_basis == "unresolved"
+    assert child.parent_section_id is None
+    assert child.physical_page_number == 4
+    assert projection.hierarchy_status == "partial"
+
+
+def test_native_only_corroborated_decimal_root_remains_a_root() -> None:
+    parsed = _parsed(
+        [
+            ("1.0 OVERVIEW", 1, ["1.0 OVERVIEW"]),
+            ("1.1 BASIC PRINCIPLE", 2, ["1.0 OVERVIEW", "1.1 BASIC PRINCIPLE"]),
+        ]
+    )
+    sidecar_id = "docstruct_" + "f" * 64
+    binding = _binding(parsed).model_copy(
+        update={
+            "native_structure_sidecar_id": sidecar_id,
+            "native_structure_sidecar_sha256": "a" * 64,
+        }
+    )
+
+    projection = build_source_native_navigation_projection(
+        source_binding=binding,
+        parsed=parsed,
+        page_count=20,
+        outline_entries=(),
+        native_headings=(
+            NativeHeadingObservation(
+                native_ref="#/texts/7",
+                text="1.0 Native decimal root",
+                level=1,
+                physical_pages=(3,),
+                native_parent_ref=None,
+                ancestor_heading_refs=(),
+                source_block_id=None,
+            ),
+        ),
+        native_structure_sidecar_id=sidecar_id,
+    )
+
+    root = next(
+        item
+        for item in projection.sections
+        if item.origin == "native_heading" and item.label == "Native decimal root"
+    )
+    assert root.section_number == "1.0"
+    assert root.parent_status == "root"
+    assert root.parent_basis == "root"
+    assert root.parent_section_id is None
+    assert root.physical_page_number == 3

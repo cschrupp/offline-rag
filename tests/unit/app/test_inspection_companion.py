@@ -99,8 +99,19 @@ def test_companion_rejects_incomplete_import_provenance() -> None:
         )
 
 
-def test_mixed_native_capture_outcomes_publish_partial_companion(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize(
+    "unbound_status",
+    [
+        "failed_optional_capture",
+        "not_captured_reused_parse",
+        "existing_binding_retained",
+        "reused",
+    ],
+)
+def test_unverified_capture_outcome_keeps_mixed_companion_partial(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    unbound_status: str,
 ) -> None:
     settings = _settings(tmp_path)
     good_source = SimpleNamespace(
@@ -140,11 +151,14 @@ def test_mixed_native_capture_outcomes_publish_partial_companion(
         lambda *_args, **_kwargs: good_binding,
     )
 
+    saved_companions = []
+
     class FakeCompanionStore:
         def __init__(self, _settings):
             pass
 
-        def save(self, _companion):
+        def save(self, companion):
+            saved_companions.append(companion)
             return "art_" + "a" * 64
 
     monkeypatch.setattr(
@@ -159,7 +173,7 @@ def test_mixed_native_capture_outcomes_publish_partial_companion(
             ),
             SimpleNamespace(
                 document_id="doc_failed",
-                metadata={"native_structure_capture_status": "failed_optional_capture"},
+                metadata={"native_structure_capture_status": unbound_status},
             ),
         ]
     )
@@ -179,6 +193,10 @@ def test_mixed_native_capture_outcomes_publish_partial_companion(
     assert result.inspection_companion_id is not None
     assert result.status == "partial"
     assert result.reason == "some_native_bindings_unavailable"
+    assert len(saved_companions) == 1
+    assert [item.workspace_source_id for item in saved_companions[0].sources] == [
+        good_source.source_id
+    ]
 
 
 def test_reused_parse_is_available_when_verified_prior_binding_is_retained(

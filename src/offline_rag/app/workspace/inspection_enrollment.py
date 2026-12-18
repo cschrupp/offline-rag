@@ -359,11 +359,6 @@ def prepare_inspection_companion_for_publication(
         for item in ingestion_report.files
         if item.metadata.get("native_structure_capture_status") is not None
     ]
-    successful_capture_statuses = {
-        "captured",
-        "reused",
-        "existing_binding_retained",
-    }
     if previous_record.inspection_companion_id is not None:
         try:
             previous_companion, _ = InspectionCompanionStore(settings).load(
@@ -420,8 +415,6 @@ def prepare_inspection_companion_for_publication(
 
     for document_id, status in capture_outcomes:
         if document_id is not None and document_id not in desired_by_document:
-            continue
-        if status in successful_capture_statuses:
             continue
         if document_id is None or document_id not in represented_document_ids:
             incomplete = True

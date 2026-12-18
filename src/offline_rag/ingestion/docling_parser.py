@@ -598,34 +598,30 @@ class DoclingPdfParser:
             if capture_native_structure
             else 0
         )
-        try:
-            errors = (
-                (getattr(result, "errors", ()) or ())
-                if capture_native_structure
-                else ()
-            )
-        except (
-            AttributeError,
-            IndexError,
-            KeyError,
-            OSError,
-            RuntimeError,
-            TypeError,
-            ValueError,
-        ):
-            errors = ()
-            capture_failure_class = "conversion_telemetry_unavailable"
         warning_classes: dict[str, int] = {}
-        for error in errors:
-            class_name = type(error).__name__[:80]
-            warning_classes[class_name] = warning_classes.get(class_name, 0) + 1
+        warning_count = 0
+        if capture_native_structure:
+            try:
+                for error in getattr(result, "errors", ()) or ():
+                    warning_count += 1
+                    class_name = type(error).__name__[:80]
+                    warning_classes[class_name] = warning_classes.get(class_name, 0) + 1
+            except Exception:  # noqa: BLE001 - telemetry is optional after parsing.
+                # Conversion telemetry is supplementary. Once the canonical
+                # ParsedDocument exists, a broken telemetry iterator must not
+                # discard it or trigger a second conversion.
+                warning_count = 0
+                warning_classes = {}
+                capture_failure_class = (
+                    capture_failure_class or "conversion_telemetry_unavailable"
+                )
         telemetry = DoclingNativeStructureCaptureTelemetry(
             stage_durations_ms={
                 "converter_initialization": initialization_ms,
                 "docling_conversion": conversion_ms if capture_native_structure else 0,
                 "parsed_block_projection": projection_ms,
             },
-            conversion_warning_count=len(errors),
+            conversion_warning_count=warning_count,
             conversion_warning_classes=warning_classes,
             table_markdown_fallback_count=table_markdown_fallback_count,
             unsupported_label_count=unsupported_label_count,

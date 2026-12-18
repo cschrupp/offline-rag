@@ -1139,6 +1139,18 @@ def build_source_native_navigation_projection(
         else:
             binding_status = "unique_exact"
             represented.add(block.id)
+        decimal_root = (
+            number is not None
+            and len(number.split(".")) == 2
+            and number.split(".")[1] == "0"
+            and number.split(".")[0] in decimal_root_prefixes
+        )
+        numbered_parent_missing = bool(_number_parent_candidates(number)) and not (
+            decimal_root
+        )
+        parent_unresolved = (
+            bool(heading.ancestor_heading_refs) or numbered_parent_missing
+        )
         native_section_by_ref[heading.native_ref] = section_id
         native_sections.append(
             NavigationSectionV2(
@@ -1148,12 +1160,8 @@ def build_source_native_navigation_projection(
                 origin="native_heading",
                 source_observation_ids=[heading.native_ref],
                 parent_section_id=None,
-                parent_status=(
-                    "unresolved" if heading.ancestor_heading_refs else "root"
-                ),
-                parent_basis=(
-                    "unresolved" if heading.ancestor_heading_refs else "root"
-                ),
+                parent_status="unresolved" if parent_unresolved else "root",
+                parent_basis="unresolved" if parent_unresolved else "root",
                 child_section_ids=[],
                 physical_page_number=(
                     heading.physical_pages[0]

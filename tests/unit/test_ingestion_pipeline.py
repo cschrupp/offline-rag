@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import hashlib
+import sys
 from datetime import UTC, datetime
 from pathlib import Path
+from types import ModuleType, SimpleNamespace
 
 import pytest
 
@@ -603,3 +605,174 @@ def test_optional_native_capture_failure_preserves_one_canonical_conversion(
         (settings.paths.processed / f"{result.parsed_artifact_id}.json").read_bytes()
     )
     assert persisted.blocks[0].text.startswith("Canonical parsed content")
+
+
+@pytest.mark.parametrize(
+    ("required_capture", "expected_status"),
+    [
+        (False, IngestionStatus.SUCCESS),
+        (True, IngestionStatus.FAILED),
+    ],
+)
+def test_docling_telemetry_iteration_failure_is_capture_only(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    required_capture: bool,
+    expected_status: IngestionStatus,
+) -> None:
+    from enum import Enum
+
+    from offline_rag.ingestion import docling_parser, docling_structure, pipeline
+
+    class ConversionStatus(Enum):
+        SUCCESS = "success"
+        FAILURE = "failure"
+
+    class ConversionError(Exception):
+        pass
+
+    labels = SimpleNamespace(
+        TITLE="title",
+        SECTION_HEADER="section_header",
+        LIST_ITEM="list_item",
+        CODE="code",
+        TABLE="table",
+        TEXT="text",
+        PARAGRAPH="paragraph",
+        CAPTION="caption",
+        FOOTNOTE="footnote",
+        PAGE_HEADER="page_header",
+        PAGE_FOOTER="page_footer",
+    )
+
+    class TextItem:
+        label = labels.TEXT
+        text = "Canonical parsed paragraph remains available after telemetry failure."
+        prov = ()
+        self_ref = "#/texts/0"
+
+    class BrokenWarningCollection:
+        def __bool__(self):
+            return True
+
+        def __iter__(self):
+            yield RuntimeError("fixture warning")
+            raise RuntimeError("telemetry enumeration failed")
+
+    class FakeDoclingDocument:
+        def iterate_items(self):
+            return iter(((TextItem(), 0),))
+
+    class FakeConverter:
+        calls = 0
+
+        def convert(self, _path):
+            self.calls += 1
+            return SimpleNamespace(
+                status=ConversionStatus.SUCCESS,
+                document=FakeDoclingDocument(),
+                errors=BrokenWarningCollection(),
+            )
+
+    fake_packages = {
+        "docling": ModuleType("docling"),
+        "docling.datamodel": ModuleType("docling.datamodel"),
+        "docling.datamodel.base_models": ModuleType("docling.datamodel.base_models"),
+        "docling.exceptions": ModuleType("docling.exceptions"),
+        "docling_core": ModuleType("docling_core"),
+        "docling_core.types": ModuleType("docling_core.types"),
+        "docling_core.types.doc": ModuleType("docling_core.types.doc"),
+    }
+    for package_name in (
+        "docling",
+        "docling.datamodel",
+        "docling_core",
+        "docling_core.types",
+    ):
+        fake_packages[package_name].__path__ = []
+    fake_packages["docling.datamodel.base_models"].ConversionStatus = ConversionStatus
+    fake_packages["docling.exceptions"].ConversionError = ConversionError
+    fake_packages["docling_core.types.doc"].DocItemLabel = labels
+    fake_packages["docling_core.types.doc"].TextItem = TextItem
+    fake_packages["docling_core.types.doc"].TableItem = type("TableItem", (), {})
+    for module_name, module in fake_packages.items():
+        monkeypatch.setitem(sys.modules, module_name, module)
+
+    docs = tmp_path / "docs"
+    docs.mkdir()
+    pdf = docs / "telemetry-failure.pdf"
+    pdf.write_bytes(b"%PDF synthetic telemetry failure")
+    settings = _settings(tmp_path)
+    parser = DoclingPdfParser(artifacts_path=settings.paths.docling_artifacts)
+    converter = FakeConverter()
+    parse_config = "f" * 64
+    parser_stack = {
+        "backend_identity": "docling-test-backend",
+        "docling_version": "2.test",
+        "docling_core_version": "2.test",
+        "docling_parse_version": "7.test",
+        "ocr_enabled": False,
+    }
+    monkeypatch.setattr(
+        DoclingPdfParser, "_converter_instance", lambda _self: converter
+    )
+    monkeypatch.setattr(
+        DoclingPdfParser, "parser_stack_provenance", lambda _self: parser_stack
+    )
+    monkeypatch.setattr(
+        DoclingPdfParser, "parse_config_hash", lambda _self: parse_config
+    )
+    monkeypatch.setattr(
+        docling_parser, "require_docling_artifacts", lambda _path: tmp_path
+    )
+    monkeypatch.setattr(
+        docling_structure, "fingerprint_docling_artifacts", lambda _root: {}
+    )
+    monkeypatch.setattr(
+        pipeline,
+        "_parser_for_media",
+        lambda _media_type, _settings: (
+            DoclingPdfParser.name,
+            DoclingPdfParser.version,
+            parser,
+            False,
+        ),
+    )
+
+    report = run_ingestion(
+        settings=settings,
+        inputs=[pdf],
+        corpus_name="telemetry-failure",
+        capture_docling_native_structure=required_capture,
+        capture_native_structure_during_fresh_pdf_conversion=not required_capture,
+    )
+
+    assert report.status is expected_status
+    assert converter.calls == 1
+    state_path = settings.paths.corpora / "telemetry-failure" / "state.json"
+    if required_capture:
+        assert not state_path.exists()
+        assert report.files[0].status is FileIngestionStatus.FAILED
+    else:
+        assert state_path.exists()
+        assert report.files_parsed == 1
+        assert report.files[0].metadata["native_structure_capture_status"] == (
+            "failed_optional_capture"
+        )
+        assert (
+            report.files[0].metadata["native_structure_capture_failure_class"]
+            == "conversion_telemetry_unavailable"
+        )
+        state = load_corpus_state(state_path)
+        source_entry = next(iter(state.sources.values()))
+        assert source_entry.native_structure_sidecar_id is None
+        assert source_entry.native_capture_receipt_id is None
+        persisted = ParsedDocument.model_validate_json(
+            (
+                settings.paths.processed / f"{source_entry.parsed_artifact_id}.json"
+            ).read_bytes()
+        )
+        assert persisted.blocks[0].text.startswith("Canonical parsed paragraph")
+
+    assert not list(settings.paths.processed.glob("docstruct_*.json"))
+    assert not list(settings.paths.processed.glob("doccap_*.capture.json"))
