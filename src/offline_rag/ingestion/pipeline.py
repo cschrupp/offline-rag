@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -38,8 +39,12 @@ from offline_rag.ingestion.discovery import (
     discover_sources,
     validate_corpus_name,
 )
-from offline_rag.ingestion.docling_parser import DoclingPdfParser
+from offline_rag.ingestion.docling_parser import (
+    DoclingNativeStructureCaptureError,
+    DoclingPdfParser,
+)
 from offline_rag.ingestion.markdown_parser import MarkdownParser
+from offline_rag.ingestion.native_capture import retain_native_capture
 from offline_rag.ingestion.persistence import (
     corpus_state_path,
     load_corpus_state,
@@ -190,6 +195,8 @@ def run_ingestion(
     published_empty_parses: Mapping[str, PublishedEmptyParse] | None = None,
     on_progress: ProgressReporter | None = None,
     on_document_phase: ObservabilityReporter | None = None,
+    capture_docling_native_structure: bool = False,
+    capture_native_structure_during_fresh_pdf_conversion: bool = False,
 ) -> IngestionReport:
     started = datetime.now(tz=UTC)
     run_id = new_execution_id(prefix="ingest")
@@ -263,9 +270,7 @@ def run_ingestion(
                 if trusted_identities is not None:
                     identity = trusted_identities.get(source.source_path)
                     if not isinstance(identity, SourceIdentity):
-                        raise InternalIngestionError(
-                            "trusted source identity missing"
-                        )
+                        raise InternalIngestionError("trusted source identity missing")
                     doc_id = identity.document_id
                     content_hash = identity.content_hash
                     if (
@@ -314,11 +319,23 @@ def run_ingestion(
                 )
             artifact_id = parsed_artifact_id(doc_id, cfg_hash)
 
+            prior_source_entry = previous_sources.get(source.source_path)
             reused = try_load_reusable_artifact(
                 settings.paths.processed,
                 artifact_id,
                 expected_document_id=doc_id,
                 expected_parse_config_hash=cfg_hash,
+                expected_digest=(
+                    prior_source_entry.processed_artifact_hash
+                    if (
+                        capture_docling_native_structure
+                        or capture_native_structure_during_fresh_pdf_conversion
+                    )
+                    and isinstance(parser, DoclingPdfParser)
+                    and prior_source_entry is not None
+                    and prior_source_entry.parsed_artifact_id == artifact_id
+                    else None
+                ),
             )
             published_empty = (published_empty_parses or {}).get(doc_id)
             if published_empty is not None and (
@@ -333,7 +350,12 @@ def run_ingestion(
                     for warning in reused[0].warnings
                 )
             ):
-                raise DocumentIngestionError("published non-searchable artifact failed verification")
+                raise DocumentIngestionError(
+                    "published non-searchable artifact failed verification"
+                )
+            native_capture_result = None
+            native_capture_failure_class: str | None = None
+            parsed_persistence_ms = 0
             if reused is not None:
                 parsed, artifact_hash = reused
                 if published_empty is None:
@@ -343,11 +365,38 @@ def run_ingestion(
             else:
                 try:
                     if isinstance(parser, DoclingPdfParser):
-                        parsed = parser.parse(
-                            source.absolute_path,
-                            document_id=doc_id,
-                            content_hash=content_hash,
-                        )
+                        if capture_docling_native_structure or (
+                            capture_native_structure_during_fresh_pdf_conversion
+                            and reused is None
+                        ):
+                            try:
+                                native_capture_result = (
+                                    parser.parse_with_native_structure(
+                                        source.absolute_path,
+                                        document_id=doc_id,
+                                        content_hash=content_hash,
+                                    )
+                                )
+                                parsed = native_capture_result.parsed_document
+                            except DoclingNativeStructureCaptureError as exc:
+                                if capture_docling_native_structure:
+                                    raise
+                                native_capture_failure_class = exc.failure_class
+                                parsed = (
+                                    exc.parsed_document
+                                    if exc.parsed_document is not None
+                                    else parser.parse(
+                                        source.absolute_path,
+                                        document_id=doc_id,
+                                        content_hash=content_hash,
+                                    )
+                                )
+                        else:
+                            parsed = parser.parse(
+                                source.absolute_path,
+                                document_id=doc_id,
+                                content_hash=content_hash,
+                            )
                     else:
                         try:
                             source_bytes = source.absolute_path.read_bytes()
@@ -378,9 +427,15 @@ def run_ingestion(
                 )
                 _reject_empty_ocr_required_pdf(parsed)
                 try:
+                    if native_capture_result is not None:
+                        persistence_started = time.perf_counter()
                     _, artifact_hash = write_parsed_document(
                         settings.paths.processed, parsed
                     )
+                    if native_capture_result is not None:
+                        parsed_persistence_ms = max(
+                            0, int((time.perf_counter() - persistence_started) * 1000)
+                        )
                 except Exception as exc:
                     raise InternalIngestionError("artifact persistence failed") from exc
                 status = FileIngestionStatus.PARSED
@@ -392,6 +447,62 @@ def run_ingestion(
                 content_hash=content_hash,
                 artifact_hash=artifact_hash,
             )
+            native_receipt_metadata = None
+            native_capture_status: str | None = None
+            if isinstance(parser, DoclingPdfParser):
+                fresh_capture_requested = (
+                    capture_native_structure_during_fresh_pdf_conversion
+                    and reused is None
+                )
+                capture_enabled = (
+                    capture_docling_native_structure or fresh_capture_requested
+                )
+                try:
+                    if fresh_capture_requested and native_capture_failure_class:
+                        # The native-only preflight failed before conversion, or
+                        # capture validation failed after producing `parsed`.
+                        # Carry any previous binding, but never retry conversion.
+                        entry, _ = retain_native_capture(
+                            settings.paths.processed,
+                            source.absolute_path,
+                            parser,
+                            parsed,
+                            entry,
+                            prior_source_entry,
+                            enabled=False,
+                            result=None,
+                            persistence_ms=parsed_persistence_ms,
+                        )
+                        native_capture_status = "failed_optional_capture"
+                    else:
+                        entry, native_receipt_metadata = retain_native_capture(
+                            settings.paths.processed,
+                            source.absolute_path,
+                            parser,
+                            parsed,
+                            entry,
+                            prior_source_entry,
+                            enabled=capture_enabled,
+                            result=native_capture_result,
+                            persistence_ms=parsed_persistence_ms,
+                        )
+                        if native_receipt_metadata is not None:
+                            native_capture_status = str(
+                                native_receipt_metadata.get("status", "unknown")
+                            )
+                        elif entry.native_structure_sidecar_id is not None:
+                            native_capture_status = "existing_binding_retained"
+                        elif capture_native_structure_during_fresh_pdf_conversion:
+                            native_capture_status = "not_captured_reused_parse"
+                        elif capture_docling_native_structure:
+                            native_capture_status = "unavailable"
+                except Exception as exc:
+                    if fresh_capture_requested and not capture_docling_native_structure:
+                        native_capture_status = "failed_optional_capture"
+                    else:
+                        raise InternalIngestionError(
+                            "native structure capture custody failed"
+                        ) from exc
             prior = previous_sources.get(source.source_path)
             if prior is None:
                 # New path; may still be content reuse.
@@ -431,6 +542,27 @@ def run_ingestion(
                     warnings=parsed.warnings,
                     duration_ms=duration,
                     processed_artifact=entry.processed_artifact,
+                    metadata={
+                        **(
+                            {"native_structure_capture_status": native_capture_status}
+                            if native_capture_status is not None
+                            else {}
+                        ),
+                        **(
+                            {
+                                "native_structure_capture_failure_class": (
+                                    native_capture_failure_class
+                                )
+                            }
+                            if native_capture_failure_class is not None
+                            else {}
+                        ),
+                        **(
+                            {"native_structure_capture": native_receipt_metadata}
+                            if native_receipt_metadata is not None
+                            else {}
+                        ),
+                    },
                 )
             )
             report_document_phase(
@@ -545,7 +677,9 @@ def run_ingestion(
             files_added=added,
             files_updated=updated,
             files_unchanged=unchanged,
-            files_failed=sum(1 for item in file_results if item.status == FileIngestionStatus.FAILED),
+            files_failed=sum(
+                1 for item in file_results if item.status == FileIngestionStatus.FAILED
+            ),
             files_warned=warned,
             blocks_total=blocks_total,
             unsupported_files_skipped=skipped,
@@ -596,7 +730,9 @@ def run_ingestion(
                     "parse_config_hash": entry.parse_config_hash,
                     "processed_artifact_hash": entry.processed_artifact_hash,
                 }
-                for entry in sorted(candidate_sources.values(), key=lambda e: e.document_id)
+                for entry in sorted(
+                    candidate_sources.values(), key=lambda e: e.document_id
+                )
             ],
         }
     )
@@ -636,17 +772,22 @@ def run_ingestion(
         )
         for entry in sorted(candidate_sources.values(), key=lambda e: e.source_path)
     ]
-    size_by_path = {item.source_path: item.absolute_path.stat().st_size for item in discovered}
+    size_by_path = {
+        item.source_path: item.absolute_path.stat().st_size for item in discovered
+    }
     prior_sizes: dict[str, int] = {}
     if previous is not None:
         try:
             from offline_rag.ingestion.persistence import load_corpus_manifest
 
-            prior_manifest_path = settings.paths.manifests / Path(previous.current_manifest).name
+            prior_manifest_path = (
+                settings.paths.manifests / Path(previous.current_manifest).name
+            )
             if prior_manifest_path.exists():
                 prior_manifest = load_corpus_manifest(prior_manifest_path)
                 prior_sizes = {
-                    doc.source_path: doc.source_size_bytes for doc in prior_manifest.documents
+                    doc.source_path: doc.source_size_bytes
+                    for doc in prior_manifest.documents
                 }
         except (OSError, ValueError, TypeError):
             prior_sizes = {}
@@ -698,8 +839,18 @@ def run_ingestion(
 
     status = IngestionStatus.SUCCESS
     if previous is not None and _states_equivalent(
-        previous.model_copy(update={"updated_at": previous.updated_at, "created_at": previous.created_at}),
-        new_state.model_copy(update={"updated_at": previous.updated_at, "created_at": previous.created_at}),
+        previous.model_copy(
+            update={
+                "updated_at": previous.updated_at,
+                "created_at": previous.created_at,
+            }
+        ),
+        new_state.model_copy(
+            update={
+                "updated_at": previous.updated_at,
+                "created_at": previous.created_at,
+            }
+        ),
     ):
         status = IngestionStatus.NO_OP
     else:
@@ -710,7 +861,9 @@ def run_ingestion(
         ):
             status = IngestionStatus.NO_OP
         else:
-            write_corpus_state(corpus_state_path(settings.paths.corpora, name), new_state)
+            write_corpus_state(
+                corpus_state_path(settings.paths.corpora, name), new_state
+            )
 
     return IngestionReport(
         run_id=run_id,

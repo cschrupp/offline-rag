@@ -45,6 +45,13 @@ class ManagedOperationKind(StrEnum):
     GOLD_LAB_BASELINE_BOOTSTRAP = "gold_lab_baseline_bootstrap"
 
 
+class ManagedNativeStructureCapturePolicy(StrEnum):
+    """Optional supplementary capture policy for managed ingestion."""
+
+    DISABLED = "disabled"
+    FRESH_PDF_CONVERSION = "fresh_pdf_conversion"
+
+
 class ManagedOperationStatus(StrEnum):
     PENDING = "pending"
     PREPARING = "preparing"
@@ -473,9 +480,16 @@ class WorkspaceRecord(BaseModel):
     created_at: datetime
     updated_at: datetime
     sources: list[SourceVersionRecord] = Field(default_factory=list)
+    inspection_companion_id: str | None = None
+    inspection_companion_snapshot_id: str | None = None
 
     @field_validator(
-        "workspace_id", "backing_corpus_name", "current_snapshot_id", mode="before"
+        "workspace_id",
+        "backing_corpus_name",
+        "current_snapshot_id",
+        "inspection_companion_id",
+        "inspection_companion_snapshot_id",
+        mode="before",
     )
     @classmethod
     def _safe_ids(cls, value: object) -> object:
@@ -490,6 +504,16 @@ class WorkspaceRecord(BaseModel):
 
     @model_validator(mode="after")
     def _enforce_status_invariants(self) -> WorkspaceRecord:
+        if (self.inspection_companion_id is None) != (
+            self.inspection_companion_snapshot_id is None
+        ):
+            raise ValueError(
+                "inspection companion identity and snapshot must be paired"
+            )
+        if self.inspection_companion_snapshot_id is not None and (
+            self.inspection_companion_snapshot_id != self.current_snapshot_id
+        ):
+            raise ValueError("inspection companion must bind the current snapshot")
         active_sources = [s for s in self.sources if s.active]
         if self.status is WorkspaceStatus.EMPTY:
             if self.sources:
@@ -602,6 +626,19 @@ class ManagedOperationResult(BaseModel):
     workspace_revision: WorkspaceRevision = Field(ge=1)
     workspace_status: WorkspaceStatus
     snapshot_id: str | None = None
+    inspection_companion_id: str | None = None
+    inspection_companion_status: (
+        Literal["available", "partial", "unavailable", "failed"] | None
+    ) = None
+    inspection_companion_reason: (
+        Literal[
+            "native_capture_failed",
+            "some_native_bindings_unavailable",
+            "no_verified_native_binding",
+            "companion_preparation_failed",
+        ]
+        | None
+    ) = None
     source_id: str | None = None
     source_ids: list[str] | None = None
     source_version: int | None = Field(default=None, ge=1)
@@ -621,6 +658,7 @@ class ManagedOperationResult(BaseModel):
 
     @field_validator(
         "snapshot_id",
+        "inspection_companion_id",
         "source_id",
         "content_hash",
         "document_id",

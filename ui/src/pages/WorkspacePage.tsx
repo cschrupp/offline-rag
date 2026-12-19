@@ -145,11 +145,16 @@ import {
 
 type PendingPhase = "idle" | "uploading" | "operation" | "terminal_error";
 
+function isPdfUpload(file: File): boolean {
+  return file.type === "application/pdf" || /\.pdf$/i.test(file.name);
+}
+
 /** Frozen Add Sources submission — never rebuilt from live workspace on retry. */
 export type AddSourcesIntent = {
   workspaceId: string;
   expectedRevision: number;
   files: File[];
+  nativeStructureCapturePolicy: "disabled" | "fresh_pdf_conversion";
   fingerprint: string;
   idempotencyKey: string;
 };
@@ -253,6 +258,8 @@ export function WorkspacePage() {
   /** After cancel: block Add until workspace/source refetch settles. */
   const [addCancelReconciling, setAddCancelReconciling] = useState(false);
   const [addFileInputKey, setAddFileInputKey] = useState(0);
+  const [captureNativeStructureOnFreshPdf, setCaptureNativeStructureOnFreshPdf] =
+    useState(false);
   const addUploadAbortRef = useRef<AbortController | null>(null);
   const [editWorkspaceOpen, setEditWorkspaceOpen] = useState(false);
 
@@ -262,6 +269,8 @@ export function WorkspacePage() {
 
   const [replaceTarget, setReplaceTarget] = useState<Source | null>(null);
   const [replaceFile, setReplaceFile] = useState<File | null>(null);
+  const [captureNativeStructureOnReplace, setCaptureNativeStructureOnReplace] =
+    useState(false);
   const [replaceError, setReplaceError] = useState<string | null>(null);
 
   const [removeTarget, setRemoveTarget] = useState<Source | null>(null);
@@ -628,6 +637,7 @@ export function WorkspacePage() {
     addIntent.current.reset();
     clearAddUploadTransport();
     setSelectedFiles([]);
+    setCaptureNativeStructureOnFreshPdf(false);
     setAddFileInputKey((key) => key + 1);
     setAddError(null);
     setAddOpen(false);
@@ -649,6 +659,7 @@ export function WorkspacePage() {
           files: intent.files,
           revision: intent.expectedRevision,
           idempotencyKey: intent.idempotencyKey,
+          nativeStructureCapturePolicy: intent.nativeStructureCapturePolicy,
           signal: controller.signal,
         });
       } finally {
@@ -660,6 +671,7 @@ export function WorkspacePage() {
     onSuccess: (operation) => {
       beginOperation(operation, "Add sources");
       setSelectedFiles([]);
+      setCaptureNativeStructureOnFreshPdf(false);
       setAddOpen(false);
       setAddSourcesIntent(null);
       setAddAmbiguous(false);
@@ -795,6 +807,9 @@ export function WorkspacePage() {
           sourceId: replaceTarget.source_id,
           revision: workspace.revision,
           file: replaceFile,
+          nativeStructureCapturePolicy: captureNativeStructureOnReplace
+            ? "fresh_pdf_conversion"
+            : "disabled",
         }),
       );
       return replaceSource({
@@ -803,12 +818,16 @@ export function WorkspacePage() {
         file: replaceFile,
         revision: workspace.revision,
         idempotencyKey: key,
+        nativeStructureCapturePolicy: captureNativeStructureOnReplace
+          ? "fresh_pdf_conversion"
+          : "disabled",
       });
     },
     onSuccess: (operation) => {
       beginOperation(operation, "Replace source");
       setReplaceTarget(null);
       setReplaceFile(null);
+      setCaptureNativeStructureOnReplace(false);
       replaceIntent.current.reset();
     },
     onError: (error) => {
@@ -1152,12 +1171,20 @@ export function WorkspacePage() {
       workspaceId,
       revision: workspace.revision,
       files: selectedFiles,
+      nativeStructureCapturePolicy:
+        captureNativeStructureOnFreshPdf && selectedFiles.some(isPdfUpload)
+        ? "fresh_pdf_conversion"
+        : "disabled",
     });
     const idempotencyKey = addIntent.current.prepare(fingerprint);
     const intent: AddSourcesIntent = {
       workspaceId,
       expectedRevision: workspace.revision,
       files: selectedFiles,
+      nativeStructureCapturePolicy:
+        captureNativeStructureOnFreshPdf && selectedFiles.some(isPdfUpload)
+        ? "fresh_pdf_conversion"
+        : "disabled",
       fingerprint,
       idempotencyKey,
     };
@@ -1402,6 +1429,7 @@ export function WorkspacePage() {
           setAddOpen(true);
           setAddError(null);
           setSelectedFiles([]);
+          setCaptureNativeStructureOnFreshPdf(false);
           addIntent.current = IntentHandle.newIntent();
         });
       }}
@@ -1420,6 +1448,7 @@ export function WorkspacePage() {
         closeSourcesDrawerThen(() => {
           setReplaceTarget(source);
           setReplaceFile(null);
+          setCaptureNativeStructureOnReplace(false);
           setReplaceError(null);
           replaceIntent.current = IntentHandle.newIntent();
         });
@@ -1897,6 +1926,27 @@ export function WorkspacePage() {
                 : "Maximum file size: determined by the server"}
             </p>
           </div>
+          {displayedFiles.some(isPdfUpload) ? (
+            <div className="field">
+              <label className="row" htmlFor="add-native-structure-capture">
+                <input
+                  id="add-native-structure-capture"
+                  type="checkbox"
+                  checked={captureNativeStructureOnFreshPdf}
+                  disabled={Boolean(addSourcesIntent) || addMutation.isPending}
+                  onChange={(event) =>
+                    setCaptureNativeStructureOnFreshPdf(event.target.checked)
+                  }
+                />
+                Capture native structure during fresh PDF conversion
+              </label>
+              <p className="muted">
+                Optional. This captures source tables and headings during the
+                normal conversion of a new PDF. A previously parsed PDF will
+                not be converted again.
+              </p>
+            </div>
+          ) : null}
           {displayedFiles.length > 0 ? (
             <>
               <div className="row" style={{ justifyContent: "space-between" }}>
@@ -1912,6 +1962,7 @@ export function WorkspacePage() {
                     type="button"
                     onClick={() => {
                       setSelectedFiles([]);
+                      setCaptureNativeStructureOnFreshPdf(false);
                       setAddError(null);
                       addIntent.current.reset();
                       setAddFileInputKey((key) => key + 1);
@@ -1939,6 +1990,14 @@ export function WorkspacePage() {
                               setSelectedFiles((current) =>
                                 current.filter((_, itemIndex) => itemIndex !== index),
                               );
+                              if (
+                                !displayedFiles.some(
+                                  (file, itemIndex) =>
+                                    itemIndex !== index && isPdfUpload(file),
+                                )
+                              ) {
+                                setCaptureNativeStructureOnFreshPdf(false);
+                              }
                               setAddError(null);
                               addIntent.current.reset();
                               setAddFileInputKey((key) => key + 1);
@@ -2103,7 +2162,11 @@ export function WorkspacePage() {
             : undefined
         }
         busy={replaceMutation.isPending}
-        onClose={() => setReplaceTarget(null)}
+        onClose={() => {
+          setReplaceTarget(null);
+          setReplaceFile(null);
+          setCaptureNativeStructureOnReplace(false);
+        }}
       >
         <form
           className="stack"
@@ -2153,7 +2216,11 @@ export function WorkspacePage() {
               id="replace-file"
               type="file"
               onChange={(event) => {
-                setReplaceFile(event.target.files?.[0] ?? null);
+                const selected = event.target.files?.[0] ?? null;
+                setReplaceFile(selected);
+                if (!selected || !isPdfUpload(selected)) {
+                  setCaptureNativeStructureOnReplace(false);
+                }
                 setReplaceError(null);
               }}
             />
@@ -2164,6 +2231,26 @@ export function WorkspacePage() {
               </p>
             ) : null}
           </div>
+          {replaceFile && isPdfUpload(replaceFile) ? (
+            <div className="field">
+              <label className="row" htmlFor="replace-native-structure-capture">
+                <input
+                  id="replace-native-structure-capture"
+                  type="checkbox"
+                  checked={captureNativeStructureOnReplace}
+                  disabled={replaceMutation.isPending}
+                  onChange={(event) =>
+                    setCaptureNativeStructureOnReplace(event.target.checked)
+                  }
+                />
+                Capture native structure during fresh PDF conversion
+              </label>
+              <p className="muted">
+                Optional. This applies to the replacement PDF&apos;s normal
+                conversion. It does not reconvert other files in this workspace.
+              </p>
+            </div>
+          ) : null}
           {!existingSourceMutationsAllowed ? (
             <p className="muted" role="status">
               {SOURCE_STATE_STALE_MESSAGE}

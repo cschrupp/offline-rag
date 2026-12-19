@@ -144,7 +144,9 @@ def _source_inputs(candidate: _CandidateContext) -> list[Path]:
     return sorted(path for path in candidate.sources_root.iterdir() if path.is_file())
 
 
-def _run_stage(hooks: ProductIngestHooks | None, name: str, fn: Callable[[], object]) -> object:
+def _run_stage(
+    hooks: ProductIngestHooks | None, name: str, fn: Callable[[], object]
+) -> object:
     if hooks is not None and hooks.before_stage is not None:
         hooks.before_stage(name)
     result = fn()
@@ -200,7 +202,9 @@ def build_canonical_snapshot_manifest(
     corpus_state = load_corpus_state(corpus_state_path(corpora, corpus_name))
     chunk_state = load_chunk_state(chunk_state_path(corpora, corpus_name))
     index_state = load_index_state(index_state_path(corpora, corpus_name))
-    lexical_state = load_lexical_index_state(lexical_index_state_path(corpora, corpus_name))
+    lexical_state = load_lexical_index_state(
+        lexical_index_state_path(corpora, corpus_name)
+    )
 
     counter = TiktokenTokenCounter(
         encoding=settings.chunking.tokenizer.encoding,
@@ -235,6 +239,11 @@ def run_product_replace_ingest(
     authorize_workspace_id: str | None = None,
     mutation_kind: object | None = None,
     published_empty_parses: Mapping[str, PublishedEmptyParse] | None = None,
+    capture_native_structure_during_fresh_pdf_conversion: bool = False,
+    on_candidate_ready: Callable[
+        [AppSettings, CanonicalSnapshotManifest, IngestionReport], None
+    ]
+    | None = None,
 ) -> ProductIngestResult:
     """Execute the post-spool full-replace ingest transaction.
 
@@ -284,10 +293,7 @@ def run_product_replace_ingest(
 
     owned_lease: CorpusMutationLease | None = None
     if corpus_lease is not None:
-        if (
-            not corpus_lease.held
-            or corpus_lease.corpus_name != upload.corpus_name
-        ):
+        if not corpus_lease.held or corpus_lease.corpus_name != upload.corpus_name:
             raise AppError(
                 ErrorCode.WORKSPACE_STATE_UNAVAILABLE,
                 details=SafeErrorDetails(
@@ -337,9 +343,7 @@ def run_product_replace_ingest(
         source_names = upload.source_name_by_storage_name()
         progress = hooks.on_progress if hooks is not None else None
         document_phase = hooks.on_document_phase if hooks is not None else None
-        document_activity = (
-            hooks.on_document_activity if hooks is not None else None
-        )
+        document_activity = hooks.on_document_activity if hooks is not None else None
         ingest_report = _gated(
             "ingest",
             lambda: run_ingestion(
@@ -353,6 +357,9 @@ def run_product_replace_ingest(
                 published_empty_parses=published_empty_parses,
                 on_progress=progress,
                 on_document_phase=document_phase,
+                capture_native_structure_during_fresh_pdf_conversion=(
+                    capture_native_structure_during_fresh_pdf_conversion
+                ),
             ),
         )
         assert isinstance(ingest_report, IngestionReport)
@@ -368,9 +375,7 @@ def run_product_replace_ingest(
                 ErrorCode.INGEST_FAILED,
                 details=SafeErrorDetails(reason="replace_set_mismatch"),
             )
-        doc_ids = [
-            entry.document_id for entry in corpus_state.sources.values()
-        ]
+        doc_ids = [entry.document_id for entry in corpus_state.sources.values()]
         if len(doc_ids) != len(set(doc_ids)):
             raise document_identity_conflict_error()
 
@@ -454,6 +459,10 @@ def run_product_replace_ingest(
             control.checkpoint("pre_publish")
         if hooks is not None and hooks.before_stage is not None:
             hooks.before_stage("publish")
+        if on_candidate_ready is not None:
+            on_candidate_ready(candidate.settings, identity, ingest_report)
+        if control is not None:
+            control.checkpoint("publish")
         # Publication critical section begins at ProductPublicationRegistry.publish.
         if control is not None:
             control.enter_publication()

@@ -39,11 +39,17 @@ from offline_rag.app.leases import CorpusMutationLease
 from offline_rag.app.observability_publish import DurableObservabilityPublisher
 from offline_rag.app.operations import OperationHandle
 from offline_rag.app.progress_publish import DurableProgressPublisher
+from offline_rag.app.snapshot import CanonicalSnapshotManifest, compute_snapshot_id
 from offline_rag.app.workspace.create_idempotency import WorkspaceCreateCatalog
 from offline_rag.app.workspace.history import SourceHistoryStore
+from offline_rag.app.workspace.inspection_enrollment import (
+    InspectionCompanionPreparation,
+    prepare_inspection_companion_for_publication,
+)
 from offline_rag.app.workspace.journal import EmptyTransitionCoordinator
 from offline_rag.app.workspace.leases import WorkspaceMutationLease
 from offline_rag.app.workspace.models import (
+    ManagedNativeStructureCapturePolicy,
     ManagedOperationDocumentPhase,
     ManagedOperationKind,
     ManagedOperationRecord,
@@ -78,6 +84,7 @@ from offline_rag.app.workspace.vault import RawSourceVault
 from offline_rag.config.models import AppSettings
 from offline_rag.core.ids import content_hash_from_path
 from offline_rag.core.progress import report_progress
+from offline_rag.domain.ingestion import IngestionReport
 from offline_rag.ingestion.base import SUPPORTED_EXTENSIONS
 
 if TYPE_CHECKING:
@@ -159,6 +166,9 @@ class _MutationPlan:
     source_id: str
     source_version: int | None
     pending_vault_writes: tuple[_PendingVaultWrite, ...] = ()
+    native_structure_capture_policy: ManagedNativeStructureCapturePolicy = (
+        ManagedNativeStructureCapturePolicy.DISABLED
+    )
 
 
 @dataclass(frozen=True)
@@ -325,6 +335,8 @@ class WorkspaceLifecycleService:
                     update={
                         "status": WorkspaceStatus.TOMBSTONED,
                         "current_snapshot_id": None,
+                        "inspection_companion_id": None,
+                        "inspection_companion_snapshot_id": None,
                         "revision": advance_revision(current.revision),
                         "updated_at": utc_now(),
                     }
@@ -631,6 +643,9 @@ class WorkspaceLifecycleService:
         expected_revision: WorkspaceRevision,
         idempotency_key: str,
         upload: SourceUpload,
+        native_structure_capture_policy: ManagedNativeStructureCapturePolicy = (
+            ManagedNativeStructureCapturePolicy.DISABLED
+        ),
         control: OperationHandle | None = None,
     ) -> ManagedOperationRecord:
         return self.add_sources(
@@ -638,6 +653,7 @@ class WorkspaceLifecycleService:
             expected_revision=expected_revision,
             idempotency_key=idempotency_key,
             uploads=[upload],
+            native_structure_capture_policy=native_structure_capture_policy,
             control=control,
         )
 
@@ -648,6 +664,9 @@ class WorkspaceLifecycleService:
         expected_revision: WorkspaceRevision,
         idempotency_key: str,
         uploads: Sequence[SourceUpload],
+        native_structure_capture_policy: ManagedNativeStructureCapturePolicy = (
+            ManagedNativeStructureCapturePolicy.DISABLED
+        ),
         control: OperationHandle | None = None,
     ) -> ManagedOperationRecord:
         """Atomic multi-file add into the desired active set (one mutation)."""
@@ -668,13 +687,22 @@ class WorkspaceLifecycleService:
                 for u in uploads
             ]
         }
+        if (
+            native_structure_capture_policy
+            is not ManagedNativeStructureCapturePolicy.DISABLED
+        ):
+            payload["native_structure_capture_policy"] = (
+                native_structure_capture_policy.value
+            )
         return self._run_managed_mutation(
             workspace_id,
             kind=ManagedOperationKind.SOURCE_ADD,
             idempotency_key=idempotency_key,
             expected_revision=expected_revision,
             payload=payload,
-            plan=lambda record: self._plan_add(record, uploads),
+            plan=lambda record: self._plan_add(
+                record, uploads, native_structure_capture_policy
+            ),
             control=control,
         )
 
@@ -814,6 +842,9 @@ class WorkspaceLifecycleService:
         expected_revision: WorkspaceRevision,
         idempotency_key: str,
         upload: SourceUpload,
+        native_structure_capture_policy: ManagedNativeStructureCapturePolicy = (
+            ManagedNativeStructureCapturePolicy.DISABLED
+        ),
         control: OperationHandle | None = None,
     ) -> ManagedOperationRecord:
         _assert_supported_source(upload.display_name)
@@ -823,13 +854,22 @@ class WorkspaceLifecycleService:
             "content_type": upload.content_type,
             "content_sha256": upload.digest(),
         }
+        if (
+            native_structure_capture_policy
+            is not ManagedNativeStructureCapturePolicy.DISABLED
+        ):
+            payload["native_structure_capture_policy"] = (
+                native_structure_capture_policy.value
+            )
         return self._run_managed_mutation(
             workspace_id,
             kind=ManagedOperationKind.SOURCE_REPLACE,
             idempotency_key=idempotency_key,
             expected_revision=expected_revision,
             payload=payload,
-            plan=lambda record: self._plan_replace(record, source_id, upload),
+            plan=lambda record: self._plan_replace(
+                record, source_id, upload, native_structure_capture_policy
+            ),
             control=control,
         )
 
@@ -992,7 +1032,12 @@ class WorkspaceLifecycleService:
         )
 
     def _plan_add(
-        self, record: WorkspaceRecord, uploads: Sequence[SourceUpload]
+        self,
+        record: WorkspaceRecord,
+        uploads: Sequence[SourceUpload],
+        native_structure_capture_policy: ManagedNativeStructureCapturePolicy = (
+            ManagedNativeStructureCapturePolicy.DISABLED
+        ),
     ) -> _MutationPlan:
         """Plan SOURCE_ADD with early duplicate-identity rejection.
 
@@ -1056,10 +1101,17 @@ class WorkspaceLifecycleService:
                     strict=True,
                 )
             ),
+            native_structure_capture_policy=native_structure_capture_policy,
         )
 
     def _plan_replace(
-        self, record: WorkspaceRecord, source_id: str, upload: SourceUpload
+        self,
+        record: WorkspaceRecord,
+        source_id: str,
+        upload: SourceUpload,
+        native_structure_capture_policy: ManagedNativeStructureCapturePolicy = (
+            ManagedNativeStructureCapturePolicy.DISABLED
+        ),
     ) -> _MutationPlan:
         current = self._find_active_source(record, source_id)
         # Version monotonicity must account for history, not just the active
@@ -1098,6 +1150,7 @@ class WorkspaceLifecycleService:
                     expected_content_hash=content_hash,
                 ),
             ),
+            native_structure_capture_policy=native_structure_capture_policy,
         )
 
     def _plan_remove(self, record: WorkspaceRecord, source_id: str) -> _MutationPlan:
@@ -1320,6 +1373,40 @@ class WorkspaceLifecycleService:
             self.settings, record.backing_corpus_name
         ) as corpus_lease:
             try:
+                inspection_preparation = InspectionCompanionPreparation(
+                    inspection_companion_id=None,
+                    inspection_companion_sha256=None,
+                    status="unavailable",
+                    reason="no_verified_native_binding",
+                )
+
+                def prepare_inspection_candidate(
+                    candidate_settings: AppSettings,
+                    identity: CanonicalSnapshotManifest,
+                    ingestion_report: IngestionReport,
+                ) -> None:
+                    nonlocal inspection_preparation
+                    try:
+                        inspection_preparation = prepare_inspection_companion_for_publication(
+                            self.settings,
+                            previous_record=record,
+                            desired_sources=plan.desired,
+                            candidate_snapshot_id=compute_snapshot_id(identity),
+                            candidate_corpus_root=candidate_settings.paths.corpora,
+                            candidate_manifest_root=candidate_settings.paths.manifests,
+                            corpus_name=record.backing_corpus_name,
+                            ingestion_report=ingestion_report,
+                        )
+                    except OSError, ValueError, TypeError, RuntimeError:
+                        # Native inspection is supplementary. Preserve the
+                        # ordinary publication and expose its unavailable state.
+                        inspection_preparation = InspectionCompanionPreparation(
+                            inspection_companion_id=None,
+                            inspection_companion_sha256=None,
+                            status="failed",
+                            reason="companion_preparation_failed",
+                        )
+
                 ingested = run_product_replace_ingest(
                     self.runtime,
                     upload,
@@ -1334,13 +1421,23 @@ class WorkspaceLifecycleService:
                     authorize_workspace_id=workspace_id,
                     mutation_kind=plan.mutation_kind,
                     published_empty_parses=empty_parses,
+                    capture_native_structure_during_fresh_pdf_conversion=(
+                        plan.native_structure_capture_policy
+                        is ManagedNativeStructureCapturePolicy.FRESH_PDF_CONVERSION
+                    ),
+                    on_candidate_ready=prepare_inspection_candidate,
                 )
                 self.publication.mark_publication_observed(
                     workspace_id, ingested.snapshot_id, lease=lease
                 )
 
                 committed = self._committed_record(
-                    record, plan=plan, snapshot_id=ingested.snapshot_id
+                    record,
+                    plan=plan,
+                    snapshot_id=ingested.snapshot_id,
+                    inspection_companion_id=(
+                        inspection_preparation.inspection_companion_id
+                    ),
                 )
                 self.publication.commit_workspace(workspace_id, committed, lease=lease)
                 # F5: lineage + COMMITTED phase retained until op SUCCEEDED is durable.
@@ -1358,11 +1455,19 @@ class WorkspaceLifecycleService:
                         workspace_revision=committed.revision,
                         workspace_status=committed.status,
                         snapshot_id=committed.current_snapshot_id,
+                        inspection_companion_id=(
+                            inspection_preparation.inspection_companion_id
+                        ),
+                        inspection_companion_status=inspection_preparation.status,
+                        inspection_companion_reason=inspection_preparation.reason,
                         source_id=plan.source_id,
                         source_ids=[item.source_id for item in committed.sources],
                         source_version=plan.source_version,
                     ),
-                    result_summary=str(plan.mutation_kind),
+                    result_summary=(
+                        f"{plan.mutation_kind}; inspection "
+                        f"{inspection_preparation.status}"
+                    ),
                     lease=lease,
                 )
                 self.publication.drop_journal(workspace_id, lease=lease)
@@ -1511,7 +1616,11 @@ class WorkspaceLifecycleService:
 
     @staticmethod
     def _committed_record(
-        prior: WorkspaceRecord, *, plan: _MutationPlan, snapshot_id: str
+        prior: WorkspaceRecord,
+        *,
+        plan: _MutationPlan,
+        snapshot_id: str,
+        inspection_companion_id: str | None = None,
     ) -> WorkspaceRecord:
         """Build the post-publication workspace record.
 
@@ -1530,6 +1639,10 @@ class WorkspaceLifecycleService:
             update={
                 "sources": sources,
                 "current_snapshot_id": snapshot_id,
+                "inspection_companion_id": inspection_companion_id,
+                "inspection_companion_snapshot_id": (
+                    snapshot_id if inspection_companion_id is not None else None
+                ),
                 "status": WorkspaceStatus.ACTIVE,
                 "revision": advance_revision(prior.revision),
                 "updated_at": utc_now(),

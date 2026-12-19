@@ -9,7 +9,7 @@ from pydantic import ValidationError
 from offline_rag.core.ids import artifact_bytes_hash
 from offline_rag.domain.blocks import ParsedDocument
 from offline_rag.domain.corpus import CorpusManifest, CorpusState
-from offline_rag.ingestion.io import atomic_write_text
+from offline_rag.ingestion.io import atomic_write_text, read_pinned_artifact
 
 
 def processed_artifact_relpath(parsed_artifact_id: str) -> str:
@@ -20,7 +20,9 @@ def processed_artifact_path(processed_root: Path, parsed_artifact_id: str) -> Pa
     return processed_root / f"{parsed_artifact_id}.json"
 
 
-def write_parsed_document(processed_root: Path, parsed: ParsedDocument) -> tuple[Path, str]:
+def write_parsed_document(
+    processed_root: Path, parsed: ParsedDocument
+) -> tuple[Path, str]:
     if not parsed.parsed_artifact_id:
         raise ValueError("parsed_artifact_id is required for persistence")
     path = processed_artifact_path(processed_root, parsed.parsed_artifact_id)
@@ -53,14 +55,20 @@ def try_load_reusable_artifact(
     *,
     expected_document_id: str,
     expected_parse_config_hash: str,
+    expected_digest: str | None = None,
 ) -> tuple[ParsedDocument, str] | None:
     path = processed_artifact_path(processed_root, parsed_artifact_id)
-    if not path.exists():
+    if expected_digest is not None:
+        if Path(parsed_artifact_id).name != parsed_artifact_id:
+            raise ValueError("invalid pinned parsed artifact identity")
+        data = read_pinned_artifact(processed_root, path.name, expected_digest)
+    elif not path.exists():
         return None
     try:
-        data = path.read_bytes()
+        if expected_digest is None:
+            data = path.read_bytes()
         parsed = ParsedDocument.model_validate_json(data)
-    except (OSError, ValueError, TypeError, ValidationError):
+    except OSError, ValueError, TypeError, ValidationError:
         return None
     if parsed.document.document_id != expected_document_id:
         return None

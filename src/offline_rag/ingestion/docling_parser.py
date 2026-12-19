@@ -2,8 +2,12 @@
 
 from __future__ import annotations
 
+import hashlib
+import time
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from importlib.metadata import version as distribution_version
+from io import BytesIO
 from pathlib import Path
 
 from offline_rag.core.ids import (
@@ -23,6 +27,148 @@ from offline_rag.domain.blocks import (
 from offline_rag.domain.documents import Document
 from offline_rag.ingestion.base import DocumentParseError
 from offline_rag.ingestion.docling_artifacts import require_docling_artifacts
+from offline_rag.ingestion.docling_structure import DoclingNativeStructureSidecarV1
+
+
+@dataclass(frozen=True)
+class DoclingNativeStructureCaptureTelemetry:
+    """Content-free measurements collected only during opt-in capture."""
+
+    stage_durations_ms: dict[str, int]
+    conversion_warning_count: int
+    conversion_warning_classes: dict[str, int]
+    table_markdown_fallback_count: int
+    unsupported_label_count: int
+    capture_failure_class: str | None = None
+
+
+@dataclass(frozen=True)
+class DoclingNativeStructureParseResult:
+    """One parser result and its opt-in native-structure companion."""
+
+    parsed_document: ParsedDocument
+    sidecar: DoclingNativeStructureSidecarV1
+    telemetry: DoclingNativeStructureCaptureTelemetry
+
+
+class DoclingNativeStructureCaptureError(RuntimeError):
+    """Optional capture failure, with a parsed result when conversion completed."""
+
+    def __init__(
+        self,
+        failure_class: str,
+        *,
+        parsed_document: ParsedDocument | None = None,
+    ) -> None:
+        super().__init__(failure_class)
+        self.failure_class = failure_class
+        self.parsed_document = parsed_document
+
+
+@dataclass(frozen=True, slots=True)
+class PdfOutlineEntry:
+    """One embedded PDF outline observation without parsed-page decoding."""
+
+    ordinal: int
+    level: int
+    label: str
+    original_label: str | None
+    marker: str | None
+    parent_ordinal: int | None
+    physical_page_number: int | None
+    destination_kind: str | None
+    destination_x: float | None
+    destination_y: float | None
+
+
+@dataclass(frozen=True, slots=True)
+class PdfOutlineReadResult:
+    """Page count and authored outline observations from parser metadata."""
+
+    page_count: int
+    entries: tuple[PdfOutlineEntry, ...]
+
+
+def read_pdf_outline_metadata(pdf_bytes: bytes) -> PdfOutlineReadResult:
+    """Read PDF outline metadata while scheduling no physical page decoding."""
+    from docling_parse.pdf_parser import (
+        DoclingThreadedPdfParser,
+        ThreadedPdfParserConfig,
+    )
+
+    parser = DoclingThreadedPdfParser(ThreadedPdfParserConfig(threads=1))
+    key = parser.load(BytesIO(pdf_bytes), page_numbers=[])
+    try:
+        page_count = parser.page_count(key)
+        if parser.scheduled_page_count(key) != 0:
+            raise RuntimeError(
+                "outline inspection unexpectedly scheduled page decoding"
+            )
+        annotations = parser.get_annotations(key)
+        table_of_contents = (
+            annotations.table_of_contents if annotations is not None else None
+        )
+        raw_entries = list(table_of_contents.iterate()) if table_of_contents else []
+        entries: list[PdfOutlineEntry] = []
+        stack: list[tuple[int, int]] = []
+        for ordinal, (level, entry) in enumerate(raw_entries):
+            while stack and stack[-1][0] >= level:
+                stack.pop()
+            parent_ordinal = stack[-1][1] if stack else None
+            stack.append((level, ordinal))
+            label = getattr(entry, "text", None)
+            if not isinstance(label, str) or not label.strip():
+                raise ValueError(
+                    "PDF outline contains an entry without an authored label"
+                )
+            destination = getattr(entry, "destination", None)
+            page_number = (
+                getattr(destination, "page_no", None)
+                if destination is not None
+                else None
+            )
+            point = getattr(destination, "point", None) if destination else None
+            kind = getattr(destination, "kind", None) if destination else None
+            entries.append(
+                PdfOutlineEntry(
+                    ordinal=ordinal,
+                    level=level,
+                    label=label,
+                    original_label=(
+                        entry.orig
+                        if isinstance(getattr(entry, "orig", None), str)
+                        else None
+                    ),
+                    marker=(
+                        entry.marker
+                        if isinstance(getattr(entry, "marker", None), str)
+                        else None
+                    ),
+                    parent_ordinal=parent_ordinal,
+                    physical_page_number=(
+                        page_number
+                        if isinstance(page_number, int)
+                        and not isinstance(page_number, bool)
+                        else None
+                    ),
+                    destination_kind=(
+                        getattr(kind, "value", str(kind)) if kind is not None else None
+                    ),
+                    destination_x=(
+                        float(point.x)
+                        if point is not None and point.x is not None
+                        else None
+                    ),
+                    destination_y=(
+                        float(point.y)
+                        if point is not None and point.y is not None
+                        else None
+                    ),
+                )
+            )
+        return PdfOutlineReadResult(page_count=page_count, entries=tuple(entries))
+    finally:
+        parser.unload(key)
 
 
 class DoclingPdfParser:
@@ -94,15 +240,154 @@ class DoclingPdfParser:
         document_id: str,
         content_hash: str,
     ) -> ParsedDocument:
+        parsed, _, _, _ = self._parse_document_with_native(
+            path,
+            document_id=document_id,
+            content_hash=content_hash,
+            capture_native_structure=False,
+        )
+        return parsed
+
+    def parse_with_native_structure(
+        self,
+        path: Path,
+        *,
+        document_id: str,
+        content_hash: str,
+    ) -> DoclingNativeStructureParseResult:
+        """Capture native Docling data from the same conversion as ParsedDocument.
+
+        The expensive model checksum pass and native serialization are opt-in.
+        The ordinary ``parse`` entry point remains the production default.
+        """
+        from offline_rag.ingestion.docling_structure import (
+            build_docling_native_structure_sidecar,
+            fingerprint_docling_artifacts,
+        )
+
+        source_sha256 = self._file_sha256(path)
+        if source_sha256 != content_hash:
+            raise ValueError(
+                "source file checksum does not match the supplied identity"
+            )
+        try:
+            artifact_root = require_docling_artifacts(self.artifacts_path)
+            timing: dict[str, int] = {}
+            started = time.perf_counter()
+            model_artifacts_before = fingerprint_docling_artifacts(artifact_root)
+            timing["model_artifact_hash_before"] = max(
+                0, int((time.perf_counter() - started) * 1000)
+            )
+        except Exception as exc:
+            # No conversion has started, so the caller may use the ordinary
+            # parser once and preserve canonical ingestion without retrying it.
+            raise DoclingNativeStructureCaptureError(
+                "capture_preflight_failed"
+            ) from exc
+        parsed, docling_document, mapped_blocks, parser_telemetry = (
+            self._parse_document_with_native(
+                path,
+                document_id=document_id,
+                content_hash=content_hash,
+                capture_native_structure=True,
+            )
+        )
+        if self._file_sha256(path) != source_sha256:
+            raise RuntimeError("source file changed during native structure capture")
+        if parser_telemetry.capture_failure_class is not None:
+            raise DoclingNativeStructureCaptureError(
+                parser_telemetry.capture_failure_class,
+                parsed_document=parsed,
+            )
+        try:
+            started = time.perf_counter()
+            model_artifacts_after = fingerprint_docling_artifacts(artifact_root)
+            timing["model_artifact_hash_after"] = max(
+                0, int((time.perf_counter() - started) * 1000)
+            )
+            if model_artifacts_before != model_artifacts_after:
+                raise RuntimeError(
+                    "Docling model artifacts changed during native capture"
+                )
+            parsed_sha256 = hashlib.sha256(
+                parsed.model_dump_json().encode("utf-8")
+            ).hexdigest()
+            sidecar = build_docling_native_structure_sidecar(
+                docling_document=docling_document,
+                parsed=parsed,
+                parsed_sha256=parsed_sha256,
+                parser_stack=self.parser_stack_provenance(),
+                model_artifacts=model_artifacts_before,
+                parsed_block_ids_by_native_ref=mapped_blocks or {},
+                timing_sink_ms=timing,
+            )
+            started = time.perf_counter()
+            from offline_rag.ingestion.docling_structure import (
+                validate_docling_native_structure_sidecar,
+            )
+
+            validate_docling_native_structure_sidecar(
+                sidecar, parsed, parsed_sha256=parsed_sha256
+            )
+            timing["sidecar_validation"] = max(
+                0, int((time.perf_counter() - started) * 1000)
+            )
+        except Exception as exc:
+            raise DoclingNativeStructureCaptureError(
+                "capture_validation_failed", parsed_document=parsed
+            ) from exc
+        timing.update(parser_telemetry.stage_durations_ms)
+        return DoclingNativeStructureParseResult(
+            parsed_document=parsed,
+            sidecar=sidecar,
+            telemetry=DoclingNativeStructureCaptureTelemetry(
+                stage_durations_ms=timing,
+                conversion_warning_count=parser_telemetry.conversion_warning_count,
+                conversion_warning_classes=parser_telemetry.conversion_warning_classes,
+                table_markdown_fallback_count=(
+                    parser_telemetry.table_markdown_fallback_count
+                ),
+                unsupported_label_count=parser_telemetry.unsupported_label_count,
+            ),
+        )
+
+    @staticmethod
+    def _file_sha256(path: Path) -> str:
+        with Path(path).open("rb") as stream:
+            return hashlib.file_digest(stream, "sha256").hexdigest()
+
+    def _parse_document_with_native(
+        self,
+        path: Path,
+        *,
+        document_id: str,
+        content_hash: str,
+        capture_native_structure: bool,
+    ) -> tuple[
+        ParsedDocument,
+        object | None,
+        dict[str, list[str]] | None,
+        DoclingNativeStructureCaptureTelemetry,
+    ]:
         # Docling reads the path directly. The supplied digest is the trusted
         # source identity in the product path.
         # Converter construction / artifact faults propagate as unexpected runtime
         # errors (internal). Only typed conversion/input failures become
         # DocumentParseError (document_invalid).
+        initialization_started = (
+            time.perf_counter() if capture_native_structure else 0.0
+        )
+        converter_was_initialized = self._converter is not None
         converter = self._converter_instance()
+        initialization_ms = (
+            0
+            if converter_was_initialized or not capture_native_structure
+            else max(0, int((time.perf_counter() - initialization_started) * 1000))
+        )
         from docling.datamodel.base_models import ConversionStatus
         from docling.exceptions import ConversionError
 
+        conversion_started = time.perf_counter() if capture_native_structure else 0.0
         try:
             result = converter.convert(path)
         except ConversionError as exc:
@@ -111,12 +396,24 @@ class DoclingPdfParser:
         status = getattr(result, "status", None)
         if status is ConversionStatus.FAILURE:
             raise DocumentParseError("pdf document conversion failed")
+        conversion_ms = (
+            max(0, int((time.perf_counter() - conversion_started) * 1000))
+            if capture_native_structure
+            else 0
+        )
         docling_doc = result.document
 
         blocks: list[ContentBlock] = []
         warnings: list[ParseWarning] = []
+        mapped_block_ids: dict[str, list[str]] | None = (
+            {} if capture_native_structure else None
+        )
         heading_stack: list[str] = []
         text_chars = 0
+        table_markdown_fallback_count = 0
+        unsupported_label_count = 0
+        capture_failure_class: str | None = None
+        projection_started = time.perf_counter() if capture_native_structure else 0.0
 
         from docling_core.types.doc import DocItemLabel, TableItem, TextItem
 
@@ -126,10 +423,12 @@ class DoclingPdfParser:
             if getattr(item, "prov", None):
                 try:
                     page_no = int(item.prov[0].page_no)
-                except (AttributeError, IndexError, TypeError, ValueError):
+                except AttributeError, IndexError, TypeError, ValueError:
                     page_no = None
 
-            locator = SourceLocator(page_number=page_no) if page_no is not None else None
+            locator = (
+                SourceLocator(page_number=page_no) if page_no is not None else None
+            )
 
             if label in {DocItemLabel.TITLE, DocItemLabel.SECTION_HEADER}:
                 text = item.text.strip() if getattr(item, "text", None) else ""
@@ -150,7 +449,11 @@ class DoclingPdfParser:
                         heading_stack.append(text)
                 content_type = ContentType.HEADING
                 body = text
-                metadata: dict = {"docling_label": str(label.value if hasattr(label, "value") else label)}
+                metadata: dict = {
+                    "docling_label": str(
+                        label.value if hasattr(label, "value") else label
+                    )
+                }
             elif label == DocItemLabel.LIST_ITEM:
                 text = item.text.strip() if getattr(item, "text", None) else ""
                 if not text:
@@ -168,7 +471,9 @@ class DoclingPdfParser:
             elif isinstance(item, TableItem) or label == DocItemLabel.TABLE:
                 try:
                     body = item.export_to_markdown(doc=docling_doc)
-                except (AttributeError, TypeError, ValueError, RuntimeError):
+                except AttributeError, TypeError, ValueError, RuntimeError:
+                    if capture_native_structure:
+                        table_markdown_fallback_count += 1
                     body = getattr(item, "text", None) or " "
                 if not str(body).strip():
                     continue
@@ -196,7 +501,9 @@ class DoclingPdfParser:
                 content_type = ContentType.TEXT
                 body = str(text).strip()
                 metadata = {
-                    "docling_label": str(label.value if hasattr(label, "value") else label),
+                    "docling_label": str(
+                        label.value if hasattr(label, "value") else label
+                    ),
                 }
                 warnings.append(
                     ParseWarning(
@@ -205,24 +512,42 @@ class DoclingPdfParser:
                         source_path=path.name,
                     )
                 )
+                if capture_native_structure:
+                    unsupported_label_count += 1
 
             text_chars += len(body)
             order = len(blocks)
             section_path = list(heading_stack)
             # Heading block's section_path includes itself.
-            blocks.append(
-                ContentBlock(
-                    id=block_id_from_parts(document_id, order, content_type.value, body),
-                    document_id=document_id,
-                    order=order,
-                    content_type=content_type,
-                    text=body,
-                    page_number=page_no,
-                    section_path=section_path,
-                    source_locator=locator,
-                    metadata=metadata,
-                )
+            block = ContentBlock(
+                id=block_id_from_parts(document_id, order, content_type.value, body),
+                document_id=document_id,
+                order=order,
+                content_type=content_type,
+                text=body,
+                page_number=page_no,
+                section_path=section_path,
+                source_locator=locator,
+                metadata=metadata,
             )
+            blocks.append(block)
+            if capture_native_structure:
+                try:
+                    native_ref = getattr(item, "self_ref", None)
+                except (
+                    AttributeError,
+                    IndexError,
+                    KeyError,
+                    OSError,
+                    RuntimeError,
+                    TypeError,
+                    ValueError,
+                ):
+                    capture_failure_class = "native_element_mapping_failed"
+                else:
+                    if isinstance(native_ref, str) and native_ref:
+                        assert mapped_block_ids is not None
+                        mapped_block_ids.setdefault(native_ref, []).append(block.id)
 
         if text_chars < 40 and not self.ocr_enabled:
             warnings.append(
@@ -255,7 +580,7 @@ class DoclingPdfParser:
                 "parser_stack": stack_provenance,
             },
         )
-        return ParsedDocument(
+        parsed = ParsedDocument(
             document=document,
             blocks=blocks,
             parser_name=self.name,
@@ -267,4 +592,44 @@ class DoclingPdfParser:
                 "docling_version": stack_provenance["docling_version"],
                 "parser_stack": stack_provenance,
             },
+        )
+        projection_ms = (
+            max(0, int((time.perf_counter() - projection_started) * 1000))
+            if capture_native_structure
+            else 0
+        )
+        warning_classes: dict[str, int] = {}
+        warning_count = 0
+        if capture_native_structure:
+            try:
+                for error in getattr(result, "errors", ()) or ():
+                    warning_count += 1
+                    class_name = type(error).__name__[:80]
+                    warning_classes[class_name] = warning_classes.get(class_name, 0) + 1
+            except Exception:  # noqa: BLE001 - telemetry is optional after parsing.
+                # Conversion telemetry is supplementary. Once the canonical
+                # ParsedDocument exists, a broken telemetry iterator must not
+                # discard it or trigger a second conversion.
+                warning_count = 0
+                warning_classes = {}
+                capture_failure_class = (
+                    capture_failure_class or "conversion_telemetry_unavailable"
+                )
+        telemetry = DoclingNativeStructureCaptureTelemetry(
+            stage_durations_ms={
+                "converter_initialization": initialization_ms,
+                "docling_conversion": conversion_ms if capture_native_structure else 0,
+                "parsed_block_projection": projection_ms,
+            },
+            conversion_warning_count=warning_count,
+            conversion_warning_classes=warning_classes,
+            table_markdown_fallback_count=table_markdown_fallback_count,
+            unsupported_label_count=unsupported_label_count,
+            capture_failure_class=capture_failure_class,
+        )
+        return (
+            parsed,
+            docling_doc if capture_native_structure else None,
+            mapped_block_ids,
+            telemetry,
         )
