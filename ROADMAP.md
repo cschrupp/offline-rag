@@ -3612,18 +3612,24 @@ Each arm must report recovery eligibility/trigger; direct branch ranks and
 target admission; fused candidate admission/displacement; reranker
 rank/survival; assembled evidence; actual citations and source passage;
 technical correctness, completeness and support assessment; logical generation
-attempts; logical rewrite calls; actual generation and rewriter provider-adapter
-submissions (including a local-reset retry); budget denials; and per-stage
-plus end-to-end latency.
+attempts; logical rewrite calls; generation and rewriter HTTP submission
+dispatches (including a local-reset retry); budget denials; and per-stage plus
+end-to-end latency.
 
-| Case | Submitted-query identity | Recovery trigger | Direct retrieval / candidate path | Reranker and assembled evidence | Citation and answer assessment | Logical generation / rewrite calls | Provider submissions / denials | Latency |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| `mrex-saline-fluid-noise` | Singular query hash above | Pending | Pending | Pending | Pending | Pending | Pending | Pending |
-| `mrex-t2-echo-train` | Private manifest | Pending | Pending | Pending | Pending | Pending | Pending | Pending |
-| `gas-neutron-density-separation` | Private manifest | Pending | Pending | Pending | Pending | Pending | Pending | Pending |
-| `wireline-nphi-meaning-and-units` | Private manifest | Pending | Pending | Pending | Pending | Pending | Pending | Pending |
-| `well-logging-sp-history` | Private manifest | Pending | Pending | Pending | Pending | Pending | Pending | Pending |
-| `archie-formation-factor-determinants` | Private manifest | Pending | Pending | Pending | Pending | Pending | Pending | Pending |
+| Case | Arm | Submitted query identity | Effective query / resolver identity | Trigger eligibility and trigger | Dense, lexical, RRF, admission and displacement | Reranker, survival and assembled evidence | Citations and blinded answer assessment | Logical generation / rewrite calls | HTTP submissions / denials | Latency |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `mrex-saline-fluid-noise` | R0 | Singular query hash above | Pending | Recovery disabled | Pending | Pending | Pending | Pending | Pending | Pending |
+| `mrex-saline-fluid-noise` | R2 | Singular query hash above | Pending | Pending | Pending | Pending | Pending | Pending | Pending | Pending |
+| `mrex-t2-echo-train` | R0 | Private manifest | Pending | Recovery disabled | Pending | Pending | Pending | Pending | Pending | Pending |
+| `mrex-t2-echo-train` | R2 | Private manifest | Pending | Pending | Pending | Pending | Pending | Pending | Pending | Pending |
+| `gas-neutron-density-separation` | R0 | Private manifest | Pending | Recovery disabled | Pending | Pending | Pending | Pending | Pending | Pending |
+| `gas-neutron-density-separation` | R2 | Private manifest | Pending | Pending | Pending | Pending | Pending | Pending | Pending | Pending |
+| `wireline-nphi-meaning-and-units` | R0 | Private manifest | Pending | Recovery disabled | Pending | Pending | Pending | Pending | Pending | Pending |
+| `wireline-nphi-meaning-and-units` | R2 | Private manifest | Pending | Pending | Pending | Pending | Pending | Pending | Pending | Pending |
+| `well-logging-sp-history` | R0 | Private manifest | Pending | Recovery disabled | Pending | Pending | Pending | Pending | Pending | Pending |
+| `well-logging-sp-history` | R2 | Private manifest | Pending | Pending | Pending | Pending | Pending | Pending | Pending | Pending |
+| `archie-formation-factor-determinants` | R0 | Private manifest | Pending | Recovery disabled | Pending | Pending | Pending | Pending | Pending | Pending |
+| `archie-formation-factor-determinants` | R2 | Private manifest | Pending | Pending | Pending | Pending | Pending | Pending | Pending | Pending |
 
 The original MReX ranks remain historical references, not current matched
 measurements or acceptance thresholds. They record raw-query dense rank 719
