@@ -420,6 +420,27 @@ historical baseline and explicitly identify the active evaluation scope.
 Never claim an unsuccessful test passed, and do not treat a superseded planning
 assumption as a permanent release blocker.
 
+### Retrieval-quality development regressions
+
+Keep known retrieval failures in a small, source-bound development regression
+set outside protected Gold Lab populations. Preserve the exact source passage
+identity and digest, immutable snapshot and source scope, query representation,
+and historical retrieval observations. Keep source-derived passage text and
+other private corpus material out of Git.
+
+For retrieval-quality changes, compare the baseline and candidate on the same
+immutable snapshot, source scope, and submitted queries while holding all
+non-treatment runtime settings fixed. Record any changed query representation
+or other treatment contract explicitly. Report the relevant retrieval stages,
+candidate admission and displacement, reranker survival, assembled evidence
+and citations, and measured latency or cost. Keep these development
+observations separate from scientific benchmark results and promotion evidence.
+
+Do not hardcode target-specific terminology, source selection, or candidate
+policies to recover a known regression target. A development regression can
+show whether that case changed; it does not establish general retrieval
+efficacy.
+
 ## 10A. Historical provenance versus current state
 
 Do not overwrite historical workflow state merely to express the current disposition.

@@ -3532,3 +3532,96 @@ Only prioritize these when failures justify them:
 - GraphRAG / knowledge graph if relation-heavy benchmarks warrant it;
 - synthetic gold expansion beyond the local authoring workflow;
 - experiment registry UI beyond serialized eval artifacts.
+
+## Retrieval development regressions and canonical recovery integration
+
+This follow-on keeps retrieval improvement in Seneca's existing snapshot-bound
+query workflow. It does not create a separate experimental application or
+change the accepted historical Slice 12 dispositions.
+
+### Current activation barriers
+
+The inspected scientist runtime has generation enabled with the Human-selected
+Qwen4 configuration. Retrieval recovery remains disabled with one retry
+configured. The configured rewriter still has a placeholder model and an empty
+approved-model list; it is not ready to run, and the generator identity must
+not be silently substituted for it.
+
+The canonical product route is independently gated: `_SnapshotQueryRuntimeEntry`
+passes `allow_recovery=False` to `GroundedGenerationOrchestrator`. Changing
+only `retrieval_recovery.enabled` therefore cannot activate recovery from the
+workspace query UI. The accepted conditional post-abstention implementation
+remains on its research branch and is not connected to the canonical route.
+
+The current `sufficiency-v1` decision is `empty_context_v1`: an empty assembled
+evidence list is insufficient and a non-empty list proceeds to generation.
+This is an initial pre-generation trigger. A valid generated
+`insufficient_support` abstention after non-empty evidence does not enter the
+current recovery path. The retained MReX diagnostic shows this gap: one request
+assembled 5 evidence units from 30 candidates, invoked the generator once,
+returned `insufficient_support`, and recorded no recovery attempt. The trace
+keeps hashes rather than the question text; its question hash does not match
+the exact 40-character development-regression query, so it is evidence of the
+trigger behavior on the bound snapshot, not an exact query-identity match.
+Other retained turns with the same submitted-question hash show the
+contextual resolver changing the effective retrieval-question hash even when
+`context_used` is false. Matched regression runs must therefore record and
+control both submitted-question and effective retrieval-question identities;
+`context_used=false` alone does not prove that the retrieval input was
+unchanged.
+
+### Development regression set
+
+The private, source-bound development set is
+`~/.local/share/seneca/qualifications/retrieval-development-regressions/well-logging-v1.json`.
+It is prepared but has not been run as a new set, is not part of Gold Lab, and
+contains no independent expert judgments. It binds six source-verified queries
+to the historical revision-10, 20-source Well Logging snapshot. The known MReX
+case retains the exact pages 64–65 passage, immutable chunk and parent IDs,
+passage digest, and original dense and lexical ranks in the private manifest.
+The five additional cases cover T2 echo-train interpretation, gas response
+across density and neutron logs, NPHI meaning and units, SP meaning and stated
+mechanism, and the factors determining formation factor. Their exact source
+blocks and digests are retained for repeatable regression checks.
+
+The original MReX ranks remain historical references, not current matched
+measurements or acceptance thresholds. They record raw-query dense rank 719
+and lexical rank 141, and instruction-aware dense rank 74 and lexical rank
+141; the passage was absent from direct top-30 RRF and subsequent evidence
+assembly. Later changes must report matched before-and-after results on the
+development set under the same snapshot, source scope and submitted queries,
+holding non-treatment runtime settings fixed and explicitly recording any
+changed representation or treatment contract. Never tune terminology, source
+selection, or candidate policy specifically to the known target. Do not change
+protected Gold Lab populations or substitute development results for
+scientific benchmarks.
+
+### Smallest safe canonical integration and qualification plan
+
+1. Keep product recovery disabled by default. Do not treat a settings toggle
+   as activation while the canonical query route has a hard-coded recovery
+   gate.
+2. Connect the accepted bounded recovery logic through the existing
+   `_SnapshotQueryRuntimeEntry` and `GroundedGenerationOrchestrator`; retain
+   the existing snapshot, source-scope, index, context, citation, cancellation,
+   and deadline checks. Reuse one shared recovery slot so empty-context and
+   validated post-generation `insufficient_support` triggers cannot each
+   consume an attempt.
+3. Require a separately approved rewriter endpoint and model identity before
+   any recovery call. Preserve the original answer intent and evidence
+   requirements. Do not recover from provider errors, invalid output or
+   citations, security failures, cancellation, or ambiguous intent.
+4. Add deterministic canonical-API qualification for empty-context recovery,
+   non-empty evidence followed by a valid `insufficient_support` abstention,
+   successful recovery, persistent abstention, and all ineligible failure
+   paths. Verify a single terminal conversation result and no provisional
+   abstention publication or extra Knowledge Memory capture.
+5. Before any retrieval change is considered for activation, run a matched
+   baseline/candidate comparison over the six private development cases and
+   bind both submitted and effective retrieval-question identities, including
+   resolver state. Report retrieval ranks, candidate admission/displacement,
+   reranker and assembly evidence, citation/answer outcomes where generation
+   is authorized, and additional calls, latency and cost. Keep formal
+   scientific evaluation and promotion as separate authorization gates.
+
+No recovery activation or inference is authorized by this roadmap entry.
