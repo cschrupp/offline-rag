@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import sys
 import time
+from collections.abc import Callable
 from typing import Any
 
 from offline_rag.config.models import AppSettings
@@ -19,7 +20,11 @@ from offline_rag.domain.indexing import (
     HybridRerankProvenance,
     HybridRerankRetrievalResult,
 )
-from offline_rag.hybrid.retrieve import HybridRetrievalError, HybridRetriever
+from offline_rag.hybrid.retrieve import (
+    HybridRetrievalError,
+    HybridRetriever,
+    RetrievalObservationFn,
+)
 from offline_rag.ingestion.discovery import validate_corpus_name
 from offline_rag.observability.logging import log_event
 from offline_rag.rerank.config_hash import build_reranker_config_hash
@@ -58,6 +63,24 @@ def _process_peak_rss_bytes() -> int | None:
     if sys.platform == "darwin":
         return max_rss
     return None
+
+
+def merge_recovery_pools(
+    original: tuple[HybridCandidate, ...],
+    rewritten: list[HybridCandidate],
+    limit: int,
+) -> list[HybridCandidate]:
+    """Alternate ranks from both pools, reserving odd slots for the original."""
+    merged: dict[str, HybridCandidate] = {}
+    for index in range(max(len(original), len(rewritten))):
+        for pool in (original, rewritten):
+            if index >= len(pool):
+                continue
+            candidate = pool[index]
+            merged.setdefault(candidate.chunk_id, candidate)
+            if len(merged) == limit:
+                return list(merged.values())
+    return list(merged.values())
 
 
 def _sort_scored(
@@ -136,6 +159,11 @@ class HybridRerankRetriever:
         chunk_set_id: str | None = None,
         corpus_id: str | None = None,
         document_ids: frozenset[str] | None = None,
+        search_query: str | None = None,
+        original_pool: tuple[HybridCandidate, ...] = (),
+        capture_pool: Callable[[tuple[HybridCandidate, ...]], None] | None = None,
+        capture_retrieval: RetrievalObservationFn | None = None,
+        checkpoint: Callable[[str], None] | None = None,
     ) -> HybridRerankRetrievalResult:
         if not query or not query.strip():
             raise HybridRerankRetrievalError("query must be non-empty")
@@ -170,31 +198,48 @@ class HybridRerankRetriever:
         rrk_hash = build_reranker_config_hash(self.settings)
 
         wall_t0 = time.perf_counter()
+        if checkpoint is not None:
+            checkpoint("before_hybrid_retrieval")
         t_hybrid = time.perf_counter()
+        hybrid_kwargs = {
+            "query": (search_query if search_query is not None else query).strip(),
+            "corpus_name": name,
+            "top_k": input_k,
+            "dense_index_id": dense_index_id,
+            "dense_collection_name": dense_collection_name,
+            "lexical_index_id": lexical_index_id,
+            "chunk_set_id": chunk_set_id,
+            "corpus_id": corpus_id,
+            "document_ids": document_ids,
+        }
+        if capture_retrieval is not None:
+            hybrid_kwargs["capture_retrieval"] = capture_retrieval
         try:
-            hybrid_result = self._hybrid.retrieve(
-                query=query.strip(),
-                corpus_name=name,
-                top_k=input_k,
-                dense_index_id=dense_index_id,
-                dense_collection_name=dense_collection_name,
-                lexical_index_id=lexical_index_id,
-                chunk_set_id=chunk_set_id,
-                corpus_id=corpus_id,
-                document_ids=document_ids,
-            )
+            hybrid_result = self._hybrid.retrieve(**hybrid_kwargs)
         except HybridRetrievalError as exc:
             raise HybridRerankRetrievalError(str(exc)) from exc
         hybrid_s = time.perf_counter() - t_hybrid
         hybrid_ms = int(hybrid_s * 1000)
 
+        if checkpoint is not None:
+            checkpoint("after_hybrid_retrieval")
         pool = list(hybrid_result.candidates)
+        assert_document_scope(
+            original_pool,
+            document_ids,
+            error_cls=HybridRerankRetrievalError,
+            stage="recovery-original-pool",
+        )
+        if original_pool:
+            pool = merge_recovery_pools(original_pool, pool, input_k)
         assert_document_scope(
             pool,
             document_ids,
             error_cls=HybridRerankRetrievalError,
             stage="hybrid-rerank-input",
         )
+        if capture_pool is not None:
+            capture_pool(tuple(pool))
         pool_ids = [candidate.chunk_id for candidate in pool]
         hybrid_breakdown = hybrid_result.metadata.get("latency_ms")
         if not isinstance(hybrid_breakdown, dict):
@@ -315,6 +360,8 @@ class HybridRerankRetriever:
         # Locked semantic envelope: finalized reranker input → final candidate list.
         t_rerank_envelope = t_infer
         t_sort = time.perf_counter()
+        if checkpoint is not None:
+            checkpoint("after_reranking")
         ordered = _sort_scored(pool, scores)
         truncated = ordered[:final_k]
         candidates: list[HybridRerankCandidate] = []

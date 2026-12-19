@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from pathlib import Path
 from unittest.mock import MagicMock
 
@@ -332,9 +333,13 @@ def test_api_key_sent_as_bearer_header() -> None:
         temperature=0.0,
         max_output_tokens=10,
     )
+    request = replace(
+        request, metadata={**request.metadata, "seneca_request_id": "trace_" + "a" * 32}
+    )
     generator.generate(request)
     post_headers = client.post.call_args.kwargs.get("headers") or {}
     assert post_headers.get("Authorization") == "Bearer sk-unsloth-test"
+    assert post_headers.get("X-Seneca-Request-ID") == "trace_" + "a" * 32
 
 
 def test_direct_output_v1_disables_thinking_in_request_body() -> None:

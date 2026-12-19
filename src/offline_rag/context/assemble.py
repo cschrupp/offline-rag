@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import time
+from collections.abc import Callable
 from typing import Any
 
 from offline_rag.chunking.pipeline import make_token_counter
@@ -22,9 +23,11 @@ from offline_rag.context.store import (
     load_structure_store_for_corpus,
 )
 from offline_rag.domain.indexing import (
+    HybridCandidate,
     HybridRerankContextResult,
     HybridRerankRetrievalResult,
 )
+from offline_rag.hybrid.retrieve import RetrievalObservationFn
 from offline_rag.ingestion.discovery import validate_corpus_name
 from offline_rag.rerank.retrieve import (
     HybridRerankRetrievalError,
@@ -103,6 +106,11 @@ class HybridRerankContextAssembler:
         chunk_set_id: str | None = None,
         corpus_id: str | None = None,
         document_ids: frozenset[str] | None = None,
+        search_query: str | None = None,
+        original_pool: tuple[HybridCandidate, ...] = (),
+        capture_pool: Callable[[tuple[HybridCandidate, ...]], None] | None = None,
+        capture_retrieval: RetrievalObservationFn | None = None,
+        checkpoint: Callable[[str], None] | None = None,
     ) -> HybridRerankContextResult:
         if not query or not query.strip():
             raise HybridRerankContextError("query must be non-empty")
@@ -130,6 +138,25 @@ class HybridRerankContextAssembler:
                 chunk_set_id=chunk_set_id,
                 corpus_id=corpus_id,
                 document_ids=document_ids,
+                **(
+                    {
+                        "search_query": search_query,
+                        "original_pool": original_pool,
+                        "capture_pool": capture_pool,
+                        **(
+                            {"capture_retrieval": capture_retrieval}
+                            if capture_retrieval is not None
+                            else {}
+                        ),
+                        "checkpoint": checkpoint,
+                    }
+                    if (
+                        search_query is not None
+                        or capture_pool is not None
+                        or capture_retrieval is not None
+                    )
+                    else {}
+                ),
             )
         except HybridRerankRetrievalError as exc:
             raise HybridRerankContextError(str(exc)) from exc
@@ -146,6 +173,8 @@ class HybridRerankContextAssembler:
             raise
         except Exception as exc:
             raise ContextExpansionFailed(upstream, hybrid_ms) from exc
+        if checkpoint is not None:
+            checkpoint("after_context_expansion")
         if document_ids is not None:
             for unit in expanded.evidence_units:
                 if str(unit.document_id) not in document_ids:

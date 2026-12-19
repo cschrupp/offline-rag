@@ -635,6 +635,7 @@ class RetrievalRecoverySettings(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     enabled: bool = False
+    experimental_strategy: Literal["r1", "r2"] | None = None
     max_retries: Literal[1] = 1
     rewriter: RecoveryRewriterSettings = Field(default_factory=RecoveryRewriterSettings)
 

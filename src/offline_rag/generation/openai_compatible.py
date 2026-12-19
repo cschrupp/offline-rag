@@ -251,11 +251,17 @@ class OpenAICompatibleGenerator:
             deployment_profile=self.settings.deployment.profile,
             base_url=self.base_url,
         )
+        headers = self._request_headers()
+        correlation_id = request.metadata.get("seneca_request_id")
+        if isinstance(correlation_id, str) and re.fullmatch(
+            r"trace_[a-f0-9]{32}", correlation_id
+        ):
+            headers["X-Seneca-Request-ID"] = correlation_id
         try:
             response = self._client.post(
                 self._chat_url(),
                 json=body,
-                headers=self._request_headers() or None,
+                headers=headers or None,
                 **({"timeout": timeout_seconds} if timeout_seconds is not None else {}),
             )
         except httpx.TimeoutException as exc:
