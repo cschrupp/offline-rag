@@ -1484,10 +1484,12 @@ describe("Slice 16D-B3 conversation workspace UI", () => {
     const alerts = await screen.findAllByRole("alert");
     expect(alerts.some((el) => (el.textContent ?? "").length > 0)).toBe(true);
 
-    await user.type(screen.getByLabelText("Ask a follow-up"), "Q2 succeeds later");
+    const mrexSentinelQuestion = "magnetic resonance noise in saline fluid";
+    await user.type(screen.getByLabelText("Ask a follow-up"), mrexSentinelQuestion);
     await user.click(screen.getByRole("button", { name: "Send" }));
     await waitFor(() => expect(bodies).toHaveLength(2));
     expect(bodies[1]?.prior_turns).toEqual([]);
+    expect(bodies[1]?.question).toBe(mrexSentinelQuestion);
     expect(JSON.stringify(bodies[1])).not.toContain("Q1 failed first");
     expect(await screen.findByText("Recovered.")).toBeInTheDocument();
     expect(
@@ -1500,13 +1502,13 @@ describe("Slice 16D-B3 conversation workspace UI", () => {
     const userTexts = Array.from(
       thread!.querySelectorAll(".conversation-user-text"),
     ).map((el) => el.textContent);
-    expect(userTexts).toEqual(["Q1 failed first", "Q2 succeeds later"]);
+    expect(userTexts).toEqual(["Q1 failed first", mrexSentinelQuestion]);
 
     await user.type(screen.getByLabelText("Ask a follow-up"), "Q3 pending end");
     await user.click(screen.getByRole("button", { name: "Send" }));
     await waitFor(() => expect(bodies).toHaveLength(3));
     expect(bodies[2]?.prior_turns).toEqual([
-      { role: "user", text: "Q2 succeeds later" },
+      { role: "user", text: mrexSentinelQuestion },
       { role: "assistant", text: "Recovered." },
     ]);
     expect(JSON.stringify(bodies[2])).not.toContain("Q1 failed first");
@@ -1517,7 +1519,7 @@ describe("Slice 16D-B3 conversation workspace UI", () => {
     ).map((el) => el.textContent);
     expect(userTextsPending).toEqual([
       "Q1 failed first",
-      "Q2 succeeds later",
+      mrexSentinelQuestion,
       "Q3 pending end",
     ]);
     releaseQ3?.();

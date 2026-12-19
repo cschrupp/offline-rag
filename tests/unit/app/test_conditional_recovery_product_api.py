@@ -31,8 +31,15 @@ class _QualifiedRewriteStub:
         self.closed = False
 
     def rewrite_bound_query(
-        self, question: str, remaining_seconds: float, *, attempt_id: str
+        self,
+        question: str,
+        remaining_seconds: float,
+        *,
+        attempt_id: str,
+        provider_submission_started=None,
     ) -> str:
+        if provider_submission_started is not None:
+            provider_submission_started()
         self.calls.append((question, remaining_seconds))
         return self.query
 
@@ -146,16 +153,26 @@ def test_conversation_api_recovers_once_on_pinned_selected_scope(
 
         monkeypatch.setattr(WorkspaceMemory, "capture", capture)
 
+        sentinel_question = "magnetic resonance noise in saline fluid"
+        plural_question = "magnetic resonance noise in saline fluids"
+        assert hashlib.sha256(sentinel_question.encode()).hexdigest() == (
+            "a461750b69808b4e99704b1d5a529464f9c4f94acd847c3957a1c64771752fe9"
+        )
+        assert hashlib.sha256(plural_question.encode()).hexdigest() == (
+            "9c0a1ff40d8917063a60902a934f04f32eed394be6850bf39de13f242f29bf62"
+        )
+        assert sentinel_question != plural_question
         response = client.post(
             f"/v1/workspaces/{workspace_id}/conversation/turn",
             json={
-                "question": "What does the selected source say about this topic?",
+                "question": sentinel_question,
                 "source_ids": [alpha_id],
             },
         )
 
         assert response.status_code == 200, response.text
         body = response.json()
+        assert body["question"] == sentinel_question
         assert body["status"] == "answered"
         assert body["snapshot_id"] == admitted_snapshot_id
         assert (
@@ -170,6 +187,7 @@ def test_conversation_api_recovers_once_on_pinned_selected_scope(
         assert "one additional search" in body["recovery_notice"]
         assert generation_calls == 2
         assert len(rewrite.calls) == 1
+        assert rewrite.calls[0][0] == sentinel_question
         assert rewrite.calls[0][0] == body["question"]
         assert rewrite.closed
         assert len(assembler_calls) == 2

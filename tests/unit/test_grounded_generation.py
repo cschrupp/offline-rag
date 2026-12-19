@@ -204,6 +204,7 @@ def test_unauthorized_endpoint_not_probed() -> None:
     )
     client = MagicMock()
     generator = OpenAICompatibleGenerator(settings, client=client)
+    submissions = []
     probe = generator.probe()
     assert not probe.ok
     assert "rejected by network policy" in probe.reason
@@ -216,9 +217,11 @@ def test_unauthorized_endpoint_not_probed() -> None:
                 model="test-model",
                 temperature=0.0,
                 max_output_tokens=10,
-            )
+            ),
+            provider_submission_started=lambda: submissions.append("submitted"),
         )
     client.post.assert_not_called()
+    assert submissions == []
 
 
 def test_provider_http_failure_retains_only_safe_machine_diagnostics() -> None:

@@ -3539,50 +3539,91 @@ This follow-on keeps retrieval improvement in Seneca's existing snapshot-bound
 query workflow. It does not create a separate experimental application or
 change the accepted historical Slice 12 dispositions.
 
-### Current activation barriers
+### Recovery integration and activation state
 
-The inspected scientist runtime has generation enabled with the Human-selected
-Qwen4 configuration. Retrieval recovery remains disabled with one retry
-configured. The configured rewriter still has a placeholder model and an empty
-approved-model list; it is not ready to run, and the generator identity must
-not be silently substituted for it.
+The disconnected state described in earlier planning is historical. Before the
+canonical integration, the workspace runtime passed `allow_recovery=False` and
+the bounded conditional implementation lived only on a research branch. That
+was the pre-integration activation barrier, not the current code state.
 
-The canonical product route is independently gated: `_SnapshotQueryRuntimeEntry`
-passes `allow_recovery=False` to `GroundedGenerationOrchestrator`. Changing
-only `retrieval_recovery.enabled` therefore cannot activate recovery from the
-workspace query UI. The accepted conditional post-abstention implementation
-remains on its research branch and is not connected to the canonical route.
+At the integrated product baseline (`7f65e624`), recovery is connected through
+the snapshot-bound workspace runtime and remains **disabled by default**. The
+application settings default `retrieval_recovery.enabled` to false with no
+experimental strategy selected. When explicitly configured for product-v2 with
+an approved R1 or R2 strategy, the shared query core can recover after either
+empty assembled evidence or a validated `insufficient_support` generation
+abstention. These triggers share one recovery opportunity. The workspace
+entry's `allow_recovery=False` still disables the legacy coordinator path; it
+does not suppress the separately gated conditional strategy path. No live
+qualification or production promotion has established retrieval benefit.
 
-The current `sufficiency-v1` decision is `empty_context_v1`: an empty assembled
-evidence list is insufficient and a non-empty list proceeds to generation.
-This is an initial pre-generation trigger. A valid generated
-`insufficient_support` abstention after non-empty evidence does not enter the
-current recovery path. The retained MReX diagnostic shows this gap: one request
-assembled 5 evidence units from 30 candidates, invoked the generator once,
-returned `insufficient_support`, and recorded no recovery attempt. The trace
-keeps hashes rather than the question text; its question hash does not match
-the exact 40-character development-regression query, so it is evidence of the
-trigger behavior on the bound snapshot, not an exact query-identity match.
-Other retained turns with the same submitted-question hash show the
-contextual resolver changing the effective retrieval-question hash even when
-`context_used` is false. Matched regression runs must therefore record and
-control both submitted-question and effective retrieval-question identities;
-`context_used=false` alone does not prove that the retrieval input was
-unchanged.
+The rewriter endpoint and model remain independently authorized settings. A
+generator identity is not a permitted implicit substitute. The actual
+workstation configuration must be inspected and both matched arms must use the
+same pinned snapshot, selected source scope, submitted questions, generator
+configuration and other non-treatment settings. The current enabled/disabled
+settings of a particular running server are not asserted by this source-level
+status.
+
+The previously retained MReX conversation trace is a historical observation
+of the pre-integration behavior: it assembled five evidence units from 30
+candidates, generated an `insufficient_support` abstention and recorded no
+recovery attempt. Its question hash does not match the exact prepared sentinel
+identity; it is not a matched measurement of the six-case comparison.
+Historical traces also show that the conversational resolver can change the
+effective retrieval-question hash with `context_used=false`. Matched runs must
+therefore bind both submitted and effective retrieval-question identities,
+including resolver state.
 
 ### Development regression set
 
 The private, source-bound development set is
 `~/.local/share/seneca/qualifications/retrieval-development-regressions/well-logging-v1.json`.
-It is prepared but has not been run as a new set, is not part of Gold Lab, and
+The verified file is mode 0600 and has SHA-256
+`6b6413d01086565a80f24d77e673d54fc22d9fe668d801299abd8a71b1fa0a73`. It is
+prepared but has not been run as a new set, is not part of Gold Lab, and
 contains no independent expert judgments. It binds six source-verified queries
 to the historical revision-10, 20-source Well Logging snapshot. The known MReX
 case retains the exact pages 64–65 passage, immutable chunk and parent IDs,
 passage digest, and original dense and lexical ranks in the private manifest.
-The five additional cases cover T2 echo-train interpretation, gas response
-across density and neutron logs, NPHI meaning and units, SP meaning and stated
-mechanism, and the factors determining formation factor. Their exact source
-blocks and digests are retained for repeatable regression checks.
+Its exact submitted question is the singular `magnetic resonance noise in
+saline fluid` (40 characters; SHA-256
+`a461750b69808b4e99704b1d5a529464f9c4f94acd847c3957a1c64771752fe9`). The
+plural `magnetic resonance noise in saline fluids` is a separate 41-character
+query (SHA-256
+`9c0a1ff40d8917063a60902a934f04f32eed394be6850bf39de13f242f29bf62`) and is
+not the submitted-query identity to which the manifest's historical ranks
+refer. The five additional cases cover T2 echo-train interpretation, gas
+response across density and neutron logs, NPHI meaning and units, SP meaning
+and stated mechanism, and the factors determining formation factor. Their
+exact source blocks and digests are retained for repeatable regression
+checks.
+
+The matched comparison uses fresh conversations and the same admitted
+revision-10 snapshot, 20-source scope, six submitted questions, resolver
+configuration, generation model, prompt and other non-treatment settings.
+R0 has recovery disabled and no experimental strategy. R2 differs only by
+enabling the approved R2 recovery strategy and its separately approved
+rewriter configuration; do not substitute the generation model for the
+rewriter. Record the effective retrieval question and resolver metadata for
+every turn. The comparison remains unexecuted.
+
+Each arm must report recovery eligibility/trigger; direct branch ranks and
+target admission; fused candidate admission/displacement; reranker
+rank/survival; assembled evidence; actual citations and source passage;
+technical correctness, completeness and support assessment; logical generation
+attempts; logical rewrite calls; actual generation and rewriter provider-adapter
+submissions (including a local-reset retry); budget denials; and per-stage
+plus end-to-end latency.
+
+| Case | Submitted-query identity | Recovery trigger | Direct retrieval / candidate path | Reranker and assembled evidence | Citation and answer assessment | Logical generation / rewrite calls | Provider submissions / denials | Latency |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `mrex-saline-fluid-noise` | Singular query hash above | Pending | Pending | Pending | Pending | Pending | Pending | Pending |
+| `mrex-t2-echo-train` | Private manifest | Pending | Pending | Pending | Pending | Pending | Pending | Pending |
+| `gas-neutron-density-separation` | Private manifest | Pending | Pending | Pending | Pending | Pending | Pending | Pending |
+| `wireline-nphi-meaning-and-units` | Private manifest | Pending | Pending | Pending | Pending | Pending | Pending | Pending |
+| `well-logging-sp-history` | Private manifest | Pending | Pending | Pending | Pending | Pending | Pending | Pending |
+| `archie-formation-factor-determinants` | Private manifest | Pending | Pending | Pending | Pending | Pending | Pending | Pending |
 
 The original MReX ranks remain historical references, not current matched
 measurements or acceptance thresholds. They record raw-query dense rank 719
@@ -3596,32 +3637,46 @@ selection, or candidate policy specifically to the known target. Do not change
 protected Gold Lab populations or substitute development results for
 scientific benchmarks.
 
-### Smallest safe canonical integration and qualification plan
+### Current implementation and remaining qualification
 
-1. Keep product recovery disabled by default. Do not treat a settings toggle
-   as activation while the canonical query route has a hard-coded recovery
-   gate.
-2. Connect the accepted bounded recovery logic through the existing
-   `_SnapshotQueryRuntimeEntry` and `GroundedGenerationOrchestrator`; retain
-   the existing snapshot, source-scope, index, context, citation, cancellation,
-   and deadline checks. Reuse one shared recovery slot so empty-context and
-   validated post-generation `insufficient_support` triggers cannot each
-   consume an attempt.
-3. Require a separately approved rewriter endpoint and model identity before
-   any recovery call. Preserve the original answer intent and evidence
-   requirements. Do not recover from provider errors, invalid output or
-   citations, security failures, cancellation, or ambiguous intent.
-4. Add deterministic canonical-API qualification for empty-context recovery,
-   non-empty evidence followed by a valid `insufficient_support` abstention,
-   successful recovery, persistent abstention, and all ineligible failure
-   paths. Verify a single terminal conversation result and no provisional
-   abstention publication or extra Knowledge Memory capture.
-5. Before any retrieval change is considered for activation, run a matched
-   baseline/candidate comparison over the six private development cases and
-   bind both submitted and effective retrieval-question identities, including
-   resolver state. Report retrieval ranks, candidate admission/displacement,
-   reranker and assembly evidence, citation/answer outcomes where generation
-   is authorized, and additional calls, latency and cost. Keep formal
-   scientific evaluation and promotion as separate authorization gates.
+The canonical integration is provider-free accepted at `7f65e624`; this
+corrective candidate adds symmetrical private retrieval observation for the
+disabled arm and a shared 24-submission ceiling for both arms. The observer
+records the canonical dense, lexical and fused retrieval outputs without
+enabling the recovery rewriter or R2 candidate retention. Budget accounting
+separately records logical generation attempts, logical rewrite calls,
+generation and rewriter HTTP submissions, and denied submissions. Each
+submission is charged immediately before the adapter issues its HTTP POST, so
+transport failures and a local-runner reset retry are charged. One shared
+in-process budget object must span both arms and all six cases; the comparison
+is sequential. If its process is interrupted, stop the comparison instead of
+resuming with a fresh budget.
 
-No recovery activation or inference is authorized by this roadmap entry.
+Provider-free API and UI qualification submits the exact singular MReX sentinel
+through the ordinary workspace surfaces. These fixtures establish query
+identity and workflow feasibility only; they do not reproduce the historical
+20-source retrieval outcome or establish answer quality.
+
+Before any live comparison:
+
+1. Inspect the effective scientist runtime settings and pin the exact
+   revision-10 snapshot, 20-source scope, generator configuration and resolver
+   behavior. Recovery remains off for R0.
+2. Obtain explicit approval for the separately identified rewriter endpoint
+   and model. Do not substitute the answer-generation model. R2 is the only
+   recovery treatment in this comparison.
+3. Execute the six cases sequentially with fresh conversations and identical
+   non-treatment settings. Use the one shared 24-provider-submission budget.
+   Count each HTTP submission, including a local-runner retry, and stop when
+   the budget denies another call rather than increasing the ceiling.
+4. Record submitted and effective question identities; trigger eligibility;
+   branch ranks and candidate admission/displacement; reranker survival;
+   assembled evidence; citation and source support; blinded technical answer
+   assessment; separated generation/rewrite/provider counts; and per-stage
+   plus total latency in the matrix above.
+5. Treat the development set as a target-known engineering regression with no
+   independent expert judgments. Keep scientific evaluation and production
+   promotion as separate authorization gates.
+
+Recovery remains disabled by default. This roadmap entry does not authorize
+live inference, runtime activation, merging, or production promotion.

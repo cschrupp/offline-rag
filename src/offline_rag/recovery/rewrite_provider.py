@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+from collections.abc import Callable
 from typing import Any
 
 import httpx
@@ -187,6 +188,7 @@ class OpenAICompatibleRecoveryRewriter:
         remaining_seconds: float,
         *,
         attempt_id: str | None = None,
+        provider_submission_started: Callable[[], None] | None = None,
     ) -> str:
         """Produce one retrieval query without document text or answer history."""
         messages = build_conditional_recovery_rewrite_messages(question)
@@ -194,6 +196,7 @@ class OpenAICompatibleRecoveryRewriter:
             messages,
             remaining_seconds=remaining_seconds,
             attempt_id=attempt_id,
+            provider_submission_started=provider_submission_started,
             provenance=build_conditional_recovery_rewrite_attempt_provenance(
                 self.settings
             ),
@@ -206,6 +209,7 @@ class OpenAICompatibleRecoveryRewriter:
         *,
         remaining_seconds: float | None = None,
         attempt_id: str | None = None,
+        provider_submission_started: Callable[[], None] | None = None,
         provenance: RecoveryRewriteProvenanceV1 | None = None,
     ) -> tuple[RecoveryRewriteOutputV1, RecoveryRewriteProvenanceV1]:
         attempt = provenance or build_recovery_rewrite_attempt_provenance(
@@ -231,6 +235,8 @@ class OpenAICompatibleRecoveryRewriter:
             ):
                 headers["X-Seneca-Request-ID"] = attempt_id
             try:
+                if provider_submission_started is not None:
+                    provider_submission_started()
                 response = self._client.post(
                     url,
                     json=body,

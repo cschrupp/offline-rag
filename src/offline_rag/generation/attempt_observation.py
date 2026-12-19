@@ -14,6 +14,14 @@ from offline_rag.domain.indexing import (
 )
 
 
+class ProviderSubmissionBudgetExceeded(RuntimeError):
+    """A bounded evaluation denied a provider invocation before dispatch."""
+
+    def __init__(self, stage: Literal["generation", "rewriter"]) -> None:
+        super().__init__(f"provider submission budget exhausted before {stage}")
+        self.stage = stage
+
+
 @dataclass(frozen=True)
 class GenerationAttemptEventV1:
     """One initial/recovery attempt; emitted only to an explicit local observer."""
@@ -32,6 +40,7 @@ class GenerationAttemptEventV1:
     context_latency_ms: int | None
     generation_latency_ms: int | None
     rewrite_latency_ms: int | None = None
+    logical_rewrite_call: bool = False
     rewriter_config_hash: str | None = None
     rewrite_prompt_contract: str | None = None
     rewriter_model: str | None = None

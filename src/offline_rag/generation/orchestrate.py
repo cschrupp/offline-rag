@@ -20,7 +20,10 @@ from offline_rag.domain.indexing import (
     HybridRerankContextResult,
     LexicalCandidate,
 )
-from offline_rag.generation.attempt_observation import GenerationAttemptEventV1
+from offline_rag.generation.attempt_observation import (
+    GenerationAttemptEventV1,
+    ProviderSubmissionBudgetExceeded,
+)
 from offline_rag.generation.executor import (
     GenerationContextProvenance,
     GroundedGenerationError,
@@ -150,7 +153,8 @@ class GroundedAnswerOrchestrator:
         document_ids: frozenset[str] | None = None,
         checkpoint: Callable[[str], None] | None = None,
         remaining_seconds: Callable[[], float] | None = None,
-        provider_invocation_started: Callable[[], None] | None = None,
+        provider_submission_started: Callable[[], None] | None = None,
+        recovery_provider_submission_started: Callable[[], None] | None = None,
         provider_correlation_id: str | None = None,
         attempt_observer: Callable[[GenerationAttemptEventV1], None] | None = None,
         product_v2: bool = False,
@@ -172,7 +176,8 @@ class GroundedAnswerOrchestrator:
             document_ids=document_ids,
             checkpoint=checkpoint,
             remaining_seconds=remaining_seconds,
-            provider_invocation_started=provider_invocation_started,
+            provider_submission_started=provider_submission_started,
+            recovery_provider_submission_started=(recovery_provider_submission_started),
             provider_correlation_id=provider_correlation_id,
             attempt_observer=attempt_observer,
             product_v2=product_v2,
@@ -195,7 +200,8 @@ class GroundedAnswerOrchestrator:
         document_ids: frozenset[str] | None = None,
         checkpoint: Callable[[str], None] | None = None,
         remaining_seconds: Callable[[], float] | None = None,
-        provider_invocation_started: Callable[[], None] | None = None,
+        provider_submission_started: Callable[[], None] | None = None,
+        recovery_provider_submission_started: Callable[[], None] | None = None,
         provider_correlation_id: str | None = None,
         attempt_observer: Callable[[GenerationAttemptEventV1], None] | None = None,
         product_v2: bool = False,
@@ -226,6 +232,8 @@ class GroundedAnswerOrchestrator:
                 except AttributeError:
                     pass
                 raise
+
+        recovery_observation_state: dict | None = None
 
         def observe_attempt(
             *,
@@ -274,6 +282,10 @@ class GroundedAnswerOrchestrator:
                 context_latency_ms=context_latency_ms,
                 generation_latency_ms=generation_latency_ms,
                 rewrite_latency_ms=rewrite_latency_ms,
+                logical_rewrite_call=(
+                    recovery_observation_state is not None
+                    and recovery_observation_state.get("rewrite_calls", 0) > 0
+                ),
                 rewriter_config_hash=(
                     build_conditional_recovery_rewriter_config_hash(
                         recovery_settings.rewriter
@@ -336,6 +348,14 @@ class GroundedAnswerOrchestrator:
             }
             if strategy is not None:
                 assemble_args.update(options)
+            elif attempt_observer is not None and callable(
+                options.get("capture_retrieval")
+            ):
+                # Private evaluation observation is orthogonal to recovery. It
+                # records the same canonical retrieval branches for the
+                # disabled baseline without enabling rewrite or candidate-pool
+                # behavior.
+                assemble_args["capture_retrieval"] = options["capture_retrieval"]
             try:
                 context = self._assembler.assemble(**assemble_args)
             except HybridRerankContextError as exc:
@@ -396,19 +416,14 @@ class GroundedAnswerOrchestrator:
 
         initial_context_started = time.perf_counter()
         try:
-            context, context_ms = assemble(
-                **(
-                    {
-                        "capture_pool": capture_pool,
-                        "capture_retrieval": (
-                            capture_retrieval if attempt_observer is not None else None
-                        ),
-                        "checkpoint": checkpoint,
-                    }
-                    if strategy
-                    else {}
+            initial_assemble_kwargs = {}
+            if strategy is not None:
+                initial_assemble_kwargs.update(
+                    {"capture_pool": capture_pool, "checkpoint": checkpoint}
                 )
-            )
+            if attempt_observer is not None:
+                initial_assemble_kwargs["capture_retrieval"] = capture_retrieval
+            context, context_ms = assemble(**initial_assemble_kwargs)
         except Exception as exc:
             observe_attempt(
                 attempt_id="initial",
@@ -555,7 +570,7 @@ class GroundedAnswerOrchestrator:
                         product_v2=True,
                         checkpoint=checkpoint,
                         remaining_seconds=remaining_seconds,
-                        provider_invocation_started=provider_invocation_started,
+                        provider_submission_started=provider_submission_started,
                         provider_correlation_id=provider_correlation_id,
                     )
                 else:
@@ -568,6 +583,21 @@ class GroundedAnswerOrchestrator:
                         check_ready=False,
                         source_name_by_document_id=scoped_names,
                     )
+            except ProviderSubmissionBudgetExceeded as exc:
+                observe_attempt(
+                    attempt_id=attempt_id,
+                    role=role,
+                    retrieval_query=attempt_query,
+                    context=active_context,
+                    context_latency_ms=active_context_ms,
+                    generation_latency_ms=int(
+                        (time.perf_counter() - generation_started) * 1000
+                    ),
+                    rewrite_latency_ms=rewrite_latency_ms,
+                    failure_stage="provider_budget_generation",
+                    failure_class=type(exc).__name__,
+                )
+                raise
             except GroundedGenerationError as exc:
                 observe_attempt(
                     attempt_id=attempt_id,
@@ -625,6 +655,7 @@ class GroundedAnswerOrchestrator:
                 "retrieval_attempts": 0,
                 "additional_generation_submissions": 0,
             }
+            recovery_observation_state = recovery_block
             recovery_block["rewriter_provider"] = "openai_compatible"
             recovery_block["rewriter_model"] = recovery_settings.rewriter.model
             recovery_block["rewriter_config_hash"] = (
@@ -674,10 +705,29 @@ class GroundedAnswerOrchestrator:
                         retrieval_q,
                         budget,
                         attempt_id=recovery_block["attempt_id"],
+                        provider_submission_started=(
+                            recovery_provider_submission_started
+                        ),
                     ).strip()
                     recovery_block["rewrite_latency_ms"] = int(
                         (time.perf_counter() - rewrite_started) * 1000
                     )
+                except ProviderSubmissionBudgetExceeded as exc:
+                    recovery_block["failure_stage"] = "provider_submission_budget"
+                    recovery_block["failure_class"] = type(exc).__name__
+                    recovery_block["rewrite_latency_ms"] = int(
+                        (time.perf_counter() - rewrite_started) * 1000
+                    )
+                    observe_attempt(
+                        attempt_id=recovery_block["attempt_id"],
+                        role="recovery",
+                        retrieval_query=retrieval_q,
+                        context=None,
+                        rewrite_latency_ms=recovery_block["rewrite_latency_ms"],
+                        failure_stage="provider_budget_rewriter",
+                        failure_class=type(exc).__name__,
+                    )
+                    raise
                 except RecoveryRewriteError as exc:
                     recovery_block["failure_stage"] = "rewrite"
                     recovery_block["failure_class"] = exc.failure_reason

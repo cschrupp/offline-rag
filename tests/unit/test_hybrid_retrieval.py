@@ -344,6 +344,26 @@ def test_hybrid_sequential_branch_depths_and_truncation() -> None:
     ]
     assert [candidate.chunk_id for candidate in captured[0][2]] == ["c1", "c2"]
 
+    plain_result = retriever.retrieve(
+        query="q",
+        corpus_name="default",
+        top_k=2,
+    )
+    assert plain_result.candidates == result.candidates
+    assert plain_result.dense_index_id == result.dense_index_id
+    assert plain_result.lexical_index_id == result.lexical_index_id
+    assert plain_result.fusion_config_hash == result.fusion_config_hash
+
+    plain_result = retriever.retrieve(
+        query="q",
+        corpus_name="default",
+        top_k=2,
+    )
+    assert plain_result.candidates == result.candidates
+    assert plain_result.dense_index_id == result.dense_index_id
+    assert plain_result.lexical_index_id == result.lexical_index_id
+    assert plain_result.fusion_config_hash == result.fusion_config_hash
+
 
 def test_hybrid_valid_empty_branches() -> None:
     settings = AppSettings()

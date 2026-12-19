@@ -333,7 +333,7 @@ def _execute_snapshot_query(
         answer_intent=answer_intent,
         checkpoint=checkpoint,
         remaining_seconds=(None if control is None else control.remaining_seconds),
-        provider_invocation_started=(
+        provider_submission_started=(
             None if control is None else control.mark_provider_invocation_started
         ),
         provider_correlation_id=provider_correlation_id,

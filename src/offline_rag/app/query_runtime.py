@@ -59,7 +59,8 @@ class _SnapshotQueryRuntimeEntry:
         answer_intent: str | None = None,
         checkpoint: CheckpointFn | None = None,
         remaining_seconds: RemainingSecondsFn | None = None,
-        provider_invocation_started: Callable[[], None] | None = None,
+        provider_submission_started: Callable[[], None] | None = None,
+        recovery_provider_submission_started: Callable[[], None] | None = None,
         provider_correlation_id: str | None = None,
         attempt_observer: Callable[[GenerationAttemptEventV1], None] | None = None,
         document_ids: frozenset[str] | None = None,
@@ -88,7 +89,10 @@ class _SnapshotQueryRuntimeEntry:
             "document_ids": document_ids,
             "checkpoint": checkpoint,
             "remaining_seconds": remaining_seconds,
-            "provider_invocation_started": provider_invocation_started,
+            "provider_submission_started": provider_submission_started,
+            "recovery_provider_submission_started": (
+                recovery_provider_submission_started
+            ),
             "provider_correlation_id": provider_correlation_id,
             "product_v2": True,
         }
@@ -164,7 +168,8 @@ class SnapshotQueryRuntimeHandle:
         answer_intent: str | None = None,
         checkpoint: CheckpointFn | None = None,
         remaining_seconds: RemainingSecondsFn | None = None,
-        provider_invocation_started: Callable[[], None] | None = None,
+        provider_submission_started: Callable[[], None] | None = None,
+        recovery_provider_submission_started: Callable[[], None] | None = None,
         provider_correlation_id: str | None = None,
         attempt_observer: Callable[[GenerationAttemptEventV1], None] | None = None,
         document_ids: frozenset[str] | None = None,
@@ -174,7 +179,10 @@ class SnapshotQueryRuntimeHandle:
             "answer_intent": answer_intent,
             "checkpoint": checkpoint,
             "remaining_seconds": remaining_seconds,
-            "provider_invocation_started": provider_invocation_started,
+            "provider_submission_started": provider_submission_started,
+            "recovery_provider_submission_started": (
+                recovery_provider_submission_started
+            ),
             "provider_correlation_id": provider_correlation_id,
             "document_ids": document_ids,
         }

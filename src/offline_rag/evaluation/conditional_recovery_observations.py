@@ -176,6 +176,11 @@ class ConditionalRecoveryCaseObservationV1(BaseModel):
     attempts: list[ConditionalRecoveryAttemptObservationV1] = Field(
         min_length=1, max_length=2
     )
+    logical_generation_attempts: int = Field(default=0, ge=0)
+    logical_rewrite_calls: int = Field(default=0, ge=0)
+    generation_provider_submissions: int = Field(default=0, ge=0)
+    rewriter_provider_submissions: int = Field(default=0, ge=0)
+    provider_budget_denials: int = Field(default=0, ge=0)
 
 
 class ConditionalRecoveryAttemptCollector:
@@ -195,6 +200,8 @@ class ConditionalRecoveryAttemptCollector:
         self.bindings = bindings
         self.request_id: str | None = None
         self.attempts: dict[str, ConditionalRecoveryAttemptObservationV1] = {}
+        self.logical_generation_attempts = 0
+        self.logical_rewrite_calls = 0
 
     def observe(self, event: GenerationAttemptEventV1) -> None:
         """Store one attempt; duplicate IDs or cross-request events fail closed."""
@@ -236,6 +243,12 @@ class ConditionalRecoveryAttemptCollector:
             )
         ):
             raise ValueError("retrieval candidate escaped the frozen source scope")
+        if (event.result is not None and event.result.generator_invoked) or (
+            event.failure_stage in {"generation", "provider_budget_generation"}
+        ):
+            self.logical_generation_attempts += 1
+        if event.logical_rewrite_call:
+            self.logical_rewrite_calls += 1
         latency = metadata.get("latency_ms")
         latency = _bounded_latency(latency)
         reranked = (
@@ -403,7 +416,13 @@ class ConditionalRecoveryAttemptCollector:
             failure_class=event.failure_class,
         )
 
-    def seal(self) -> ConditionalRecoveryCaseObservationV1:
+    def seal(
+        self,
+        *,
+        generation_provider_submissions: int = 0,
+        rewriter_provider_submissions: int = 0,
+        provider_budget_denials: int = 0,
+    ) -> ConditionalRecoveryCaseObservationV1:
         """Return a deterministic, independently identifiable case record."""
         ordered = sorted(
             self.attempts.values(),
@@ -419,6 +438,11 @@ class ConditionalRecoveryAttemptCollector:
             original_question_sha256=self._question_hash,
             bindings=self.bindings,
             attempts=ordered,
+            logical_generation_attempts=self.logical_generation_attempts,
+            logical_rewrite_calls=self.logical_rewrite_calls,
+            generation_provider_submissions=generation_provider_submissions,
+            rewriter_provider_submissions=rewriter_provider_submissions,
+            provider_budget_denials=provider_budget_denials,
         )
 
 

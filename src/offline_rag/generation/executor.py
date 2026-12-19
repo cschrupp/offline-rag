@@ -16,6 +16,9 @@ from offline_rag.core.document_metadata import (
 from offline_rag.core.ids import PROMPT_GROUNDED_PROVENANCE_V2, PROMPT_GROUNDED_V1
 from offline_rag.domain.generation import GroundedAnswerBlock, GroundedAnswerResult
 from offline_rag.domain.indexing import EvidenceUnit
+from offline_rag.generation.attempt_observation import (
+    ProviderSubmissionBudgetExceeded,
+)
 from offline_rag.generation.citations import (
     resolve_citations,
     validate_citation_membership,
@@ -49,7 +52,11 @@ from offline_rag.generation.prompt import (
     build_prompt_grounded_v1,
 )
 from offline_rag.generation.prompt_evidence import PromptEvidence
-from offline_rag.generation.protocol import Generator, GeneratorRequest
+from offline_rag.generation.protocol import (
+    Generator,
+    GeneratorRequest,
+    GeneratorResponse,
+)
 from offline_rag.generation.schema import parse_grounded_answer_v1
 from offline_rag.generation.schema_v2 import parse_grounded_answer_v2
 from offline_rag.generation.status import (
@@ -138,12 +145,46 @@ def _generate_with_local_reset_recovery(
     """Retry one exact local Ollama runner reset with the same request."""
     started = time.perf_counter()
     attempts: list[dict[str, Any]] = []
+    deadline_call = getattr(generator, "generate_with_timeout", None)
+
+    def dispatch(attempt: int, *, timeout: float | None = None) -> GeneratorResponse:
+        callback = (
+            None if on_attempt_start is None else lambda: on_attempt_start(attempt)
+        )
+        generate_method = getattr(generator, "generate", None)
+        timeout_method = getattr(generator, "generate_with_timeout", None)
+        native_generate = (
+            isinstance(generator, OpenAICompatibleGenerator)
+            and getattr(generate_method, "__func__", None)
+            is OpenAICompatibleGenerator.generate
+        )
+        native_timeout = (
+            isinstance(generator, OpenAICompatibleGenerator)
+            and getattr(timeout_method, "__func__", None)
+            is OpenAICompatibleGenerator.generate_with_timeout
+        )
+        if native_generate and timeout is None:
+            return generator.generate(request, provider_submission_started=callback)
+        if native_timeout and timeout is not None:
+            return generator.generate_with_timeout(
+                request,
+                timeout_seconds=timeout,
+                provider_submission_started=callback,
+            )
+
+        # Injected test/local generators have no HTTP submission hook. Charge
+        # immediately before invoking their dispatch method.
+        if callback is not None:
+            callback()
+        if timeout is None:
+            return generator.generate(request)
+        return deadline_call(request, timeout_seconds=timeout)
+
     if require_first_deadline:
         if checkpoint is not None:
             # A control-plane cancellation/deadline must keep its application
             # error identity; it is not a provider execution failure.
             checkpoint("before_deadline_bound_generation")
-        deadline_call = getattr(generator, "generate_with_timeout", None)
         remaining = 0.0 if remaining_seconds is None else remaining_seconds()
         if remaining <= 0 or not callable(deadline_call):
             raise GroundedGenerationError(
@@ -151,15 +192,9 @@ def _generate_with_local_reset_recovery(
             )
     try:
         if require_first_deadline:
-            if on_attempt_start is not None:
-                on_attempt_start(1)
-            response = deadline_call(
-                request, timeout_seconds=min(timeout_seconds, remaining)
-            )
+            response = dispatch(1, timeout=min(timeout_seconds, remaining))
         else:
-            if on_attempt_start is not None:
-                on_attempt_start(1)
-            response = generator.generate(request)
+            response = dispatch(1)
     except OpenAICompatibleGeneratorError as first_error:
         first_ms = int((time.perf_counter() - started) * 1000)
         attempts.append(_provider_attempt_record(1, first_error, first_ms))
@@ -188,9 +223,7 @@ def _generate_with_local_reset_recovery(
             )
         retry_started = time.perf_counter()
         try:
-            if on_attempt_start is not None:
-                on_attempt_start(2)
-            response = retry(request, timeout_seconds=retry_timeout)
+            response = dispatch(2, timeout=retry_timeout)
         except OpenAICompatibleGeneratorError as retry_error:
             retry_ms = int((time.perf_counter() - retry_started) * 1000)
             attempts.append(_provider_attempt_record(2, retry_error, retry_ms))
@@ -201,6 +234,8 @@ def _generate_with_local_reset_recovery(
                 first_ms + retry_ms,
                 True,
             )
+        except ProviderSubmissionBudgetExceeded:
+            raise
         except Exception as retry_error:  # noqa: BLE001
             retry_ms = int((time.perf_counter() - retry_started) * 1000)
             attempts.append(
@@ -225,6 +260,8 @@ def _generate_with_local_reset_recovery(
         return _GenerationCallOutcome(
             response, None, attempts, first_ms + retry_ms, True
         )
+    except ProviderSubmissionBudgetExceeded:
+        raise
     except Exception as error:  # noqa: BLE001
         elapsed_ms = int((time.perf_counter() - started) * 1000)
         attempts.append(
@@ -378,7 +415,7 @@ class GroundedGenerationExecutor:
         product_v2: bool = False,
         checkpoint: Callable[[str], None] | None = None,
         remaining_seconds: Callable[[], float] | None = None,
-        provider_invocation_started: Callable[[], None] | None = None,
+        provider_submission_started: Callable[[], None] | None = None,
         provider_correlation_id: str | None = None,
     ) -> GroundedAnswerResult:
         """Execute grounded generation from fixed EvidenceUnit[].
@@ -406,7 +443,7 @@ class GroundedGenerationExecutor:
                 source_name_by_document_id=source_name_by_document_id,
                 checkpoint=checkpoint,
                 remaining_seconds=remaining_seconds,
-                provider_invocation_started=provider_invocation_started,
+                provider_submission_started=provider_submission_started,
                 provider_correlation_id=provider_correlation_id,
             )
 
@@ -908,7 +945,7 @@ class GroundedGenerationExecutor:
         source_name_by_document_id: Mapping[str, str] | None,
         checkpoint: Callable[[str], None] | None,
         remaining_seconds: Callable[[], float] | None,
-        provider_invocation_started: Callable[[], None] | None,
+        provider_submission_started: Callable[[], None] | None,
         provider_correlation_id: str | None,
     ) -> GroundedAnswerResult:
         name = validate_corpus_name(corpus_name)
@@ -1041,8 +1078,8 @@ class GroundedGenerationExecutor:
             ),
             on_attempt_start=(
                 None
-                if provider_invocation_started is None
-                else lambda _attempt: provider_invocation_started()
+                if provider_submission_started is None
+                else lambda _attempt: provider_submission_started()
             ),
         )
         gen_ms = generation_call.elapsed_ms
