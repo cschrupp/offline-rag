@@ -65,7 +65,7 @@ def _context_latency_ms(context: HybridRerankContextResult) -> int:
     if isinstance(breakdown, dict) and "total" in breakdown:
         try:
             return int(breakdown["total"])
-        except TypeError, ValueError:
+        except (TypeError, ValueError):
             return 0
     return 0
 
@@ -345,6 +345,7 @@ class GroundedAnswerOrchestrator:
                 "chunk_set_id": chunk_set_id,
                 "corpus_id": corpus_id,
                 "document_ids": document_ids,
+                "source_name_by_document_id": source_name_by_document_id,
             }
             if strategy is not None:
                 assemble_args.update(options)
@@ -356,6 +357,8 @@ class GroundedAnswerOrchestrator:
                 # disabled baseline without enabling rewrite or candidate-pool
                 # behavior.
                 assemble_args["capture_retrieval"] = options["capture_retrieval"]
+                if callable(options.get("capture_pool")):
+                    assemble_args["capture_pool"] = options["capture_pool"]
             try:
                 context = self._assembler.assemble(**assemble_args)
             except HybridRerankContextError as exc:
@@ -422,6 +425,7 @@ class GroundedAnswerOrchestrator:
                     {"capture_pool": capture_pool, "checkpoint": checkpoint}
                 )
             if attempt_observer is not None:
+                initial_assemble_kwargs["capture_pool"] = capture_pool
                 initial_assemble_kwargs["capture_retrieval"] = capture_retrieval
             context, context_ms = assemble(**initial_assemble_kwargs)
         except Exception as exc:

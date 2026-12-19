@@ -51,6 +51,7 @@ type Props = {
   onAsk: () => void;
   onRetryQuestion?: (turn: IncompleteUserTurn) => void;
   canRetryQuestion?: (turn: IncompleteUserTurn) => boolean;
+  onInspectFailedTurn?: (turn: IncompleteUserTurn) => void;
   onConversationAction: (
     entryId: string,
     operation: ConversationActionOperation,
@@ -118,6 +119,7 @@ export function AskPanel({
   onAsk,
   onRetryQuestion,
   canRetryQuestion,
+  onInspectFailedTurn,
   onConversationAction,
   onSummarizeRecentConversation,
   canSummarizeRecentConversation,
@@ -395,6 +397,14 @@ export function AskPanel({
                         onEdit={editQuestion}
                         onRetry={canRetryQuestion?.(turn) ? () => onRetryQuestion?.(turn) : undefined}
                       />
+                      {turn.failure?.traceId && onInspectFailedTurn ? (
+                        <Button
+                          variant="secondary"
+                          onClick={() => onInspectFailedTurn(turn)}
+                        >
+                          View retrieval diagnostics
+                        </Button>
+                      ) : null}
                     </>
                   )}
                 </div>

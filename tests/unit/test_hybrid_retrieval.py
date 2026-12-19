@@ -138,6 +138,28 @@ def test_fusion_config_hash_ignores_output_top_k() -> None:
     assert build_fusion_config_hash(settings3) != h1
 
 
+def test_crq_fusion_identity_preserves_defaults_and_binds_treatments() -> None:
+    settings = AppSettings()
+    default_hash = build_fusion_config_hash(settings)
+    assert build_fusion_config_hash(
+        settings,
+        dense_top_k=settings.fusion.dense_top_k,
+        lexical_top_k=settings.fusion.lexical_top_k,
+    ) == default_hash
+
+    broad_depth_hash = build_fusion_config_hash(
+        settings, dense_top_k=256, lexical_top_k=256
+    )
+    nominated_hash = build_fusion_config_hash(
+        settings,
+        dense_top_k=256,
+        lexical_top_k=256,
+        nomination_contract="section-nomination-24-plus-6-v1",
+    )
+    assert broad_depth_hash != default_hash
+    assert nominated_hash != broad_depth_hash
+
+
 def _settings(tmp_path: Path) -> AppSettings:
     settings = AppSettings()
     settings = settings.model_copy(

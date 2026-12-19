@@ -52,6 +52,11 @@ from offline_rag.app.ingest_upload import validate_ingest_http_envelope
 from offline_rag.app.operations import OperationHandle
 from offline_rag.app.query import MAX_QUESTION_CHARS, run_workspace_query
 from offline_rag.app.runtime import ApplicationRuntime
+from offline_rag.app.traces import (
+    ProductTraceStore,
+    WorkspaceGenerationDiagnostics,
+    WorkspaceQueryDiagnosticsResponse,
+)
 from offline_rag.app.workspace.etag import format_etag, parse_if_match
 from offline_rag.app.workspace.inspection_enrollment import (
     enroll_existing_native_sidecar,
@@ -509,6 +514,96 @@ def list_sources(request: Request, workspace_id: str) -> JSONResponse:
         "sources": [source_view(s) for s in record.sources if s.active],
     }
     return _etag_response(body, revision=record.revision)
+
+
+@router.get(
+    "/v1/workspaces/{workspace_id}/diagnostics/{trace_id}",
+    response_model=WorkspaceQueryDiagnosticsResponse,
+)
+def get_workspace_query_diagnostics(
+    request: Request, workspace_id: str, trace_id: str
+) -> WorkspaceQueryDiagnosticsResponse:
+    """Return bounded diagnostics only for a trace owned by this workspace."""
+    runtime = _runtime(request)
+    runtime.require_ready()
+    trace = ProductTraceStore(runtime.settings).get(trace_id)
+    if trace is None:
+        raise AppError(ErrorCode.TRACE_UNKNOWN)
+
+    scope = trace.request.source_scope
+    if scope is None or scope.workspace_id != workspace_id:
+        # Do not reveal whether another workspace owns this trace identity.
+        raise AppError(ErrorCode.TRACE_UNKNOWN)
+
+    try:
+        WorkspaceStore(runtime.settings).get(workspace_id)
+    except AppError as exc:
+        raise AppError(ErrorCode.TRACE_UNKNOWN) from exc
+
+    diagnostics = trace.internal_diagnostics
+    attempts = [] if diagnostics is None else diagnostics.retrieval_attempts
+    available = bool(attempts)
+    return WorkspaceQueryDiagnosticsResponse(
+        workspace_id=workspace_id,
+        trace_id=trace.trace_id,
+        workspace_revision=scope.workspace_revision,
+        snapshot_id=trace.snapshot_id,
+        product_mode_id=trace.product_mode_id,
+        created_at=trace.created_at,
+        query_sha256=trace.request.question_sha256,
+        query_char_count=trace.request.question_char_count,
+        source_scope=scope,
+        identity=trace.identity,
+        status=trace.status,
+        error_code=trace.error_code,
+        failure=trace.internal_failure,
+        diagnostics_available=available,
+        missing_reason=(
+            None
+            if available
+            else (
+                "observation_not_retained"
+                if diagnostics is None
+                else "capture_unavailable"
+            )
+        ),
+        effective_configuration=(
+            None if diagnostics is None else diagnostics.effective_retrieval_configuration
+        ),
+        sources=[] if diagnostics is None else diagnostics.workspace_sources,
+        sources_omitted=(
+            0 if diagnostics is None else diagnostics.workspace_sources_omitted
+        ),
+        indexed_parent_chunk_count=(
+            None
+            if diagnostics is None
+            else diagnostics.indexed_parent_chunk_count
+        ),
+        indexed_child_chunk_count=(
+            None if diagnostics is None else diagnostics.indexed_child_chunk_count
+        ),
+        attempts=attempts,
+        citation_evidence_unit_ids=trace.execution.citation_evidence_unit_ids,
+        citation_document_ids=trace.execution.citation_document_ids,
+        citation_chunk_ids=trace.execution.citation_chunk_ids,
+        citation_count=trace.execution.citation_count,
+        generation=(
+            None
+            if diagnostics is None
+            else WorkspaceGenerationDiagnostics(
+                provider=diagnostics.provider,
+                model=diagnostics.model,
+                output_contract_id=diagnostics.output_contract_id,
+                prompt_tokens=diagnostics.prompt_tokens,
+                completion_tokens=diagnostics.completion_tokens,
+                total_tokens=diagnostics.total_tokens,
+                max_output_tokens=diagnostics.max_output_tokens,
+                finish_reason=diagnostics.finish_reason,
+                provider_submission_count=trace.execution.attempt_count,
+                total_latency_ms=trace.execution.total_latency_ms,
+            )
+        ),
+    )
 
 
 @router.post("/v1/workspaces/{workspace_id}/sources")

@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any, Literal
 
 from offline_rag.app.corpus import validate_product_corpus_name
@@ -25,13 +26,19 @@ from offline_rag.app.runtime import ApplicationRuntime
 from offline_rag.app.snapshot import PRODUCT_MODE_GROUNDED_V1, CorpusReadSnapshot
 from offline_rag.app.traces import (
     ProductQueryTrace,
+    ProductTraceCandidateScore,
     ProductTraceDiagnosticSummary,
+    ProductTraceEffectiveRetrievalConfiguration,
+    ProductTraceEvidenceObservation,
     ProductTraceExecutionSummary,
     ProductTraceIdentitySummary,
     ProductTraceInternalFailure,
+    ProductTraceObservedCandidate,
     ProductTraceRequestSummary,
+    ProductTraceRetrievalAttempt,
     ProductTraceSourceScope,
     ProductTraceStore,
+    ProductTraceWorkspaceSource,
     allocate_trace_id,
 )
 from offline_rag.app.workspace.models import (
@@ -41,7 +48,10 @@ from offline_rag.app.workspace.models import (
     WorkspaceStatus,
 )
 from offline_rag.app.workspace.store import WorkspaceStore
+from offline_rag.chunking.persistence import load_chunk_set_manifest
+from offline_rag.core.ids import canonical_config_hash
 from offline_rag.domain.generation import GroundedAnswerResult
+from offline_rag.generation.attempt_observation import GenerationAttemptEventV1
 from offline_rag.generation.config_hash import build_product_v2_generation_config_hash
 from offline_rag.generation.excerpts import build_citation_excerpt
 from offline_rag.generation.orchestrate import GroundedAnswerError
@@ -179,7 +189,7 @@ def _latency_int(diagnostics: dict[str, Any] | None, key: str) -> int | None:
         return None
     try:
         return int(value)
-    except TypeError, ValueError:
+    except (TypeError, ValueError):
         return None
 
 
@@ -325,6 +335,7 @@ def _execute_snapshot_query(
     control: OperationHandle | None = None,
     provider_correlation_id: str | None = None,
     document_ids: frozenset[str] | None = None,
+    attempt_observer: Any | None = None,
 ) -> GroundedAnswerResult:
     """Execute grounded query against an already-bound snapshot runtime."""
     checkpoint = None if control is None else control.checkpoint
@@ -338,6 +349,284 @@ def _execute_snapshot_query(
         ),
         provider_correlation_id=provider_correlation_id,
         document_ids=document_ids,
+        attempt_observer=attempt_observer,
+    )
+
+
+def _observed_candidate(
+    candidate: Any,
+    *,
+    rank: int | None = None,
+    score: float | None = None,
+    dense_rank: int | None = None,
+    dense_score: float | None = None,
+    lexical_rank: int | None = None,
+    lexical_score: float | None = None,
+    selection_reason: str | None = None,
+) -> ProductTraceObservedCandidate:
+    """Copy only stable identities, ranking facts, and citation locators."""
+    return ProductTraceObservedCandidate(
+        chunk_id=candidate.chunk_id,
+        document_id=candidate.document_id,
+        rank=int(rank if rank is not None else candidate.rank),
+        score=float(score if score is not None else candidate.score),
+        parent_chunk_id=candidate.parent_chunk_id,
+        section_path=list(candidate.section_path),
+        page_start=candidate.page_start,
+        page_end=candidate.page_end,
+        dense_rank=dense_rank,
+        dense_score=dense_score,
+        lexical_rank=lexical_rank,
+        lexical_score=lexical_score,
+        selection_reason=selection_reason,
+    )
+
+
+def _generation_attempt_observation(
+    event: GenerationAttemptEventV1,
+) -> ProductTraceRetrievalAttempt:
+    """Build a bounded, content-free observation from canonical execution."""
+    dense = list(event.dense_candidates)
+    lexical = list(event.lexical_candidates)
+    fused = list(event.fused_candidates)
+    input_candidates = list(event.input_candidates)
+    truncated = any(
+        len(items) > 256 for items in (dense, lexical, fused, input_candidates)
+    )
+    context = event.context
+    context_metadata = context.metadata if context is not None else {}
+    selection_reasons = context_metadata.get("candidate_selection_reasons", {})
+    if not isinstance(selection_reasons, dict):
+        selection_reasons = {}
+    raw_scores = (
+        (context.metadata or {}).get("all_reranked_candidate_scores", [])
+        if context is not None
+        else []
+    )
+    reranked: list[ProductTraceCandidateScore] = []
+    if isinstance(raw_scores, list):
+        for item in raw_scores[:256]:
+            if not isinstance(item, dict):
+                continue
+            try:
+                reranked.append(ProductTraceCandidateScore.model_validate(item))
+            except (TypeError, ValueError):
+                truncated = True
+        truncated = truncated or len(raw_scores) > 256
+
+    evidence: list[ProductTraceEvidenceObservation] = []
+    if context is not None:
+        units = list(context.evidence_units)
+        truncated = truncated or len(units) > 64
+        for unit in units[:64]:
+            evidence.append(
+                ProductTraceEvidenceObservation(
+                    evidence_unit_id=unit.evidence_unit_id,
+                    source_chunk_id=unit.source_chunk_id,
+                    document_id=unit.document_id,
+                    kind=unit.kind,
+                    section_path=list(unit.section_path),
+                    page_start=unit.page_start,
+                    page_end=unit.page_end,
+                    clipped=unit.clipped,
+                    token_count=unit.token_count,
+                )
+            )
+
+    def observed_candidates_from_metadata(key: str, maximum: int) -> list[ProductTraceObservedCandidate]:
+        raw = context_metadata.get(key, [])
+        if not isinstance(raw, list):
+            return []
+        observations: list[ProductTraceObservedCandidate] = []
+        for item in raw[:maximum]:
+            if not isinstance(item, dict):
+                continue
+            try:
+                observations.append(ProductTraceObservedCandidate.model_validate(item))
+            except (TypeError, ValueError):
+                continue
+        return observations
+
+    stage_latency_ms: dict[str, int] = {}
+    raw_latency = context_metadata.get("latency_ms", {})
+    if isinstance(raw_latency, dict):
+        for key, value in raw_latency.items():
+            if isinstance(key, str) and type(value) is int and value >= 0:
+                stage_latency_ms[key] = value
+            elif key == "hybrid_rerank_breakdown" and isinstance(value, dict):
+                for subkey, subvalue in value.items():
+                    if (
+                        isinstance(subkey, str)
+                        and type(subvalue) is int
+                        and subvalue >= 0
+                    ):
+                        stage_latency_ms[subkey] = subvalue
+
+    return ProductTraceRetrievalAttempt(
+        attempt_id=event.attempt_id,
+        role=event.role,
+        retrieval_question_sha256=_question_sha256(event.retrieval_query),
+        dense_candidates=[_observed_candidate(candidate) for candidate in dense[:256]],
+        lexical_candidates=[
+            _observed_candidate(candidate) for candidate in lexical[:256]
+        ],
+        fused_candidates=[
+            _observed_candidate(
+                candidate,
+                score=candidate.fusion.rrf_score,
+                dense_rank=candidate.fusion.dense_rank,
+                dense_score=candidate.fusion.dense_score,
+                lexical_rank=candidate.fusion.lexical_rank,
+                lexical_score=candidate.fusion.lexical_score,
+            )
+            for candidate in fused[:256]
+        ],
+        reranker_input=[
+            _observed_candidate(
+                candidate,
+                score=candidate.fusion.rrf_score,
+                dense_rank=candidate.fusion.dense_rank,
+                dense_score=candidate.fusion.dense_score,
+                lexical_rank=candidate.fusion.lexical_rank,
+                lexical_score=candidate.fusion.lexical_score,
+                selection_reason=selection_reasons.get(candidate.chunk_id),
+            )
+            for candidate in input_candidates[:256]
+        ],
+        nominated_candidates=observed_candidates_from_metadata(
+            "nominated_candidates", 6
+        ),
+        displaced_candidates=observed_candidates_from_metadata(
+            "displaced_candidates", 30
+        ),
+        reranked_candidates=reranked,
+        reranker_survivors=(
+            [
+                str(chunk_id)
+                for chunk_id in context_metadata.get(
+                    "reranked_candidate_chunk_ids", []
+                )[:30]
+            ]
+            if isinstance(context_metadata.get("reranked_candidate_chunk_ids"), list)
+            else []
+        ),
+        contextual_metadata_token_counts=(
+            {
+                str(chunk_id): int(count)
+                for chunk_id, count in list(
+                    context_metadata.get("contextual_metadata_token_counts", {}).items()
+                )[:30]
+                if type(count) is int and 0 <= count <= 128
+            }
+            if isinstance(
+                context_metadata.get("contextual_metadata_token_counts"), dict
+            )
+            else {}
+        ),
+        effective_fusion_config_hash=(
+            None if context is None else context.fusion_config_hash
+        ),
+        effective_reranker_config_hash=(
+            None if context is None else context.reranker_config_hash
+        ),
+        assembled_evidence=evidence,
+        context_latency_ms=event.context_latency_ms,
+        rewrite_latency_ms=event.rewrite_latency_ms,
+        generation_latency_ms=event.generation_latency_ms,
+        generation_status=None if event.result is None else event.result.status,
+        abstention_reason=(
+            None
+            if event.result is None
+            else event.result.product_abstention_reason
+            or event.result.abstention_reason
+        ),
+        failure_stage=event.failure_stage,
+        failure_class=event.failure_class,
+        observation_truncated=truncated,
+        stage_latency_ms=stage_latency_ms,
+    )
+
+
+def _effective_retrieval_configuration(
+    settings: Any,
+) -> ProductTraceEffectiveRetrievalConfiguration:
+    """Capture the current effective limits, rather than UI defaults."""
+    recovery = settings.retrieval_recovery
+    quality = settings.retrieval_quality
+    dense_depth = int(
+        quality.candidate_depth
+        if quality.candidate_depth is not None
+        else settings.fusion.dense_top_k
+    )
+    lexical_depth = int(
+        quality.candidate_depth
+        if quality.candidate_depth is not None
+        else settings.fusion.lexical_top_k
+    )
+    input_contract = (
+        "contextualized-pair-v1"
+        if quality.contextual_reranking_enabled
+        else settings.reranker.input_construction
+    )
+    treatment_identity = canonical_config_hash(
+        {
+            "dense_query_strategy": settings.dense.query_text.strategy,
+            "dense_query_contract": settings.dense.query_text.contract_version,
+            "dense_model": settings.dense.model,
+            "dense_depth": dense_depth,
+            "lexical_depth": lexical_depth,
+            "candidate_nomination_enabled": quality.candidate_nomination_enabled,
+            "nomination_policy_id": (
+                "section-nomination-24-plus-6-v1"
+                if quality.candidate_nomination_enabled
+                else None
+            ),
+            "contextual_reranking_enabled": quality.contextual_reranking_enabled,
+            "contextual_metadata_max_tokens": (
+                quality.contextual_metadata_max_tokens
+                if quality.contextual_reranking_enabled
+                else 0
+            ),
+            "contextual_input_contract": input_contract,
+        }
+    ).removeprefix("cfg_")
+    return ProductTraceEffectiveRetrievalConfiguration(
+        dense_query_strategy=settings.dense.query_text.strategy,
+        dense_query_contract=settings.dense.query_text.contract_version,
+        dense_model=settings.dense.model,
+        dense_depth=dense_depth,
+        lexical_depth=lexical_depth,
+        fusion_method=settings.fusion.method,
+        fusion_contract=settings.fusion.contract_version,
+        rrf_k=int(settings.fusion.rrf_k),
+        fused_candidate_limit=int(settings.reranker.input_k),
+        reranker_model=settings.reranker.model.model_id,
+        reranker_revision=settings.reranker.model.revision,
+        reranker_input_contract=input_contract,
+        reranker_input_limit=int(settings.reranker.input_k),
+        reranker_output_limit=int(settings.context.anchor_k),
+        reranker_sequence_limit=int(settings.reranker.max_length),
+        context_anchor_limit=int(settings.context.anchor_k),
+        context_token_limit=int(settings.context.max_context_tokens),
+        recovery_enabled=bool(recovery.enabled),
+        recovery_strategy=(
+            recovery.experimental_strategy if recovery.enabled else None
+        ),
+        candidate_nomination_enabled=bool(quality.candidate_nomination_enabled),
+        candidate_depth=quality.candidate_depth,
+        nomination_policy_id=(
+            "section-nomination-24-plus-6-v1"
+            if quality.candidate_nomination_enabled
+            else None
+        ),
+        contextual_reranking_enabled=bool(quality.contextual_reranking_enabled),
+        contextual_metadata_max_tokens=(
+            int(quality.contextual_metadata_max_tokens)
+            if quality.contextual_reranking_enabled
+            else 0
+        ),
+        contextual_input_contract=input_contract,
+        treatment_config_sha256=treatment_identity,
     )
 
 
@@ -394,6 +683,14 @@ def _internal_trace_diagnostics(
     result: GroundedAnswerResult | None,
     *,
     recovery_diagnostics: dict[str, Any] | None = None,
+    retrieval_attempts: list[ProductTraceRetrievalAttempt] | None = None,
+    effective_retrieval_configuration: (
+        ProductTraceEffectiveRetrievalConfiguration | None
+    ) = None,
+    workspace_sources: list[ProductTraceWorkspaceSource] | None = None,
+    workspace_sources_omitted: int = 0,
+    indexed_parent_chunk_count: int | None = None,
+    indexed_child_chunk_count: int | None = None,
 ) -> ProductTraceDiagnosticSummary | None:
     raw: dict[str, Any] = {}
     if result is not None and isinstance(result.diagnostics, dict):
@@ -403,13 +700,23 @@ def _internal_trace_diagnostics(
     if recovery_diagnostics is not None:
         raw.setdefault("phase", "grounded_generation")
         raw["conditional_recovery"] = recovery_diagnostics
+    if retrieval_attempts is not None:
+        raw.setdefault("phase", "grounded_generation")
+        raw["retrieval_attempts"] = retrieval_attempts
+        raw["effective_retrieval_configuration"] = (
+            effective_retrieval_configuration
+        )
+        raw["workspace_sources"] = workspace_sources or []
+        raw["workspace_sources_omitted"] = workspace_sources_omitted
+        raw["indexed_parent_chunk_count"] = indexed_parent_chunk_count
+        raw["indexed_child_chunk_count"] = indexed_child_chunk_count
     if not raw:
         return None
     allowed = set(ProductTraceDiagnosticSummary.model_fields)
     payload = {key: value for key, value in raw.items() if key in allowed}
     try:
         return ProductTraceDiagnosticSummary.model_validate(payload)
-    except TypeError, ValueError:
+    except (TypeError, ValueError):
         # Diagnostic projection must never change a query's scientific outcome.
         return None
 
@@ -464,6 +771,10 @@ def run_bound_snapshot_query(
     control: OperationHandle | None = None,
     document_ids: frozenset[str] | None = None,
     source_scope: ProductTraceSourceScope | None = None,
+    workspace_sources: list[ProductTraceWorkspaceSource] | None = None,
+    workspace_sources_omitted: int = 0,
+    indexed_parent_chunk_count: int | None = None,
+    indexed_child_chunk_count: int | None = None,
     claim_terminal: bool = False,
 ) -> BoundSnapshotQueryOutcome:
     """Execute the canonical grounded query against an already-resolved snapshot.
@@ -519,6 +830,21 @@ def run_bound_snapshot_query(
             source_scope=source_scope,
         )
         identity = _identity_summary(binding, generation_config_hash=gencfg)
+        observed_attempts: list[ProductTraceRetrievalAttempt] = []
+        retrieval_configuration = (
+            _effective_retrieval_configuration(runtime.settings)
+            if source_scope is not None
+            else None
+        )
+
+        def observe_retrieval_attempt(event: GenerationAttemptEventV1) -> None:
+            if source_scope is None or len(observed_attempts) >= 2:
+                return
+            try:
+                observed_attempts.append(_generation_attempt_observation(event))
+            except (AttributeError, TypeError, ValueError):
+                # This observation is optional and must not change query outcome.
+                return
 
         result: GroundedAnswerResult | None = None
         mapped_error: AppError | None = None
@@ -535,6 +861,9 @@ def run_bound_snapshot_query(
                 control=control,
                 provider_correlation_id=trace_id,
                 document_ids=document_ids,
+                attempt_observer=(
+                    observe_retrieval_attempt if source_scope is not None else None
+                ),
             )
             if control is not None:
                 control.checkpoint("post_execute")
@@ -620,7 +949,16 @@ def run_bound_snapshot_query(
                 ),
                 internal_failure=internal_failure,
                 internal_diagnostics=_internal_trace_diagnostics(
-                    result, recovery_diagnostics=recovery_diagnostics
+                    result,
+                    recovery_diagnostics=recovery_diagnostics,
+                    retrieval_attempts=(
+                        observed_attempts if source_scope is not None else None
+                    ),
+                    effective_retrieval_configuration=retrieval_configuration,
+                    workspace_sources=workspace_sources,
+                    workspace_sources_omitted=workspace_sources_omitted,
+                    indexed_parent_chunk_count=indexed_parent_chunk_count,
+                    indexed_child_chunk_count=indexed_child_chunk_count,
                 ),
             )
             _commit_terminal_trace(store, record, stage_breadcrumb=stage_breadcrumb)
@@ -650,7 +988,17 @@ def run_bound_snapshot_query(
                 provider_correlation_id=trace_id,
             ),
             internal_failure=None,
-            internal_diagnostics=_internal_trace_diagnostics(result),
+            internal_diagnostics=_internal_trace_diagnostics(
+                result,
+                retrieval_attempts=(
+                    observed_attempts if source_scope is not None else None
+                ),
+                effective_retrieval_configuration=retrieval_configuration,
+                workspace_sources=workspace_sources,
+                workspace_sources_omitted=workspace_sources_omitted,
+                indexed_parent_chunk_count=indexed_parent_chunk_count,
+                indexed_child_chunk_count=indexed_child_chunk_count,
+            ),
         )
         _commit_terminal_trace(store, record, stage_breadcrumb=stage_breadcrumb)
         return BoundSnapshotQueryOutcome(
@@ -912,10 +1260,65 @@ def run_workspace_query(
     source_scope, selected_logical, document_scope = _resolve_workspace_source_scope(
         record, source_ids=source_ids
     )
+    active_sources = [source for source in record.sources if source.active]
+    active_sources.sort(
+        key=lambda source: (source.source_id not in selected_logical, source.source_id)
+    )
+    workspace_source_observations = [
+        ProductTraceWorkspaceSource(
+            source_id=source.source_id,
+            source_version=source.version,
+            document_id=source.document_id,
+            display_name=source.display_name,
+            selected_for_query=source.source_id in selected_logical,
+        )
+        for source in active_sources[:128]
+    ]
+    workspace_sources_omitted = max(0, len(active_sources) - 128)
     if control is not None:
         control.checkpoint("pre_resolve")
     snapshot = runtime.publication.resolve_snapshot(
         record.backing_corpus_name, bound_snapshot_id
+    )
+    chunk_manifest = None
+    try:
+        candidate_manifest = load_chunk_set_manifest(
+            runtime.settings.paths.chunk_manifests
+            / Path(snapshot.identity.chunk_manifest).name
+        )
+        if candidate_manifest.chunk_set_id == snapshot.identity.chunk_set_id:
+            chunk_manifest = candidate_manifest
+    except (OSError, ValueError):
+        # Counts are optional diagnostics. Snapshot resolution remains the
+        # authoritative readiness check and query execution continues normally.
+        pass
+
+    document_chunk_counts = (
+        {}
+        if chunk_manifest is None
+        else {
+            entry.document_id: (entry.parent_count, entry.child_count)
+            for entry in chunk_manifest.documents
+        }
+    )
+    workspace_source_observations = [
+        source.model_copy(
+            update={
+                "parent_chunk_count": document_chunk_counts.get(
+                    source.document_id, (None, None)
+                )[0],
+                "child_chunk_count": document_chunk_counts.get(
+                    source.document_id, (None, None)
+                )[1],
+            }
+        )
+        for source in workspace_source_observations
+    ]
+    indexed_parent_chunk_count = (
+        None if chunk_manifest is None else chunk_manifest.total_parent_count
+    )
+    indexed_child_chunk_count = (
+        None if chunk_manifest is None else chunk_manifest.total_child_count
     )
 
     # Torn read: a mutation committed between reading the record and binding its
@@ -940,6 +1343,10 @@ def run_workspace_query(
         control=control,
         document_ids=document_scope,
         source_scope=source_scope,
+        workspace_sources=workspace_source_observations,
+        workspace_sources_omitted=workspace_sources_omitted,
+        indexed_parent_chunk_count=indexed_parent_chunk_count,
+        indexed_child_chunk_count=indexed_child_chunk_count,
     )
     citations = _enrich_workspace_citations(
         outcome.citations,

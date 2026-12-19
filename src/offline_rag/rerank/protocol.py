@@ -14,6 +14,8 @@ class RerankerPair:
     chunk_id: str
     query_text: str
     passage_text: str
+    context_text: str | None = None
+    context_token_limit: int = 0
 
 
 class Reranker(Protocol):

@@ -153,7 +153,7 @@ def load_source_inspection(
                     raise ValueError(
                         "companion source version or parse binding conflicts"
                     )
-            except OSError, ValueError, TypeError, RuntimeError:
+            except (OSError, ValueError, TypeError, RuntimeError):
                 companion_status = "invalid"
                 selection_invalid = True
 
@@ -207,7 +207,7 @@ def load_source_inspection(
                             )
                         resolved_sidecar_sha256 = sidecar_digest.removeprefix("art_")
                         native_status = "available"
-                    except OSError, ValueError, TypeError, RuntimeError:
+                    except (OSError, ValueError, TypeError, RuntimeError):
                         sidecar = None
                         resolved_sidecar_sha256 = None
                         native_status = "invalid"

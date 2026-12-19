@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from typing import Any
 
 from offline_rag.chunking.pipeline import make_token_counter
@@ -106,6 +106,7 @@ class HybridRerankContextAssembler:
         chunk_set_id: str | None = None,
         corpus_id: str | None = None,
         document_ids: frozenset[str] | None = None,
+        source_name_by_document_id: Mapping[str, str] | None = None,
         search_query: str | None = None,
         original_pool: tuple[HybridCandidate, ...] = (),
         capture_pool: Callable[[tuple[HybridCandidate, ...]], None] | None = None,
@@ -138,6 +139,7 @@ class HybridRerankContextAssembler:
                 chunk_set_id=chunk_set_id,
                 corpus_id=corpus_id,
                 document_ids=document_ids,
+                source_name_by_document_id=source_name_by_document_id,
                 **(
                     {
                         "search_query": search_query,
@@ -229,6 +231,28 @@ class HybridRerankContextAssembler:
                 }
                 for candidate in upstream.candidates
             ],
+            "all_reranked_candidate_scores": upstream.metadata.get(
+                "all_reranked_candidate_scores", []
+            ),
+            "candidate_depth": upstream.metadata.get("candidate_depth"),
+            "dense_depth": upstream.metadata.get("dense_depth"),
+            "lexical_depth": upstream.metadata.get("lexical_depth"),
+            "nomination_enabled": upstream.metadata.get("nomination_enabled", False),
+            "nominated_candidates": upstream.metadata.get(
+                "nominated_candidates", []
+            ),
+            "displaced_candidates": upstream.metadata.get(
+                "displaced_candidates", []
+            ),
+            "candidate_selection_reasons": upstream.metadata.get(
+                "candidate_selection_reasons", {}
+            ),
+            "contextual_metadata_token_counts": upstream.metadata.get(
+                "contextual_metadata_token_counts", {}
+            ),
+            "contextual_input_contract": upstream.metadata.get(
+                "contextual_input_contract"
+            ),
         }
 
         if execution := upstream.metadata.get("reranker_execution"):

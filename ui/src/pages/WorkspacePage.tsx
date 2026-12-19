@@ -130,6 +130,7 @@ import {
   rememberActiveOperation,
 } from "../features/operations/activeOperations";
 import { WorkspaceMetadataForm } from "../features/workspaces/WorkspaceMetadataForm";
+import { WorkspaceDiagnosticsPanel } from "../features/workspaces/WorkspaceDiagnosticsPanel";
 import {
   activeSourceBytes,
   formatBytes,
@@ -311,6 +312,11 @@ export function WorkspacePage() {
   );
   const [sourcesDrawerOpen, setSourcesDrawerOpen] = useState(false);
   const [evidenceDrawerOpen, setEvidenceDrawerOpen] = useState(false);
+  const [diagnosticsDrawerOpen, setDiagnosticsDrawerOpen] = useState(false);
+  const [diagnosticsOverride, setDiagnosticsOverride] = useState<{
+    traceId: string;
+    question: string;
+  } | null>(null);
   const [sourcesRailExpanded, setSourcesRailExpanded] = useState(
     () => loadDesktopRailState().sourcesExpanded,
   );
@@ -1250,6 +1256,10 @@ export function WorkspacePage() {
     history.find((entry) => entry.entryId === activeEntryId) ??
     history[0] ??
     null;
+  const diagnosticsTraceId =
+    diagnosticsOverride?.traceId ?? activeEntry?.response.query_trace_id ?? null;
+  const diagnosticsQuestion =
+    diagnosticsOverride?.question ?? activeEntry?.question ?? null;
 
   const askDisabled =
     ((!askSourcesReady || selectedSourceIds.length === 0) &&
@@ -1559,6 +1569,15 @@ export function WorkspacePage() {
           </p>
         </div>
         <div className="row workspace-header-actions">
+          {!trainingMode ? (
+            <Button
+              type="button"
+              variant="secondary"
+              onClick={() => setDiagnosticsDrawerOpen(true)}
+            >
+              Diagnostics
+            </Button>
+          ) : null}
           {trainingMode ? (
             <Button
               type="button"
@@ -1749,6 +1768,7 @@ export function WorkspacePage() {
                 openCitation(citation, entry);
               }}
               onSelectHistory={(entry) => {
+                setDiagnosticsOverride(null);
                 setActiveEntryId(entry.entryId);
                 const first = entry.response.citations[0] ?? null;
                 setSelectedCitation(first);
@@ -1777,6 +1797,14 @@ export function WorkspacePage() {
                 } else {
                   setPreviewTarget(null);
                 }
+              }}
+              onInspectFailedTurn={(turn) => {
+                if (!turn.failure?.traceId) return;
+                setDiagnosticsOverride({
+                  traceId: turn.failure.traceId,
+                  question: turn.question,
+                });
+                setDiagnosticsDrawerOpen(true);
               }}
               currentSnapshotId={workspace.current_snapshot_id}
               settingsHint={settingsHint}
@@ -1865,6 +1893,24 @@ export function WorkspacePage() {
           {workspaceSidePanel}
         </ResponsiveDrawer>
       ) : null}
+
+      <ResponsiveDrawer
+        open={diagnosticsDrawerOpen}
+        title="Workspace diagnostics"
+        side="end"
+        className="drawer-panel-diagnostics"
+        onClose={() => setDiagnosticsDrawerOpen(false)}
+      >
+        <WorkspaceDiagnosticsPanel
+          workspaceId={workspaceId}
+          workspaceRevision={workspace.revision}
+          currentSnapshotId={workspace.current_snapshot_id}
+          currentSources={sources}
+          selectedSourceIds={selectedSourceIds}
+          traceId={diagnosticsTraceId}
+          question={diagnosticsQuestion}
+        />
+      </ResponsiveDrawer>
 
       <ModalDialog
         open={editWorkspaceOpen}

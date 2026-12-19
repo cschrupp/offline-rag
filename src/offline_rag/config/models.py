@@ -358,6 +358,25 @@ class FusionSettings(BaseModel):
     output_top_k: PositiveInt = 10
 
 
+class RetrievalQualitySettings(BaseModel):
+    """Explicitly opt-in development retrieval treatments (CRQ-01)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    candidate_depth: Literal[30, 256] | None = None
+    candidate_nomination_enabled: bool = False
+    contextual_reranking_enabled: bool = False
+    contextual_metadata_max_tokens: int = Field(default=128, ge=0, le=128)
+
+    @model_validator(mode="after")
+    def _nomination_requires_broad_retrieval(self) -> RetrievalQualitySettings:
+        if self.candidate_nomination_enabled and self.candidate_depth != 256:
+            raise ValueError(
+                "candidate nomination requires retrieval_quality.candidate_depth=256"
+            )
+        return self
+
+
 class RerankerModelSettings(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -804,6 +823,9 @@ class AppSettings(BaseModel):
     dense: DenseSettings = Field(default_factory=DenseSettings)
     lexical: LexicalSettings = Field(default_factory=LexicalSettings)
     fusion: FusionSettings = Field(default_factory=FusionSettings)
+    retrieval_quality: RetrievalQualitySettings = Field(
+        default_factory=RetrievalQualitySettings
+    )
     reranker: RerankerSettings = Field(default_factory=RerankerSettings)
     context: ContextSettings = Field(default_factory=ContextSettings)
     generation: GenerationSettings = Field(default_factory=GenerationSettings)

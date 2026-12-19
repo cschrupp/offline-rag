@@ -35,6 +35,172 @@ export type SourceListResponse = {
   sources: Source[];
 };
 
+export type WorkspaceQueryObservedCandidate = {
+  chunk_id: string;
+  document_id: string;
+  rank: number;
+  score: number;
+  parent_chunk_id: string | null;
+  section_path: string[];
+  page_start: number | null;
+  page_end: number | null;
+  dense_rank: number | null;
+  dense_score: number | null;
+  lexical_rank: number | null;
+  lexical_score: number | null;
+  selection_reason:
+    | "direct"
+    | "section_nomination"
+    | "direct_refill"
+    | "original_retained"
+    | null;
+};
+
+export type WorkspaceQueryEvidenceObservation = {
+  evidence_unit_id: string;
+  source_chunk_id: string;
+  document_id: string;
+  kind: "parent" | "child";
+  section_path: string[];
+  page_start: number | null;
+  page_end: number | null;
+  clipped: boolean;
+  token_count: number;
+};
+
+export type WorkspaceQueryRetrievalAttempt = {
+  attempt_id: string;
+  role: "initial" | "recovery";
+  retrieval_question_sha256: string;
+  dense_candidates: WorkspaceQueryObservedCandidate[];
+  lexical_candidates: WorkspaceQueryObservedCandidate[];
+  fused_candidates: WorkspaceQueryObservedCandidate[];
+  reranker_input: WorkspaceQueryObservedCandidate[];
+  nominated_candidates: WorkspaceQueryObservedCandidate[];
+  displaced_candidates: WorkspaceQueryObservedCandidate[];
+  reranked_candidates: Array<{
+    chunk_id: string;
+    rank: number;
+    score: number;
+  }>;
+  reranker_survivors: string[];
+  contextual_metadata_token_counts: Record<string, number>;
+  effective_fusion_config_hash: string | null;
+  effective_reranker_config_hash: string | null;
+  assembled_evidence: WorkspaceQueryEvidenceObservation[];
+  context_latency_ms: number | null;
+  rewrite_latency_ms: number | null;
+  generation_latency_ms: number | null;
+  generation_status: string | null;
+  abstention_reason: string | null;
+  failure_stage: string | null;
+  failure_class: string | null;
+  observation_truncated: boolean;
+  stage_latency_ms: Record<string, number>;
+};
+
+export type WorkspaceQueryDiagnosticsSource = {
+  source_id: string;
+  source_version: number;
+  document_id: string | null;
+  display_name: string;
+  selected_for_query: boolean;
+  parent_chunk_count: number | null;
+  child_chunk_count: number | null;
+};
+
+export type WorkspaceQueryEffectiveConfiguration = {
+  dense_query_strategy: string;
+  dense_query_contract: string;
+  dense_model: string;
+  dense_depth: number;
+  lexical_depth: number;
+  fusion_method: string;
+  fusion_contract: string;
+  rrf_k: number;
+  fused_candidate_limit: number;
+  reranker_model: string;
+  reranker_revision: string;
+  reranker_input_contract: string;
+  reranker_input_limit: number;
+  reranker_output_limit: number;
+  reranker_sequence_limit: number;
+  context_anchor_limit: number;
+  context_token_limit: number;
+  recovery_enabled: boolean;
+  recovery_strategy: string | null;
+  candidate_nomination_enabled: boolean;
+  candidate_depth: number | null;
+  nomination_policy_id: string | null;
+  contextual_reranking_enabled: boolean;
+  contextual_metadata_max_tokens: number;
+  contextual_input_contract: string;
+  treatment_config_sha256: string;
+};
+
+export type WorkspaceQueryDiagnostics = {
+  schema_version: "workspace-query-diagnostics-v1";
+  workspace_id: string;
+  trace_id: string;
+  workspace_revision: number;
+  snapshot_id: string;
+  product_mode_id: string;
+  created_at: string;
+  query_sha256: string;
+  query_char_count: number;
+  source_scope: {
+    workspace_id: string;
+    workspace_revision: number;
+    mode: "all_active" | "selected";
+    source_ids: string[];
+    document_ids: string[];
+  };
+  identity: {
+    corpus_id: string;
+    chunk_set_id: string;
+    dense_index_id: string;
+    lexical_index_id: string;
+    fusion_config_hash: string;
+    reranker_config_hash: string;
+    context_config_hash: string;
+    generation_config_hash: string;
+  };
+  status: string | null;
+  error_code: string | null;
+  failure: {
+    stage: string;
+    failure_class: string;
+    exception_type: string;
+    causal_exception_types: string[];
+    cuda_related: boolean;
+    cuda_failure_class: string | null;
+  } | null;
+  diagnostics_available: boolean;
+  missing_reason: "observation_not_retained" | "capture_unavailable" | null;
+  effective_configuration: WorkspaceQueryEffectiveConfiguration | null;
+  sources: WorkspaceQueryDiagnosticsSource[];
+  sources_omitted: number;
+  indexed_parent_chunk_count: number | null;
+  indexed_child_chunk_count: number | null;
+  attempts: WorkspaceQueryRetrievalAttempt[];
+  citation_evidence_unit_ids: string[];
+  citation_document_ids: string[];
+  citation_chunk_ids: string[];
+  citation_count: number;
+  generation: {
+    provider: string | null;
+    model: string | null;
+    output_contract_id: string | null;
+    prompt_tokens: number | null;
+    completion_tokens: number | null;
+    total_tokens: number | null;
+    max_output_tokens: number | null;
+    finish_reason: string | null;
+    provider_submission_count: number;
+    total_latency_ms: number | null;
+  } | null;
+};
+
 export type SourceNavigationSection = {
   section_id: string;
   label: string;

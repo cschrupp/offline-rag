@@ -91,6 +91,9 @@ class HybridRetriever:
         corpus_id: str | None = None,
         document_ids: frozenset[str] | None = None,
         capture_retrieval: RetrievalObservationFn | None = None,
+        dense_top_k: int | None = None,
+        lexical_top_k: int | None = None,
+        nomination_contract: str | None = None,
     ) -> HybridRetrievalResult:
         if not query or not query.strip():
             raise HybridRetrievalError("query must be non-empty")
@@ -133,9 +136,20 @@ class HybridRetriever:
                 "chunk_set_id, and corpus_id must all be provided together or all omitted"
             )
 
-        fus_hash = build_fusion_config_hash(self.settings)
-        dense_depth = int(fusion_cfg.dense_top_k)
-        lexical_depth = int(fusion_cfg.lexical_top_k)
+        dense_depth = int(
+            dense_top_k if dense_top_k is not None else fusion_cfg.dense_top_k
+        )
+        lexical_depth = int(
+            lexical_top_k if lexical_top_k is not None else fusion_cfg.lexical_top_k
+        )
+        if not 1 <= dense_depth <= 1000 or not 1 <= lexical_depth <= 1000:
+            raise HybridRetrievalError("branch depths must be between 1 and 1000")
+        fus_hash = build_fusion_config_hash(
+            self.settings,
+            dense_top_k=dense_depth,
+            lexical_top_k=lexical_depth,
+            nomination_contract=nomination_contract,
+        )
 
         wall_t0 = time.perf_counter()
         t0 = time.perf_counter()

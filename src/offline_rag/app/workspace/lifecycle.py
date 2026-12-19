@@ -1397,7 +1397,7 @@ class WorkspaceLifecycleService:
                             corpus_name=record.backing_corpus_name,
                             ingestion_report=ingestion_report,
                         )
-                    except OSError, ValueError, TypeError, RuntimeError:
+                    except (OSError, ValueError, TypeError, RuntimeError):
                         # Native inspection is supplementary. Preserve the
                         # ordinary publication and expose its unavailable state.
                         inspection_preparation = InspectionCompanionPreparation(

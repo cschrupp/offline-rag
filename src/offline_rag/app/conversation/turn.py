@@ -64,7 +64,7 @@ def _resolver_diagnostic_summary(
         return ProductTraceDiagnosticSummary.model_validate(
             {"phase": "conversation_resolution", **diagnostics}
         )
-    except TypeError, ValueError:
+    except (TypeError, ValueError):
         return None
 
 
@@ -265,7 +265,7 @@ def execute_prepared_conversation_turn(
                 diagnostic_summary = ProductTraceDiagnosticSummary.model_validate(
                     raw_diagnostics
                 )
-            except TypeError, ValueError:
+            except (TypeError, ValueError):
                 diagnostic_summary = None
         _commit_conversation_trace(
             cstore,
@@ -371,7 +371,7 @@ def execute_prepared_conversation_turn(
                 resolver_diagnostics = ProductTraceDiagnosticSummary.model_validate(
                     {"phase": "conversation_resolution", **resolver.diagnostics}
                 )
-            except TypeError, ValueError:
+            except (TypeError, ValueError):
                 resolver_diagnostics = None
         _commit_conversation_trace(
             cstore,

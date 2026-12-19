@@ -183,8 +183,17 @@ class CrossEncoderReranker:
             )
 
     def score_pairs(self, pairs: Sequence[RerankerPair]) -> list[float]:
+        scores, _context_token_counts = self.score_pairs_with_context_observations(
+            pairs
+        )
+        return scores
+
+    def score_pairs_with_context_observations(
+        self, pairs: Sequence[RerankerPair]
+    ) -> tuple[list[float], list[int]]:
+        """Score pairs and report metadata tokens that did not displace passage."""
         if not pairs:
-            return []
+            return [], []
 
         for pair in pairs:
             if not isinstance(pair, RerankerPair) or any(
@@ -192,30 +201,51 @@ class CrossEncoderReranker:
                 for text in (pair.chunk_id, pair.query_text, pair.passage_text)
             ):
                 raise CrossEncoderRerankerError("invalid reranker pair")
+            if pair.context_token_limit < 0 or pair.context_token_limit > 128:
+                raise CrossEncoderRerankerError(
+                    "context_token_limit must be between 0 and 128"
+                )
+            if pair.context_text is not None and not isinstance(pair.context_text, str):
+                raise CrossEncoderRerankerError("invalid contextual metadata")
 
         import torch
 
         tokenizer, model = self._load()
+        scoring_pairs: list[RerankerPair] = []
+        context_token_counts: list[int] = []
         with self._tokenizer_lock:
             seen_queries: set[str] = set()
             for pair in pairs:
                 if pair.query_text not in seen_queries:
                     self._assert_query_fits(tokenizer, pair.query_text)
                     seen_queries.add(pair.query_text)
+                scoring_passage, context_tokens = _contextualized_passage(
+                    tokenizer,
+                    pair,
+                    max_length=self.max_length,
+                )
+                scoring_pairs.append(
+                    RerankerPair(
+                        chunk_id=pair.chunk_id,
+                        query_text=pair.query_text,
+                        passage_text=scoring_passage,
+                    )
+                )
+                context_token_counts.append(context_tokens)
 
         order = list(range(len(pairs)))
         batch_size = self.batch_size
         if self.batching_strategy == "length_sorted_8":
             with self._tokenizer_lock:
                 unpadded = tokenizer(
-                    text=[pair.query_text for pair in pairs],
-                    text_pair=[pair.passage_text for pair in pairs],
+                    text=[pair.query_text for pair in scoring_pairs],
+                    text_pair=[pair.passage_text for pair in scoring_pairs],
                     truncation="only_second",
                     max_length=self.max_length,
                     padding=False,
                     return_attention_mask=False,
                 )["input_ids"]
-            if len(unpadded) != len(pairs) or any(
+            if len(unpadded) != len(scoring_pairs) or any(
                 not 0 < len(ids) <= self.max_length for ids in unpadded
             ):
                 raise CrossEncoderRerankerError("invalid reranker length prepass")
@@ -228,8 +258,8 @@ class CrossEncoderReranker:
             ordinals = order[start : start + batch_size]
             with self._tokenizer_lock:
                 encoded = tokenizer(
-                    text=[pairs[i].query_text for i in ordinals],
-                    text_pair=[pairs[i].passage_text for i in ordinals],
+                    text=[scoring_pairs[i].query_text for i in ordinals],
+                    text_pair=[scoring_pairs[i].passage_text for i in ordinals],
                     truncation="only_second",
                     max_length=self.max_length,
                     padding=True,
@@ -257,4 +287,55 @@ class CrossEncoderReranker:
 
         if scores.keys() != set(range(len(pairs))):
             raise CrossEncoderRerankerError("missing or invalid reranker score ordinal")
-        return [scores[ordinal] for ordinal in range(len(pairs))]
+        return (
+            [scores[ordinal] for ordinal in range(len(pairs))],
+            context_token_counts,
+        )
+
+
+def _contextualized_passage(
+    tokenizer: object,
+    pair: RerankerPair,
+    *,
+    max_length: int,
+) -> tuple[str, int]:
+    """Append bounded metadata only when original passage tokens still fit."""
+    context = pair.context_text
+    limit = pair.context_token_limit
+    if not context or limit == 0:
+        return pair.passage_text, 0
+
+    encode = getattr(tokenizer, "encode", None)
+    decode = getattr(tokenizer, "decode", None)
+    if not callable(encode) or not callable(decode):
+        raise CrossEncoderRerankerError(
+            "tokenizer must expose encode() and decode() for contextual input"
+        )
+
+    query_ids = encode(pair.query_text, add_special_tokens=False)
+    passage_ids = encode(pair.passage_text, add_special_tokens=False)
+    metadata_ids = encode(context, add_special_tokens=False)[:limit]
+    specials_fn = getattr(tokenizer, "num_special_tokens_to_add", None)
+    specials = int(specials_fn(pair=True)) if callable(specials_fn) else 3
+    passage_budget = max_length - len(query_ids) - specials
+    if len(passage_ids) > passage_budget or not metadata_ids:
+        return pair.passage_text, 0
+
+    separator = "\n\n"
+    while metadata_ids:
+        metadata_text = decode(
+            metadata_ids,
+            skip_special_tokens=True,
+            clean_up_tokenization_spaces=False,
+        )
+        candidate = pair.passage_text + separator + metadata_text
+        candidate_ids = encode(candidate, add_special_tokens=False)
+        if (
+            candidate_ids[: len(passage_ids)] == passage_ids
+            and len(candidate_ids) <= passage_budget
+        ):
+            added_tokens = len(candidate_ids) - len(passage_ids)
+            if 0 < added_tokens <= limit:
+                return candidate, added_tokens
+        metadata_ids.pop()
+    return pair.passage_text, 0
