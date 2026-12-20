@@ -583,6 +583,9 @@ def get_workspace_query_diagnostics(
             None if diagnostics is None else diagnostics.indexed_child_chunk_count
         ),
         attempts=attempts,
+        conditional_recovery=(
+            None if diagnostics is None else diagnostics.conditional_recovery
+        ),
         citation_evidence_unit_ids=trace.execution.citation_evidence_unit_ids,
         citation_document_ids=trace.execution.citation_document_ids,
         citation_chunk_ids=trace.execution.citation_chunk_ids,
@@ -599,7 +602,12 @@ def get_workspace_query_diagnostics(
                 total_tokens=diagnostics.total_tokens,
                 max_output_tokens=diagnostics.max_output_tokens,
                 finish_reason=diagnostics.finish_reason,
-                provider_submission_count=trace.execution.attempt_count,
+                answer_generation_dispatch_count=trace.execution.attempt_count,
+                rewriter_dispatch_count=(
+                    0
+                    if diagnostics.conditional_recovery is None
+                    else diagnostics.conditional_recovery.rewriter_provider_submission_count
+                ),
                 total_latency_ms=trace.execution.total_latency_ms,
             )
         ),

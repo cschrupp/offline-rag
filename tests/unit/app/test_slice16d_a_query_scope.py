@@ -621,7 +621,8 @@ def test_f3_canonical_source_isolation_end_to_end(tmp_path: Path) -> None:
         assert diagnostics["attempts"][0]["role"] == "initial"
         assert diagnostics["attempts"][0]["dense_candidates"]
         assert diagnostics["effective_configuration"] is not None
-        assert diagnostics["generation"]["provider_submission_count"] >= 0
+        assert diagnostics["generation"]["answer_generation_dispatch_count"] >= 0
+        assert diagnostics["generation"]["rewriter_dispatch_count"] == 0
         assert (
             diagnostics["generation"]["total_latency_ms"] is None
             or diagnostics["generation"]["total_latency_ms"] >= 0

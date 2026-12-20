@@ -76,6 +76,7 @@ export type WorkspaceQueryRetrievalAttempt = {
   lexical_candidates: WorkspaceQueryObservedCandidate[];
   fused_candidates: WorkspaceQueryObservedCandidate[];
   reranker_input: WorkspaceQueryObservedCandidate[];
+  original_retained_candidates: WorkspaceQueryObservedCandidate[];
   nominated_candidates: WorkspaceQueryObservedCandidate[];
   displaced_candidates: WorkspaceQueryObservedCandidate[];
   reranked_candidates: Array<{
@@ -138,6 +139,40 @@ export type WorkspaceQueryEffectiveConfiguration = {
   treatment_config_sha256: string;
 };
 
+export type WorkspaceQueryConditionalRecovery = {
+  trigger: string;
+  strategy: "r1" | "r2";
+  rewrite_calls: number;
+  rewriter_provider_submission_count: number;
+  rewrite_latency_ms: number | null;
+  retrieval_attempts: number;
+  additional_generation_submissions: number;
+  attempt_id: string | null;
+  rewritten_query: string | null;
+  rewritten_query_sha256: string | null;
+  skip_reason: string | null;
+  outcome: string | null;
+  failure_stage: string | null;
+  failure_class: string | null;
+  rewriter_provider: string | null;
+  rewriter_model: string | null;
+  rewriter_config_hash: string | null;
+  provider_http_status: number | null;
+  generation_attempts: Array<{
+    attempt: number;
+    outcome: "completed" | "provider_error";
+    failure_class: string | null;
+    http_status: number | null;
+    error_type: string | null;
+    error_code: string | null;
+    safe_detail: string | null;
+    prompt_tokens: number | null;
+    completion_tokens: number | null;
+    finish_reason: string | null;
+    latency_ms: number;
+  }>;
+};
+
 export type WorkspaceQueryDiagnostics = {
   schema_version: "workspace-query-diagnostics-v1";
   workspace_id: string;
@@ -183,6 +218,7 @@ export type WorkspaceQueryDiagnostics = {
   indexed_parent_chunk_count: number | null;
   indexed_child_chunk_count: number | null;
   attempts: WorkspaceQueryRetrievalAttempt[];
+  conditional_recovery: WorkspaceQueryConditionalRecovery | null;
   citation_evidence_unit_ids: string[];
   citation_document_ids: string[];
   citation_chunk_ids: string[];
@@ -196,7 +232,8 @@ export type WorkspaceQueryDiagnostics = {
     total_tokens: number | null;
     max_output_tokens: number | null;
     finish_reason: string | null;
-    provider_submission_count: number;
+    answer_generation_dispatch_count: number;
+    rewriter_dispatch_count: number;
     total_latency_ms: number | null;
   } | null;
 };

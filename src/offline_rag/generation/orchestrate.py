@@ -656,6 +656,9 @@ class GroundedAnswerOrchestrator:
                 "trigger": trigger,
                 "strategy": strategy,
                 "rewrite_calls": 0,
+                "rewriter_provider_submission_count": 0,
+                "rewritten_query": None,
+                "rewritten_query_sha256": None,
                 "retrieval_attempts": 0,
                 "additional_generation_submissions": 0,
             }
@@ -703,16 +706,26 @@ class GroundedAnswerOrchestrator:
                 )
             else:
                 rewriter = OpenAICompatibleRecoveryRewriter(self.settings)
+
+                def rewriter_submission_started() -> None:
+                    if recovery_provider_submission_started is not None:
+                        recovery_provider_submission_started()
+                    recovery_block["rewriter_provider_submission_count"] += 1
+
                 try:
                     recovery_block["rewrite_calls"] = 1
                     rewritten = rewriter.rewrite_bound_query(
                         retrieval_q,
                         budget,
                         attempt_id=recovery_block["attempt_id"],
-                        provider_submission_started=(
-                            recovery_provider_submission_started
-                        ),
+                        provider_submission_started=rewriter_submission_started,
                     ).strip()
+                    recovery_block["rewritten_query"] = (
+                        rewritten if len(rewritten) <= 512 else None
+                    )
+                    recovery_block["rewritten_query_sha256"] = hashlib.sha256(
+                        rewritten.encode("utf-8")
+                    ).hexdigest()
                     recovery_block["rewrite_latency_ms"] = int(
                         (time.perf_counter() - rewrite_started) * 1000
                     )
@@ -803,9 +816,6 @@ class GroundedAnswerOrchestrator:
                         failure_class="insufficient_remaining_budget",
                     )
                 else:
-                    recovery_block["rewritten_query_sha256"] = hashlib.sha256(
-                        rewritten.encode("utf-8")
-                    ).hexdigest()
                     recovery_block["retrieval_attempts"] = 1
                     current_pool = ()
                     current_dense_candidates = ()

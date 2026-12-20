@@ -153,6 +153,16 @@ class WorkspaceQueryResponse:
         }
 
 
+@dataclass(frozen=True, slots=True)
+class _WorkspaceSourceInventory:
+    """Source metadata captured from one admitted workspace snapshot."""
+
+    sources: tuple[ProductTraceWorkspaceSource, ...]
+    omitted: int
+    indexed_parent_chunk_count: int | None
+    indexed_child_chunk_count: int | None
+
+
 def normalize_product_question(question: str) -> str:
     """Trim outer whitespace only; enforce non-empty and max length."""
     if not isinstance(question, str):
@@ -462,6 +472,19 @@ def _generation_attempt_observation(
                     ):
                         stage_latency_ms[subkey] = subvalue
 
+    observed_reranker_input = [
+        _observed_candidate(
+            candidate,
+            score=candidate.fusion.rrf_score,
+            dense_rank=candidate.fusion.dense_rank,
+            dense_score=candidate.fusion.dense_score,
+            lexical_rank=candidate.fusion.lexical_rank,
+            lexical_score=candidate.fusion.lexical_score,
+            selection_reason=selection_reasons.get(candidate.chunk_id),
+        )
+        for candidate in input_candidates[:256]
+    ]
+
     return ProductTraceRetrievalAttempt(
         attempt_id=event.attempt_id,
         role=event.role,
@@ -481,18 +504,16 @@ def _generation_attempt_observation(
             )
             for candidate in fused[:256]
         ],
-        reranker_input=[
-            _observed_candidate(
-                candidate,
-                score=candidate.fusion.rrf_score,
-                dense_rank=candidate.fusion.dense_rank,
-                dense_score=candidate.fusion.dense_score,
-                lexical_rank=candidate.fusion.lexical_rank,
-                lexical_score=candidate.fusion.lexical_score,
-                selection_reason=selection_reasons.get(candidate.chunk_id),
-            )
-            for candidate in input_candidates[:256]
-        ],
+        reranker_input=observed_reranker_input,
+        original_retained_candidates=(
+            [
+                candidate
+                for candidate in observed_reranker_input
+                if candidate.selection_reason == "original_retained"
+            ]
+            if event.role == "recovery"
+            else []
+        ),
         nominated_candidates=observed_candidates_from_metadata(
             "nominated_candidates", 6
         ),
@@ -599,7 +620,11 @@ def _effective_retrieval_configuration(
         fusion_method=settings.fusion.method,
         fusion_contract=settings.fusion.contract_version,
         rrf_k=int(settings.fusion.rrf_k),
-        fused_candidate_limit=int(settings.reranker.input_k),
+        fused_candidate_limit=(
+            int(settings.reranker.input_k)
+            if quality.candidate_depth is None
+            else max(int(settings.reranker.input_k), int(quality.candidate_depth))
+        ),
         reranker_model=settings.reranker.model.model_id,
         reranker_revision=settings.reranker.model.revision,
         reranker_input_contract=input_contract,
@@ -1217,6 +1242,81 @@ def _resolve_workspace_source_scope(
     return scope, frozenset(logical_ids), frozenset(document_ids)
 
 
+def _capture_workspace_source_inventory(
+    runtime: ApplicationRuntime,
+    *,
+    record: WorkspaceRecord,
+    snapshot: CorpusReadSnapshot,
+    selected_logical: frozenset[str],
+) -> _WorkspaceSourceInventory:
+    """Capture source identities and index counts from the admitted binding.
+
+    The workspace record is supplied by the caller rather than reloaded here.
+    Conversation turns can therefore retain the source metadata that was
+    admitted with their historical revision even if the workspace changes
+    before diagnostics are read.
+    """
+    active_sources = [source for source in record.sources if source.active]
+    active_sources.sort(
+        key=lambda source: (source.source_id not in selected_logical, source.source_id)
+    )
+    source_observations = [
+        ProductTraceWorkspaceSource(
+            source_id=source.source_id,
+            source_version=source.version,
+            document_id=source.document_id,
+            display_name=source.display_name,
+            selected_for_query=source.source_id in selected_logical,
+        )
+        for source in active_sources[:128]
+    ]
+
+    chunk_manifest = None
+    try:
+        candidate_manifest = load_chunk_set_manifest(
+            runtime.settings.paths.chunk_manifests
+            / Path(snapshot.identity.chunk_manifest).name
+        )
+        if candidate_manifest.chunk_set_id == snapshot.identity.chunk_set_id:
+            chunk_manifest = candidate_manifest
+    except (OSError, ValueError):
+        # Counts are optional diagnostics. Snapshot resolution remains the
+        # authoritative readiness check and query execution continues normally.
+        pass
+
+    document_chunk_counts = (
+        {}
+        if chunk_manifest is None
+        else {
+            entry.document_id: (entry.parent_count, entry.child_count)
+            for entry in chunk_manifest.documents
+        }
+    )
+    source_observations = [
+        source.model_copy(
+            update={
+                "parent_chunk_count": document_chunk_counts.get(
+                    source.document_id, (None, None)
+                )[0],
+                "child_chunk_count": document_chunk_counts.get(
+                    source.document_id, (None, None)
+                )[1],
+            }
+        )
+        for source in source_observations
+    ]
+    return _WorkspaceSourceInventory(
+        sources=tuple(source_observations),
+        omitted=max(0, len(active_sources) - 128),
+        indexed_parent_chunk_count=(
+            None if chunk_manifest is None else chunk_manifest.total_parent_count
+        ),
+        indexed_child_chunk_count=(
+            None if chunk_manifest is None else chunk_manifest.total_child_count
+        ),
+    )
+
+
 def run_workspace_query(
     runtime: ApplicationRuntime,
     *,
@@ -1260,65 +1360,16 @@ def run_workspace_query(
     source_scope, selected_logical, document_scope = _resolve_workspace_source_scope(
         record, source_ids=source_ids
     )
-    active_sources = [source for source in record.sources if source.active]
-    active_sources.sort(
-        key=lambda source: (source.source_id not in selected_logical, source.source_id)
-    )
-    workspace_source_observations = [
-        ProductTraceWorkspaceSource(
-            source_id=source.source_id,
-            source_version=source.version,
-            document_id=source.document_id,
-            display_name=source.display_name,
-            selected_for_query=source.source_id in selected_logical,
-        )
-        for source in active_sources[:128]
-    ]
-    workspace_sources_omitted = max(0, len(active_sources) - 128)
     if control is not None:
         control.checkpoint("pre_resolve")
     snapshot = runtime.publication.resolve_snapshot(
         record.backing_corpus_name, bound_snapshot_id
     )
-    chunk_manifest = None
-    try:
-        candidate_manifest = load_chunk_set_manifest(
-            runtime.settings.paths.chunk_manifests
-            / Path(snapshot.identity.chunk_manifest).name
-        )
-        if candidate_manifest.chunk_set_id == snapshot.identity.chunk_set_id:
-            chunk_manifest = candidate_manifest
-    except (OSError, ValueError):
-        # Counts are optional diagnostics. Snapshot resolution remains the
-        # authoritative readiness check and query execution continues normally.
-        pass
-
-    document_chunk_counts = (
-        {}
-        if chunk_manifest is None
-        else {
-            entry.document_id: (entry.parent_count, entry.child_count)
-            for entry in chunk_manifest.documents
-        }
-    )
-    workspace_source_observations = [
-        source.model_copy(
-            update={
-                "parent_chunk_count": document_chunk_counts.get(
-                    source.document_id, (None, None)
-                )[0],
-                "child_chunk_count": document_chunk_counts.get(
-                    source.document_id, (None, None)
-                )[1],
-            }
-        )
-        for source in workspace_source_observations
-    ]
-    indexed_parent_chunk_count = (
-        None if chunk_manifest is None else chunk_manifest.total_parent_count
-    )
-    indexed_child_chunk_count = (
-        None if chunk_manifest is None else chunk_manifest.total_child_count
+    source_inventory = _capture_workspace_source_inventory(
+        runtime,
+        record=record,
+        snapshot=snapshot,
+        selected_logical=selected_logical,
     )
 
     # Torn read: a mutation committed between reading the record and binding its
@@ -1343,10 +1394,10 @@ def run_workspace_query(
         control=control,
         document_ids=document_scope,
         source_scope=source_scope,
-        workspace_sources=workspace_source_observations,
-        workspace_sources_omitted=workspace_sources_omitted,
-        indexed_parent_chunk_count=indexed_parent_chunk_count,
-        indexed_child_chunk_count=indexed_child_chunk_count,
+        workspace_sources=list(source_inventory.sources),
+        workspace_sources_omitted=source_inventory.omitted,
+        indexed_parent_chunk_count=source_inventory.indexed_parent_chunk_count,
+        indexed_child_chunk_count=source_inventory.indexed_child_chunk_count,
     )
     citations = _enrich_workspace_citations(
         outcome.citations,

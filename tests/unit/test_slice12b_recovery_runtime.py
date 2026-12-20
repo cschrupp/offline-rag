@@ -28,6 +28,7 @@ from offline_rag.evaluation.conditional_recovery_execution import (
 )
 from offline_rag.evaluation.conditional_recovery_observations import (
     ConditionalRecoveryAttemptCollector,
+    ConditionalRecoveryCaseObservationV1,
     EvaluationSnapshotBindingV1,
 )
 from offline_rag.generation.attempt_observation import (
@@ -834,12 +835,11 @@ def test_bound_model_abstention_gets_one_scoped_recovery(
         "validated-insufficient-support-v1"
     )
     attempt_id = result.diagnostics["retrieval_recovery"]["attempt_id"]
-    rewriter.rewrite_bound_query.assert_called_once_with(
-        "pressure?",
-        60.0,
-        attempt_id=attempt_id,
-        provider_submission_started=None,
-    )
+    rewriter.rewrite_bound_query.assert_called_once()
+    rewrite_call = rewriter.rewrite_bound_query.call_args
+    assert rewrite_call.args == ("pressure?", 60.0)
+    assert rewrite_call.kwargs["attempt_id"] == attempt_id
+    assert callable(rewrite_call.kwargs["provider_submission_started"])
     assert assembler.assemble.call_count == executor.call_count == 2
     for call in assembler.assemble.call_args_list:
         assert {key: call.kwargs[key] for key in binding} == binding
@@ -1290,6 +1290,12 @@ def test_snapshot_bound_evaluation_executor_retains_attempt_result(
     persisted = json.loads(stored.read_text(encoding="utf-8"))
     assert persisted["attempts"][0]["evidence_units"][0]["text"] == ("initial passage")
     assert "prompt" not in persisted["attempts"][0]
+    reloaded = ConditionalRecoveryCaseObservationV1.model_validate_json(
+        stored.read_text(encoding="utf-8")
+    )
+    assert reloaded.bindings.snapshot_id == "snapshot-test"
+    assert reloaded.logical_generation_attempts == 1
+    assert reloaded.generation_provider_submissions == 1
 
 
 def test_snapshot_bound_evaluation_executor_rejects_wrong_snapshot():

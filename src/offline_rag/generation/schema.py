@@ -21,6 +21,15 @@ class ParseOutcome:
     ok: bool
     output: GroundedAnswerModelOutput | None = None
     failure_reason: str | None = None
+    failure_detail: str | None = None
+
+
+def _fail(reason: str, detail: str) -> ParseOutcome:
+    return ParseOutcome(
+        ok=False,
+        failure_reason=reason,
+        failure_detail=detail,
+    )
 
 
 def _is_ev_id(value: str) -> bool:
@@ -32,41 +41,47 @@ def parse_grounded_answer_v1(raw: str) -> ParseOutcome:
     text = raw if isinstance(raw, str) else ""
     stripped = text.strip()
     if not stripped:
-        return ParseOutcome(ok=False, failure_reason="response_parse_error")
+        return _fail("response_parse_error", "empty_response")
     if stripped.startswith("```"):
-        return ParseOutcome(ok=False, failure_reason="response_parse_error")
+        return _fail("response_parse_error", "fenced_response")
     try:
         payload = json.loads(stripped)
     except json.JSONDecodeError:
-        return ParseOutcome(ok=False, failure_reason="response_parse_error")
+        return _fail("response_parse_error", "invalid_json")
     if not isinstance(payload, dict):
-        return ParseOutcome(ok=False, failure_reason="output_schema_invalid")
+        return _fail("output_schema_invalid", "top_level_not_object")
     if set(payload.keys()) != {"abstain", "answer", "citation_ids"}:
-        return ParseOutcome(ok=False, failure_reason="output_schema_invalid")
+        return _fail("output_schema_invalid", "unexpected_or_missing_top_level_keys")
     abstain = payload["abstain"]
     answer = payload["answer"]
     citation_ids = payload["citation_ids"]
     if not isinstance(abstain, bool):
-        return ParseOutcome(ok=False, failure_reason="output_schema_invalid")
+        return _fail("output_schema_invalid", "abstain_not_boolean")
     if answer is not None and not isinstance(answer, str):
-        return ParseOutcome(ok=False, failure_reason="output_schema_invalid")
-    if not isinstance(citation_ids, list) or any(not isinstance(item, str) for item in citation_ids):
-        return ParseOutcome(ok=False, failure_reason="output_schema_invalid")
+        return _fail("output_schema_invalid", "answer_not_string_or_null")
+    if not isinstance(citation_ids, list) or any(
+        not isinstance(item, str) for item in citation_ids
+    ):
+        return _fail("output_schema_invalid", "citation_ids_not_string_array")
     if len(citation_ids) != len(set(citation_ids)):
-        return ParseOutcome(ok=False, failure_reason="output_schema_invalid")
+        return _fail("output_schema_invalid", "duplicate_citation_ids")
     if abstain:
         if answer is not None or citation_ids:
-            return ParseOutcome(ok=False, failure_reason="output_schema_invalid")
+            return _fail(
+                "output_schema_invalid", "abstention_contains_answer_or_citations"
+            )
         return ParseOutcome(
             ok=True,
-            output=GroundedAnswerModelOutput(abstain=True, answer=None, citation_ids=[]),
+            output=GroundedAnswerModelOutput(
+                abstain=True, answer=None, citation_ids=[]
+            ),
         )
     if answer is None or not answer.strip():
-        return ParseOutcome(ok=False, failure_reason="output_schema_invalid")
+        return _fail("output_schema_invalid", "answer_missing_or_empty")
     if not citation_ids:
-        return ParseOutcome(ok=False, failure_reason="output_schema_invalid")
+        return _fail("output_schema_invalid", "citations_missing")
     if any(not _is_ev_id(item) for item in citation_ids):
-        return ParseOutcome(ok=False, failure_reason="output_schema_invalid")
+        return _fail("output_schema_invalid", "citation_id_syntax_invalid")
     return ParseOutcome(
         ok=True,
         output=GroundedAnswerModelOutput(

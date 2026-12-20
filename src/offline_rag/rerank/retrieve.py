@@ -339,6 +339,10 @@ class HybridRerankRetriever:
         if check_ready:
             self._require_ready(name)
         quality = self.settings.retrieval_quality
+        if quality.candidate_nomination_enabled and input_k != 30:
+            raise HybridRerankRetrievalError(
+                "section-nomination-24-plus-6-v1 requires reranker.input_k=30"
+            )
         if quality.candidate_depth is None:
             dense_depth = int(self.settings.fusion.dense_top_k)
             lexical_depth = int(self.settings.fusion.lexical_top_k)

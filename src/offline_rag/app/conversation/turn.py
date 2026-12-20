@@ -22,8 +22,10 @@ from offline_rag.app.conversation.traces import (
 from offline_rag.app.errors import AppError, ErrorCode, SafeErrorDetails
 from offline_rag.app.operations import OperationHandle
 from offline_rag.app.query import (
+    _capture_workspace_source_inventory,
     _enrich_workspace_citations,
     _resolve_workspace_source_scope,
+    _WorkspaceSourceInventory,
     normalize_product_question,
     run_bound_snapshot_query,
 )
@@ -169,6 +171,7 @@ class PreparedConversationTurn:
     source_scope: ProductTraceSourceScope
     selected_logical: frozenset[str]
     document_scope: frozenset[str]
+    source_inventory: _WorkspaceSourceInventory
 
 
 def validate_conversation_request(
@@ -217,9 +220,21 @@ def prepare_conversation_turn(
     snapshot = runtime.publication.resolve_snapshot(
         record.backing_corpus_name, admitted_snapshot_id
     )
+    source_inventory = _capture_workspace_source_inventory(
+        runtime,
+        record=record,
+        snapshot=snapshot,
+        selected_logical=selected_logical,
+    )
 
     return PreparedConversationTurn(
-        *validated, record, snapshot, source_scope, selected_logical, document_scope
+        *validated,
+        record,
+        snapshot,
+        source_scope,
+        selected_logical,
+        document_scope,
+        source_inventory,
     )
 
 
@@ -239,6 +254,7 @@ def execute_prepared_conversation_turn(
     source_scope = prepared.source_scope
     selected_logical = prepared.selected_logical
     document_scope = prepared.document_scope
+    source_inventory = prepared.source_inventory
     # 10. Allocate conversation orchestration trace (admission complete).
     conversation_trace_id = allocate_conversation_trace_id()
     created_at = datetime.now(tz=UTC)
@@ -362,6 +378,10 @@ def execute_prepared_conversation_turn(
             control=control,
             document_ids=document_scope,
             source_scope=source_scope,
+            workspace_sources=list(source_inventory.sources),
+            workspace_sources_omitted=source_inventory.omitted,
+            indexed_parent_chunk_count=source_inventory.indexed_parent_chunk_count,
+            indexed_child_chunk_count=source_inventory.indexed_child_chunk_count,
             claim_terminal=owned,
         )
     except AppError as exc:

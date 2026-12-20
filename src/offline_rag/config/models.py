@@ -842,6 +842,19 @@ class AppSettings(BaseModel):
     api: ApiSettings = Field(default_factory=ApiSettings)
     experiment: ExperimentSection | None = None
 
+    @model_validator(mode="after")
+    def _validate_candidate_nomination_budget(self) -> AppSettings:
+        if self.retrieval_quality.candidate_nomination_enabled:
+            if not self.reranker.enabled:
+                raise ValueError(
+                    "candidate nomination requires the reranker to be enabled"
+                )
+            if self.reranker.input_k != 30:
+                raise ValueError(
+                    "section-nomination-24-plus-6-v1 requires reranker.input_k=30"
+                )
+        return self
+
     def to_canonical_dict(self) -> dict[str, Any]:
         """JSON-ready mapping suitable for deterministic config hashing.
 

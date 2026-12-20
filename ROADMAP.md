@@ -3599,14 +3599,17 @@ and stated mechanism, and the factors determining formation factor. Their
 exact source blocks and digests are retained for repeatable regression
 checks.
 
-The matched comparison uses fresh conversations and the same admitted
-revision-10 snapshot, 20-source scope, six submitted questions, resolver
-configuration, generation model, prompt and other non-treatment settings.
-R0 has recovery disabled and no experimental strategy. R2 differs only by
-enabling the approved R2 recovery strategy and its separately approved
-rewriter configuration; do not substitute the generation model for the
-rewriter. Record the effective retrieval question and resolver metadata for
-every turn. The comparison remains unexecuted.
+The first live comparison isolates CRQ-01 retrieval quality. Use fresh
+conversations and the same admitted revision-10 snapshot, 20-source scope,
+six submitted questions, resolver configuration, generation model, prompt and
+other non-treatment settings. Both the existing retrieval baseline and the
+selected CRQ-01 retrieval treatment must have conditional recovery disabled;
+neither arm invokes the recovery rewriter. Record the effective retrieval
+question and resolver metadata for every turn. This comparison remains
+unexecuted. A later R2 recovery comparison is a separate intervention and
+must not be conflated with the primary CRQ-01 result. Any such later comparison
+must use the separately approved rewriter endpoint and model; do not
+substitute the generation model for the rewriter.
 
 Each arm must report recovery eligibility/trigger; direct branch ranks and
 target admission; fused candidate admission/displacement; reranker
@@ -3618,18 +3621,18 @@ end-to-end latency.
 
 | Case | Arm | Submitted query identity | Effective query / resolver identity | Trigger eligibility and trigger | Dense, lexical, RRF, admission and displacement | Reranker, survival and assembled evidence | Citations and blinded answer assessment | Logical generation / rewrite calls | HTTP submissions / denials | Latency |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| `mrex-saline-fluid-noise` | R0 | Singular query hash above | Pending | Recovery disabled | Pending | Pending | Pending | Pending | Pending | Pending |
-| `mrex-saline-fluid-noise` | R2 | Singular query hash above | Pending | Pending | Pending | Pending | Pending | Pending | Pending | Pending |
-| `mrex-t2-echo-train` | R0 | Private manifest | Pending | Recovery disabled | Pending | Pending | Pending | Pending | Pending | Pending |
-| `mrex-t2-echo-train` | R2 | Private manifest | Pending | Pending | Pending | Pending | Pending | Pending | Pending | Pending |
-| `gas-neutron-density-separation` | R0 | Private manifest | Pending | Recovery disabled | Pending | Pending | Pending | Pending | Pending | Pending |
-| `gas-neutron-density-separation` | R2 | Private manifest | Pending | Pending | Pending | Pending | Pending | Pending | Pending | Pending |
-| `wireline-nphi-meaning-and-units` | R0 | Private manifest | Pending | Recovery disabled | Pending | Pending | Pending | Pending | Pending | Pending |
-| `wireline-nphi-meaning-and-units` | R2 | Private manifest | Pending | Pending | Pending | Pending | Pending | Pending | Pending | Pending |
-| `well-logging-sp-history` | R0 | Private manifest | Pending | Recovery disabled | Pending | Pending | Pending | Pending | Pending | Pending |
-| `well-logging-sp-history` | R2 | Private manifest | Pending | Pending | Pending | Pending | Pending | Pending | Pending | Pending |
-| `archie-formation-factor-determinants` | R0 | Private manifest | Pending | Recovery disabled | Pending | Pending | Pending | Pending | Pending | Pending |
-| `archie-formation-factor-determinants` | R2 | Private manifest | Pending | Pending | Pending | Pending | Pending | Pending | Pending | Pending |
+| `mrex-saline-fluid-noise` | CRQ baseline | Singular query hash above | Pending | Recovery disabled | Pending | Pending | Pending | Pending | Pending | Pending |
+| `mrex-saline-fluid-noise` | CRQ treatment | Singular query hash above | Pending | Recovery disabled | Pending | Pending | Pending | Pending | Pending | Pending |
+| `mrex-t2-echo-train` | CRQ baseline | Private manifest | Pending | Recovery disabled | Pending | Pending | Pending | Pending | Pending | Pending |
+| `mrex-t2-echo-train` | CRQ treatment | Private manifest | Pending | Recovery disabled | Pending | Pending | Pending | Pending | Pending | Pending |
+| `gas-neutron-density-separation` | CRQ baseline | Private manifest | Pending | Recovery disabled | Pending | Pending | Pending | Pending | Pending | Pending |
+| `gas-neutron-density-separation` | CRQ treatment | Private manifest | Pending | Recovery disabled | Pending | Pending | Pending | Pending | Pending | Pending |
+| `wireline-nphi-meaning-and-units` | CRQ baseline | Private manifest | Pending | Recovery disabled | Pending | Pending | Pending | Pending | Pending | Pending |
+| `wireline-nphi-meaning-and-units` | CRQ treatment | Private manifest | Pending | Recovery disabled | Pending | Pending | Pending | Pending | Pending | Pending |
+| `well-logging-sp-history` | CRQ baseline | Private manifest | Pending | Recovery disabled | Pending | Pending | Pending | Pending | Pending | Pending |
+| `well-logging-sp-history` | CRQ treatment | Private manifest | Pending | Recovery disabled | Pending | Pending | Pending | Pending | Pending | Pending |
+| `archie-formation-factor-determinants` | CRQ baseline | Private manifest | Pending | Recovery disabled | Pending | Pending | Pending | Pending | Pending | Pending |
+| `archie-formation-factor-determinants` | CRQ treatment | Private manifest | Pending | Recovery disabled | Pending | Pending | Pending | Pending | Pending | Pending |
 
 The original MReX ranks remain historical references, not current matched
 measurements or acceptance thresholds. They record raw-query dense rank 719
@@ -3648,8 +3651,9 @@ scientific benchmarks.
 The canonical integration is provider-free accepted at `7f65e624`; this
 corrective candidate adds symmetrical private retrieval observation for the
 disabled arm and a shared 24-submission ceiling for both arms. The observer
-records the canonical dense, lexical and fused retrieval outputs without
-enabling the recovery rewriter or R2 candidate retention. Budget accounting
+records canonical dense, lexical and fused retrieval outputs without invoking
+the conditional recovery rewriter or merging original and rewritten candidate
+pools. Budget accounting
 separately records logical generation attempts, logical rewrite calls,
 generation and rewriter HTTP submissions, and denied submissions. Each
 submission is charged immediately before the adapter issues its HTTP POST, so
@@ -3663,26 +3667,31 @@ through the ordinary workspace surfaces. These fixtures establish query
 identity and workflow feasibility only; they do not reproduce the historical
 20-source retrieval outcome or establish answer quality.
 
-Before any live comparison:
+Before the primary CRQ-01 live comparison:
 
 1. Inspect the effective scientist runtime settings and pin the exact
    revision-10 snapshot, 20-source scope, generator configuration and resolver
-   behavior. Recovery remains off for R0.
-2. Obtain explicit approval for the separately identified rewriter endpoint
-   and model. Do not substitute the answer-generation model. R2 is the only
-   recovery treatment in this comparison.
+   behavior. Conditional recovery must be disabled in both arms.
+2. Pin the selected CRQ-01 retrieval treatment and verify that all remaining
+   settings match the existing retrieval baseline. Do not invoke a recovery
+   rewriter in either arm.
 3. Execute the six cases sequentially with fresh conversations and identical
-   non-treatment settings. Use the one shared 24-provider-submission budget.
-   Count each HTTP submission, including a local-runner retry, and stop when
-   the budget denies another call rather than increasing the ceiling.
+   non-treatment settings. Use one shared 24-provider-submission budget across
+   both arms. Count each HTTP submission, including a local-runner retry, and
+   stop when the budget denies another call rather than increasing the ceiling.
 4. Record submitted and effective question identities; trigger eligibility;
    branch ranks and candidate admission/displacement; reranker survival;
    assembled evidence; citation and source support; blinded technical answer
-   assessment; separated generation/rewrite/provider counts; and per-stage
-   plus total latency in the matrix above.
+   assessment; generation and provider dispatch counts; and per-stage plus
+   total latency in the matrix above. Recovery is ineligible because it is
+   disabled for this comparison.
 5. Treat the development set as a target-known engineering regression with no
    independent expert judgments. Keep scientific evaluation and production
    promotion as separate authorization gates.
 
-Recovery remains disabled by default. This roadmap entry does not authorize
-live inference, runtime activation, merging, or production promotion.
+Any later conditional-recovery comparison is a separate intervention. It
+requires a separately approved rewriter endpoint and model, and must not be
+conflated with the primary CRQ-01 result. It is not part of the current
+comparison protocol. Recovery remains disabled by default. This roadmap entry
+does not authorize live inference, runtime activation, merging, or production
+promotion.

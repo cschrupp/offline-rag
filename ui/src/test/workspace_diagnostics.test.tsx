@@ -121,6 +121,7 @@ function diagnosticsFixture(): WorkspaceQueryDiagnostics {
         lexical_candidates: [candidate],
         fused_candidates: [candidate],
         reranker_input: [candidate],
+        original_retained_candidates: [],
         nominated_candidates: [],
         displaced_candidates: [
           { ...candidate, chunk_id: "chunk_2", rank: 30, selection_reason: null },
@@ -154,6 +155,7 @@ function diagnosticsFixture(): WorkspaceQueryDiagnostics {
         stage_latency_ms: { dense: 2, lexical: 3, rerank_infer: 4 },
       },
     ],
+    conditional_recovery: null,
     citation_evidence_unit_ids: [],
     citation_document_ids: [],
     citation_chunk_ids: [],
@@ -167,7 +169,8 @@ function diagnosticsFixture(): WorkspaceQueryDiagnostics {
       total_tokens: 104,
       max_output_tokens: 256,
       finish_reason: "stop",
-      provider_submission_count: 1,
+      answer_generation_dispatch_count: 1,
+      rewriter_dispatch_count: 0,
       total_latency_ms: 20,
     },
   };
@@ -206,6 +209,90 @@ function inspectionFixture(): SourceNativeInspection {
 }
 
 describe("WorkspaceDiagnosticsPanel", () => {
+  it("renders recovery trigger, rewrite, and retained candidate dispatches", async () => {
+    const user = userEvent.setup();
+    const diagnostics = diagnosticsFixture();
+    const initial = diagnostics.attempts[0];
+    diagnostics.attempts.push({
+      ...initial,
+      attempt_id: "recovery",
+      role: "recovery",
+      original_retained_candidates: initial.reranker_input.map((candidate) => ({
+        ...candidate,
+        selection_reason: "original_retained",
+      })),
+    });
+    diagnostics.conditional_recovery = {
+      trigger: "validated-insufficient-support-v1",
+      strategy: "r2",
+      rewrite_calls: 1,
+      rewriter_provider_submission_count: 1,
+      rewrite_latency_ms: 8,
+      retrieval_attempts: 1,
+      additional_generation_submissions: 1,
+      attempt_id: "rra_1",
+      rewritten_query: "saline fluid NMR terminology",
+      rewritten_query_sha256: "d".repeat(64),
+      skip_reason: null,
+      outcome: "answered_after_recovery",
+      failure_stage: null,
+      failure_class: null,
+      rewriter_provider: "openai_compatible",
+      rewriter_model: "local-rewriter",
+      rewriter_config_hash: "rewrite_1",
+      provider_http_status: null,
+      generation_attempts: [],
+    };
+    diagnostics.generation = {
+      ...diagnostics.generation!,
+      answer_generation_dispatch_count: 2,
+      rewriter_dispatch_count: 1,
+    };
+    diagnostics.effective_configuration = {
+      ...diagnostics.effective_configuration,
+      recovery_enabled: true,
+      recovery_strategy: "r2",
+    };
+    const fetchMock = installFetchMock((call) =>
+      call.url.includes("/diagnostics/trace_1")
+        ? jsonResponse(diagnostics)
+        : jsonResponse({ error: { code: "not_found", message: "Not found" } }, { status: 404 }),
+    );
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+
+    render(
+      <QueryClientProvider client={queryClient}>
+        <WorkspaceDiagnosticsPanel
+          workspaceId="ws_1"
+          workspaceRevision={4}
+          currentSnapshotId="snap_1"
+          currentSources={[source({ source_id: "src_1", document_id: "doc_1" })]}
+          selectedSourceIds={["src_1"]}
+          traceId="trace_1"
+          question="magnetic resonance noise in saline fluid"
+        />
+      </QueryClientProvider>,
+    );
+
+    expect(
+      await screen.findByText("insufficient_evidence"),
+    ).toBeInTheDocument();
+    await user.click(screen.getByRole("tab", { name: "Configuration" }));
+    expect(screen.getByText("Conditional recovery execution")).toBeInTheDocument();
+    expect(screen.getByText("Attempted rewritten query").nextElementSibling).toHaveTextContent(
+      "saline fluid NMR terminology",
+    );
+    expect(
+      screen.getByText("Grounded-query provider dispatches").nextElementSibling,
+    ).toHaveTextContent("3");
+    await user.click(screen.getByRole("tab", { name: "Query diagnostics" }));
+    expect(screen.getByText("Original retained 1")).toBeInTheDocument();
+    queryClient.clear();
+    fetchMock.restore();
+  });
+
   it("loads only retained diagnostics and inspects the trace-bound source on request", async () => {
     const user = userEvent.setup();
     const diagnostics = diagnosticsFixture();
@@ -271,7 +358,7 @@ describe("WorkspaceDiagnosticsPanel", () => {
     ).toBeInTheDocument();
     await user.click(screen.getByRole("tab", { name: "Configuration" }));
     expect(
-      screen.getByText("Provider submissions").nextElementSibling,
+      screen.getByText("Grounded-query provider dispatches").nextElementSibling,
     ).toHaveTextContent("1");
     expect(
       screen.getByText("End-to-end query latency").nextElementSibling,

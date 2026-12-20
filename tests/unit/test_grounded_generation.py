@@ -545,7 +545,14 @@ def test_citation_invalid_no_retry() -> None:
 
 
 def test_schema_failure_no_retry_or_raw_output_retention() -> None:
-    rejected = "not-json" + "x" * 3000
+    rejected = json.dumps(
+        {
+            "abstain": False,
+            "blocks": [],
+            "abstention_reason": None,
+            "unrecognized": "x" * 3000,
+        }
+    )
     fake = FakeGenerator(default_response=rejected)
     orch, _ = _orchestrator(_settings(), fake=fake)
     result = orch.answer(query="pressure?", corpus_name="default")
@@ -567,11 +574,12 @@ def test_schema_failure_no_retry_or_raw_output_retention() -> None:
     opted_fake = FakeGenerator(default_response=rejected)
     opted_orch, _ = _orchestrator(opted_settings, fake=opted_fake)
     opted_result = opted_orch.answer(query="pressure?", corpus_name="default")
-    excerpt = opted_result.diagnostics["trace_diagnostics"][
-        "rejected_response_excerpt"
-    ]
+    trace = opted_result.diagnostics["trace_diagnostics"]
+    excerpt = trace["rejected_response_excerpt"]
     assert excerpt == rejected[:2048]
     assert len(excerpt) <= 2048
+    assert trace["max_output_tokens"] == opted_settings.generation.max_output_tokens
+    assert trace["validation_failure_detail"] is not None
 
 
 def test_generation_failed_on_transport() -> None:

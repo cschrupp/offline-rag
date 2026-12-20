@@ -90,6 +90,9 @@ def test_conversation_api_recovers_once_on_pinned_selected_scope(
 ) -> None:
     with _conversation_client(tmp_path) as (client, runtime, captures, generator):
         _enable_experimental_recovery(runtime, strategy)
+        runtime.settings.retrieval_quality = runtime.settings.retrieval_quality.model_copy(
+            update={"candidate_depth": 256}
+        )
         workspace_id, alpha_id, _beta_id, alpha_document = _seed_workspace(
             client, key=f"conditional-{strategy}"
         )
@@ -226,6 +229,38 @@ def test_conversation_api_recovers_once_on_pinned_selected_scope(
         assert query_trace.execution.generator_invoked is True
         assert query_trace.execution.attempt_count == 2
         assert query_trace.execution.provider_correlation_id == query_trace.trace_id
+        diagnostics_response = client.get(
+            f"/v1/workspaces/{workspace_id}/diagnostics/{query_trace.trace_id}"
+        )
+        assert diagnostics_response.status_code == 200, diagnostics_response.text
+        diagnostics = diagnostics_response.json()
+        assert diagnostics["effective_configuration"]["dense_depth"] == 256
+        assert diagnostics["effective_configuration"]["fused_candidate_limit"] == 256
+        assert diagnostics["effective_configuration"]["reranker_input_limit"] == 30
+        assert diagnostics["generation"]["answer_generation_dispatch_count"] == 2
+        assert diagnostics["generation"]["rewriter_dispatch_count"] == 1
+        recovery_diagnostics = diagnostics["conditional_recovery"]
+        assert recovery_diagnostics["trigger"] == (
+            "validated-insufficient-support-v1"
+        )
+        assert recovery_diagnostics["rewritten_query"] == rewrite.query
+        assert recovery_diagnostics["retrieval_attempts"] == 1
+        assert recovery_diagnostics["additional_generation_submissions"] == 1
+        assert [attempt["role"] for attempt in diagnostics["attempts"]] == [
+            "initial",
+            "recovery",
+        ]
+        if strategy == "r2":
+            retained = diagnostics["attempts"][1]["original_retained_candidates"]
+            assert retained
+            retained_ids = {candidate["chunk_id"] for candidate in retained}
+            reranker_ids = {
+                candidate["chunk_id"]
+                for candidate in diagnostics["attempts"][1]["reranker_input"]
+            }
+            assert retained_ids <= reranker_ids
+        else:
+            assert diagnostics["attempts"][1]["original_retained_candidates"] == []
         assert (
             conversation_trace is not None and conversation_trace.status == "answered"
         )

@@ -77,6 +77,7 @@ function candidateRows(
     ["Fused RRF", attempt.fused_candidates],
     ["Nomination", attempt.nominated_candidates],
     ["Displaced from BGE input", attempt.displaced_candidates],
+    ["Original retained for recovery", attempt.original_retained_candidates],
     ["BGE input", attempt.reranker_input],
   ];
   const rows: Array<{
@@ -228,6 +229,7 @@ function AttemptView({
         <span>Fused {attempt.fused_candidates.length}</span>
         <span>Nominated {attempt.nominated_candidates.length}</span>
         <span>Displaced {attempt.displaced_candidates.length}</span>
+        <span>Original retained {attempt.original_retained_candidates.length}</span>
         <span>BGE input {attempt.reranker_input.length}</span>
         <span>BGE scored {attempt.reranked_candidates.length}</span>
         <span>BGE passed to context {attempt.reranker_survivors.length}</span>
@@ -292,7 +294,7 @@ function AttemptView({
               <p className="muted">No candidates at the observed retrieval depth.</p>
             ) : (
               <p>
-                Dense {dense.length} (best #{numberOrDash(bestRank(attempt.dense_candidates, documentId ?? ""))}) · lexical {lexical.length} (best #{numberOrDash(bestRank(attempt.lexical_candidates, documentId ?? ""))}) · fused {fused.length} · nominated {nominated.length} · BGE input {input.length} · BGE survivors {bgeSurvivorCount} (best #{numberOrDash(bgeRanks.length ? Math.min(...bgeRanks) : null)}) · assembled evidence {evidence.length} · citations {citationCount}
+                Dense {dense.length} (best #{numberOrDash(bestRank(attempt.dense_candidates, documentId ?? ""))}) · lexical {lexical.length} (best #{numberOrDash(bestRank(attempt.lexical_candidates, documentId ?? ""))}) · fused {fused.length} · nominated {nominated.length} · BGE input {input.length} · BGE survivors {bgeSurvivorCount} (best #{numberOrDash(bgeRanks.length ? Math.min(...bgeRanks) : null)}) · assembled evidence units {evidence.length} · published citations {citationCount}
               </p>
             )}
             {expanded ? candidateTable(attempt, source) : null}
@@ -388,7 +390,7 @@ function ConfigurationTab({ diagnostics }: { diagnostics: WorkspaceQueryDiagnost
           <dl>
             <dt>Dense query</dt><dd>{configuration.dense_query_strategy} · {configuration.dense_query_contract} · {configuration.dense_model}</dd>
             <dt>Branch depths</dt><dd>Dense {configuration.dense_depth} · lexical {configuration.lexical_depth}</dd>
-            <dt>Fusion</dt><dd>{configuration.fusion_method} · {configuration.fusion_contract} · RRF k={configuration.rrf_k}</dd>
+            <dt>Fusion</dt><dd>{configuration.fusion_method} · {configuration.fusion_contract} · RRF k={configuration.rrf_k} · fused-pool limit {configuration.fused_candidate_limit}</dd>
             <dt>BGE</dt><dd>{configuration.reranker_model} ({configuration.reranker_revision}) · {configuration.reranker_input_contract} · input {configuration.reranker_input_limit} · sequence {configuration.reranker_sequence_limit}</dd>
             <dt>Context</dt><dd>Anchors {configuration.context_anchor_limit} · {configuration.context_token_limit} tokens</dd>
             <dt>Candidate nomination</dt><dd>{configuration.candidate_nomination_enabled ? `${configuration.nomination_policy_id} · depth ${configuration.candidate_depth}` : "Off"}</dd>
@@ -411,10 +413,50 @@ function ConfigurationTab({ diagnostics }: { diagnostics: WorkspaceQueryDiagnost
           <dt>Output contract</dt><dd>{diagnostics.generation?.output_contract_id ?? "Unavailable"}</dd>
           <dt>Tokens</dt><dd>Prompt {numberOrDash(diagnostics.generation?.prompt_tokens)} · completion {numberOrDash(diagnostics.generation?.completion_tokens)} · total {numberOrDash(diagnostics.generation?.total_tokens)}</dd>
           <dt>Finish reason</dt><dd>{diagnostics.generation?.finish_reason ?? "Unavailable"}</dd>
-          <dt>Provider submissions</dt><dd>{numberOrDash(diagnostics.generation?.provider_submission_count)}</dd>
+          <dt>Answer-generation dispatches</dt><dd>{numberOrDash(diagnostics.generation?.answer_generation_dispatch_count)}</dd>
+          <dt>Rewriter dispatches</dt><dd>{numberOrDash(diagnostics.generation?.rewriter_dispatch_count)}</dd>
+          <dt>Grounded-query provider dispatches</dt><dd>{
+            diagnostics.generation
+              ? diagnostics.generation.answer_generation_dispatch_count +
+                diagnostics.generation.rewriter_dispatch_count
+              : "—"
+          }</dd>
+          <dt>Resolver provider calls</dt><dd>Recorded in conversation diagnostics, not this query trace</dd>
           <dt>End-to-end query latency</dt><dd>{numberOrDash(diagnostics.generation?.total_latency_ms)} ms</dd>
-          <dt>Recovery</dt><dd>{configuration?.recovery_enabled ? "Enabled by this recorded configuration" : "Disabled for this recorded configuration"}</dd>
+          <dt>Recovery configuration</dt><dd>{configuration ? configuration.recovery_enabled ? `Enabled${configuration.recovery_strategy ? ` · ${configuration.recovery_strategy}` : ""}` : "Disabled" : "Unavailable"}</dd>
         </dl>
+        {diagnostics.conditional_recovery ? (
+          <div>
+            <h4>Conditional recovery execution</h4>
+            <dl>
+              <dt>Trigger</dt><dd>{diagnostics.conditional_recovery.trigger}</dd>
+              <dt>Outcome</dt><dd>{diagnostics.conditional_recovery.outcome ?? "Not recorded"}</dd>
+              <dt>Logical rewrites / provider dispatches</dt><dd>{diagnostics.conditional_recovery.rewrite_calls} / {diagnostics.conditional_recovery.rewriter_provider_submission_count}</dd>
+              <dt>Retrieval retries</dt><dd>{diagnostics.conditional_recovery.retrieval_attempts}</dd>
+              <dt>Additional answer-generation dispatches</dt><dd>{diagnostics.conditional_recovery.additional_generation_submissions}</dd>
+              {diagnostics.conditional_recovery.rewritten_query ? (
+                <>
+                  <dt>Attempted rewritten query</dt><dd>{diagnostics.conditional_recovery.rewritten_query}</dd>
+                  <dt>Rewritten-query identity</dt><dd><code>{diagnostics.conditional_recovery.rewritten_query_sha256}</code></dd>
+                </>
+              ) : diagnostics.conditional_recovery.rewritten_query_sha256 ? (
+                <>
+                  <dt>Attempted rewritten query</dt><dd>Text exceeded the retained display limit; exact query identity is preserved.</dd>
+                  <dt>Rewritten-query identity</dt><dd><code>{diagnostics.conditional_recovery.rewritten_query_sha256}</code></dd>
+                </>
+              ) : null}
+              {diagnostics.conditional_recovery.skip_reason ? (
+                <><dt>Skip reason</dt><dd>{diagnostics.conditional_recovery.skip_reason}</dd></>
+              ) : null}
+              {diagnostics.conditional_recovery.failure_stage ? (
+                <><dt>Failure</dt><dd>{diagnostics.conditional_recovery.failure_stage} · {diagnostics.conditional_recovery.failure_class ?? "class unavailable"}</dd></>
+              ) : null}
+              <dt>Rewriter provider / model</dt><dd>{diagnostics.conditional_recovery.rewriter_provider ?? "Unavailable"} / {diagnostics.conditional_recovery.rewriter_model ?? "Unavailable"}</dd>
+            </dl>
+          </div>
+        ) : configuration?.recovery_enabled ? (
+          <p role="status">Recovery was enabled, but no eligible recovery trigger was recorded for this query.</p>
+        ) : null}
         {diagnostics.attempts.map((attempt) => (
           <div key={attempt.attempt_id}>
             <h4>{attempt.role === "initial" ? "Initial" : "Recovery"} stage latency</h4>
@@ -513,6 +555,13 @@ export function WorkspaceDiagnosticsPanel({
         <div className="stack">
           <Card>
             <p>Source inventory for workspace revision {diagnostics?.workspace_revision ?? workspaceRevision} · snapshot <code>{inspectionSnapshotId ?? "not published"}</code></p>
+            {!diagnostics ? (
+              <p className="muted">
+                Active source identities and versions are available before the
+                first question. Chunk counts are retained with a query; use
+                Inspect structure for snapshot-bound navigation and terminology.
+              </p>
+            ) : null}
             {diagnostics?.sources_omitted ? <p>{diagnostics.sources_omitted} additional sources were omitted by the bounded trace inventory.</p> : null}
           </Card>
           {sourceRows.map((source) => (

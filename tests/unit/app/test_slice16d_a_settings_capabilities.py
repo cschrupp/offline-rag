@@ -171,6 +171,48 @@ def test_base_yaml_exposes_capacity_defaults() -> None:
     assert payload["paths"]["product_settings"] == "data/settings"
 
 
+@pytest.mark.parametrize("input_k", [29, 31])
+def test_nomination_policy_rejects_incompatible_reranker_budget(input_k: int) -> None:
+    with pytest.raises(ValueError, match="reranker.input_k=30"):
+        AppSettings.model_validate(
+            {
+                "retrieval_quality": {
+                    "candidate_depth": 256,
+                    "candidate_nomination_enabled": True,
+                },
+                "reranker": {"enabled": True, "input_k": input_k},
+            }
+        )
+
+
+def test_nomination_policy_requires_enabled_reranker() -> None:
+    with pytest.raises(ValueError, match="reranker to be enabled"):
+        AppSettings.model_validate(
+            {
+                "retrieval_quality": {
+                    "candidate_depth": 256,
+                    "candidate_nomination_enabled": True,
+                },
+                "reranker": {"enabled": False, "input_k": 30},
+            }
+        )
+
+
+def test_nomination_policy_accepts_exact_24_plus_6_budget() -> None:
+    settings = AppSettings.model_validate(
+        {
+            "retrieval_quality": {
+                "candidate_depth": 256,
+                "candidate_nomination_enabled": True,
+            },
+            "reranker": {"enabled": True, "input_k": 30},
+        }
+    )
+
+    assert settings.retrieval_quality.candidate_nomination_enabled is True
+    assert settings.reranker.input_k == 30
+
+
 def test_env_capacity_overrides(tmp_path: Path) -> None:
     settings = load_settings(
         yaml_paths=[BASE_YAML],

@@ -209,6 +209,9 @@ class ProductTraceRetrievalAttempt(BaseModel):
     reranker_input: list[ProductTraceObservedCandidate] = Field(
         default_factory=list, max_length=256
     )
+    original_retained_candidates: list[ProductTraceObservedCandidate] = Field(
+        default_factory=list, max_length=30
+    )
     nominated_candidates: list[ProductTraceObservedCandidate] = Field(
         default_factory=list, max_length=6
     )
@@ -328,7 +331,8 @@ class WorkspaceGenerationDiagnostics(BaseModel):
     total_tokens: int | None = Field(default=None, ge=0)
     max_output_tokens: int | None = Field(default=None, ge=0)
     finish_reason: str | None = Field(default=None, max_length=80)
-    provider_submission_count: int = Field(ge=0)
+    answer_generation_dispatch_count: int = Field(ge=0)
+    rewriter_dispatch_count: int = Field(ge=0)
     total_latency_ms: int | None = Field(default=None, ge=0)
 
 
@@ -338,10 +342,12 @@ class ProductTraceConditionalRecovery(BaseModel):
     trigger: Literal["empty-context-v1", "validated-insufficient-support-v1"]
     strategy: Literal["r1", "r2"]
     rewrite_calls: int = Field(ge=0, le=1)
+    rewriter_provider_submission_count: int = Field(default=0, ge=0, le=1)
     rewrite_latency_ms: int | None = Field(default=None, ge=0)
     retrieval_attempts: int = Field(ge=0, le=1)
     additional_generation_submissions: int = Field(ge=0, le=1)
     attempt_id: str | None = Field(default=None, pattern=r"^rra_[a-f0-9]{32}$")
+    rewritten_query: str | None = Field(default=None, max_length=512)
     rewritten_query_sha256: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
     skip_reason: str | None = Field(default=None, max_length=80)
     outcome: str | None = Field(default=None, max_length=80)
@@ -510,6 +516,7 @@ class WorkspaceQueryDiagnosticsResponse(BaseModel):
     attempts: list[ProductTraceRetrievalAttempt] = Field(
         default_factory=list, max_length=2
     )
+    conditional_recovery: ProductTraceConditionalRecovery | None = None
     citation_evidence_unit_ids: list[str] = Field(default_factory=list, max_length=256)
     citation_document_ids: list[str] = Field(default_factory=list, max_length=256)
     citation_chunk_ids: list[str] = Field(default_factory=list, max_length=256)
