@@ -45,7 +45,15 @@ The already executed CRQ matrix shows 3/6 to 5/6 exact reference assembly; Q3 se
 
 **One canonical pipeline.** Use the existing `app/query_runtime.py` snapshot binding/cache, `app/query.py` and conversation path, `hybrid/retrieve.py`, `rerank/retrieve.py` (including its candidate-selection seam), `context/assemble.py`, `generation/orchestrate.py`, settings/hash contracts, trace and Workspace Diagnostics surfaces. Reuse canonical parsed structure, `app/workspace/source_inspection.py`, inspection companion/enrollment, native navigation and authored terminology modules. Inspection availability is not retrieval availability; no unverified sidecar can be treated as a published profile or answer evidence. The older plan's `app/workspace/semantic_catalog.py` and `ingestion/semantic_catalog.py` are not present on the verified canonical candidate: review only needed dependency closure if/when catalog work is authorized. No whole research-branch merge, second query engine, ingestion service, parallel product workflow, extra evaluator/reviewer framework, or mandatory LLM-per-query layer. Additional relevance signals feed the same candidate pool and one canonical assembly/generation run. Diagnostic scripts may replay retained scores or invoke the real seams; do not turn them into maintained alternate production engines. Preserve canonical defaults and identities when treatments are disabled; do not silently change the approved generator, rewriter, settings, source scope or active index.
 
-## 2. Dependency and decision overview
+## 2. Historical dependency graph (superseded)
+
+The graph below records the original CRQ-02 proposal only. It is retained for
+planning history and is **not** the active dependency order. The current
+direction at the beginning of this document supersedes its KDV-04–08 sequence:
+KDV-04 now audits retained source/section evidence; KDV-06A answerability
+controls proceed independently in parallel; KDV-05 remains conditional on a
+viable acquisition/assembly direction. The actual work-item states are in
+Beads.
 
 ```text
 Existing PF-BETA + CRQ-01 + evidence (no redo)
@@ -70,7 +78,12 @@ Existing PF-BETA + CRQ-01 + evidence (no redo)
 
 KDV-02 may proceed provider-free alongside KDV-01. KDV-05 is the first answer milestone, not contingent on finishing every prospective enhancement: report the best evidenced current arm (even if sentinel remains unresolved). If KDV-03 establishes sufficient improvement by a simple setting, KDV-04 may be only integration/qualification of that setting rather than new algorithm code. KDV-06/07 need not expand architecture when the existing path already meets the selected objective; each conditional treatment needs a falsifiable reason. KDV-08 records convergence or evidenced remaining blockers, never automatic acceptance.
 
-## 3. Beads registration work packages
+## 3. Historical Beads registration proposal (superseded)
+
+The instructions below describe the initial proposed registration, before the
+work items were reconciled into the existing Beads store. They are historical
+and must not be followed as a pending registration request. Current issue
+identities and states are listed in the supersession note under section 5.
 
 **Stable registration keys KDV-01–08** are planning labels, not Beads IDs. Priority indicates sequencing, not authority. Register within the existing semantic-profile/retrieval workstream, after reading the live Beads store and reusing overlapping issues. Where existing issue scope already matches, add the proposed milestone and evidence link to that issue instead of creating a duplicate. No status change to accepted/suspended/frozen issues merely because this document exists.
 
@@ -137,9 +150,17 @@ KDV-02 may proceed provider-free alongside KDV-01. KDV-05 is the first answer mi
 
 **Conditional options retained:** score-based fusion (DBSF/convex combination), broader BGE, source/parent grouping, contextual indexing, alternate reranker/embedding, domain-grounded expansion, learned sparse retrieval, late interaction, larger context, recursive summarization, tree navigation; evidence-based priority as in CRQ01 report. No automatic sequence through every research option, no PageIndex parallel workflow. Every proposed material alternative needs a precise demonstrated need, a bounded experiment and explicit authority where applicable.
 
-## 5. Register in the existing Beads store — workstation handoff
+## 5. Historical Beads registration handoff (superseded)
 
-At this planning session no Beads connector, `bd` executable, local project checkout or tracked `.beads` database is accessible. The historical plan establishes `seneca-4ip` / `seneca-4ip.1` plus related `seneca-cw2`, `seneca-8yh`, `seneca-opd`; prior handoffs cite `seneca-4ip.5`–`.8` and `.17`–`.21`. These are historical identifiers, not live status verification or permission to create children blindly. No Beads write has been performed in this session.
+**Historical state at the original planning session:** no Beads connector,
+`bd` executable, local project checkout, or tracked `.beads` database was
+available, so registration was still proposed. That statement is not current.
+The issues were later reconciled into the existing `seneca-4ip` workstream:
+`seneca-4ip.24` (KDV-04), `.25` (KDV-05), `.26` (KDV-06A/B), `.27` (KDV-07),
+and `.28` (KDV-08). Their current states and dependencies are authoritative in
+Beads. The revised sequencing in “Current direction after KDV-03B” supersedes
+the earlier dependency graph and proposed KDV descriptions in sections 2–3.
+Do not treat the historical numbered steps below as pending work.
 
 When the local implementation agent runs this handoff in the existing Seneca checkout:
 

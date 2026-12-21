@@ -3736,16 +3736,15 @@ revised Beads dependencies and execution boundaries.
 
 
 [CRQ-02 follow-on and Semantic Profile convergence](docs/evidence/retrieval-quality/CRQ02_CONVERGENCE_PLAN.md)
-defines eight dependency-ordered development work packages (KDV-01–08):
-failure isolation and runtime profiling; answer-contract readiness; cheap
-candidate selection; minimal canonical integration; matched answer pilot;
-conditional source-aware relevance/contextual indexing; dilution and
-complementarity qualification; and reconciliation into the existing
-PF06/SP06–SP07 frontier. The historical former plan is pinned by commit in
-the convergence document. SP08–SP10 retain their original gates; retired
-G1 is not resumed. No duplicate retrieval engines, parallel ingestion or
-new evaluator are authorized. Conditional research options are retained, not
-automatic work. The Beads registration handoff is pending reconciliation
-against the actual local store; KDV keys are planning labels, not assigned
-issue IDs. No implementation, inference, reindexing, promotion or merge
-authority is implied by the plan.
+retains the original KDV-01–08 proposal as historical context and records the
+revised direction after KDV-03B. The current next steps are KDV-04's bounded
+source/section relevance audit using retained evidence and KDV-06A's separately
+authorized MReX/T2 answerability controls in parallel. KDV-05 remains
+conditional on a viable acquisition/assembly direction; further model
+comparisons are deferred. KDV-04–08 are registered in the existing Beads
+workstream as `seneca-4ip.24` through `.28` (KDV-06A/B share `.26`); the old
+registration-pending statement and former dependency graph are superseded.
+SP08–SP10 retain their original gates, and retired G1 is not resumed. No
+duplicate retrieval engines, parallel ingestion, or new evaluator are
+authorized. Conditional research options are retained, not automatic work. No
+production configuration change or activation is authorized by this roadmap.
