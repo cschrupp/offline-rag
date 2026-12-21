@@ -3724,3 +3724,20 @@ defer expensive or architectural alternatives until the smaller probes
 establish their need. Keep source-derived raw material out of Git. No new
 execution, model promotion, index mutation, Gold Lab change, activation or
 merge is authorized by this documentation.
+
+#### Bounded CRQ convergence plan (2026-12-21)
+
+[CRQ-02 follow-on and Semantic Profile convergence](docs/evidence/retrieval-quality/CRQ02_CONVERGENCE_PLAN.md)
+defines eight dependency-ordered development work packages (KDV-01–08):
+failure isolation and runtime profiling; answer-contract readiness; cheap
+candidate selection; minimal canonical integration; matched answer pilot;
+conditional source-aware relevance/contextual indexing; dilution and
+complementarity qualification; and reconciliation into the existing
+PF06/SP06–SP07 frontier. The historical former plan is pinned by commit in
+the convergence document. SP08–SP10 retain their original gates; retired
+G1 is not resumed. No duplicate retrieval engines, parallel ingestion or
+new evaluator are authorized. Conditional research options are retained, not
+automatic work. The Beads registration handoff is pending reconciliation
+against the actual local store; KDV keys are planning labels, not assigned
+issue IDs. No implementation, inference, reindexing, promotion or merge
+authority is implied by the plan.
