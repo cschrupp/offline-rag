@@ -3695,3 +3695,32 @@ conflated with the primary CRQ-01 result. It is not part of the current
 comparison protocol. Recovery remains disabled by default. This roadmap entry
 does not authorize live inference, runtime activation, merging, or production
 promotion.
+
+### CRQ-01 local retrieval and external product development comparison (2026-12-20)
+
+The earlier "prepared" state is historical: 36 local retrieval-only evaluations
+have now completed at the CRQ-01 corrective candidate `74a6207e` with
+conditional recovery disabled. Exact assembled reference recall increased from
+3/6 at raw depth 30 to 5/6 with broader branch retrieval; instruction-aware
+encoding improved SP and sentinel acquisition, but the sentinel remains
+outside the 30-candidate BGE input (Q3 RRF rank 68). Nomination and contextual
+BGE did not add reference successes. No CRQ answer generation or rewriter
+calls occurred; the primary matched live comparison above remains unexecuted.
+
+The Human-operated Gemini Notebook comparison covered 20 unique
+stage-question pairs across 1, 5, 10 and 20 documents; the original
+sentinel mechanism was fully represented at stages A and D but only
+partially at B and C. This is a black-box, provisional content assessment,
+not independently validated citations, matched efficacy evidence or a
+scientific benchmark.
+
+See [CRQ-01 Knowledge Dilution V1](docs/evidence/retrieval-quality/CRQ01_KNOWLEDGE_DILUTION_V1.md)
+for the full redacted record, private evidence digests, six-case results,
+score-fusion replay, source coverage and compute observations, related
+literature/product references, and prioritized follow-on decisions. Prioritize
+isolated target/BGE scoring, machine-speed source-aware candidate admission,
+authentic document/section retrieval signals and answer-level qualification;
+defer expensive or architectural alternatives until the smaller probes
+establish their need. Keep source-derived raw material out of Git. No new
+execution, model promotion, index mutation, Gold Lab change, activation or
+merge is authorized by this documentation.
