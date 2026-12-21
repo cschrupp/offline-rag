@@ -3727,6 +3727,14 @@ merge is authorized by this documentation.
 
 #### Bounded CRQ convergence plan (2026-12-21)
 
+The current priority after KDV-03B is source and section evidence acquisition
+and an early, separately authorized technical answerability control. Keep the
+existing reranker and budget. Compare section-aware assembly at the same context
+ceiling before testing larger contexts. Use technical answer quality and source
+support to decide what advances. The convergence plan records the evidence,
+revised Beads dependencies and execution boundaries.
+
+
 [CRQ-02 follow-on and Semantic Profile convergence](docs/evidence/retrieval-quality/CRQ02_CONVERGENCE_PLAN.md)
 defines eight dependency-ordered development work packages (KDV-01–08):
 failure isolation and runtime profiling; answer-contract readiness; cheap

@@ -6,6 +6,37 @@
 
 **Evidence:** [CRQ-01 Knowledge Dilution V1](CRQ01_KNOWLEDGE_DILUTION_V1.md). **Former plan:** [SP01–SP10](https://github.com/cschrupp/offline-rag/blob/1d2f06a59360ee83c4c6c08439f73f7069ef9276/docs/SEMANTIC_PROFILE_IMPLEMENTATION_PLAN.md) and [Semantic Profile V2 revisions 2–3](https://github.com/cschrupp/offline-rag/blob/1d2f06a59360ee83c4c6c08439f73f7069ef9276/docs/SEMANTIC_PROFILE_V2_DESIGN.md#6-post-forensic-design-revision-2--source-native-deterministic-products). The research design is deliberately not present wholesale in the PF-BETA-only main/canonical CRQ branch. The old G1 is retired, not restartable. Do not mistake a research-only catalog/profile implementation for current product code.
 
+## Current direction after KDV-03B
+
+Prioritize acquiring enough complementary evidence to answer technical questions correctly and completely. Keep dense and lexical retrieval, RRF, BGE, the existing workspace runtime, and verified source citations. Document and section signals can nominate evidence alongside the direct path. They cannot exclude otherwise eligible passages. Use one deduplicated candidate pool and the existing evidence assembler, provenance checks, and Workspace Diagnostics.
+
+| Development configuration | Exact reference text in assembled context |
+| --- | ---: |
+| Q0 raw retrieval | 3/6 |
+| Q3 deeper instruction-aware retrieval | 5/6 |
+| Parent-diverse candidate selection | 5/6 |
+| BGE with 150 candidates | 5/6 |
+| Qwen3-0.6B with 150 candidates | 4/6 |
+
+These six known development cases measure exact reference coverage. Technical answer quality remains unmeasured. At depth 150, all six reference passages entered the pool, including MReX at RRF rank 68. BGE and Qwen put that passage at ranks 93 and 87 respectively, outside assembled evidence. Keep BGE and the current default budget. Retain deeper acquisition and instruction-aware encoding as development options, and preserve the positive and negative evidence. Reuse the completed CRQ-01 matrix. The private KDV-03B results JSON has SHA-256 `d46de592ebd98cd6ccb51046dd764e2f7b4bc5553fca42bf2d939eab8d556b3b`.
+
+The revised sequencing below supersedes the historical KDV-04–08 scope and dependencies in sections 2, 3 and 5. Beads tracks current status. KDV-01–03 evidence is ready for closeout review. Keep KDV-02's T2 structured-output investigation open.
+
+| Work | Existing Beads ID | Next milestone |
+| --- | --- | --- |
+| KDV-04 source and section acquisition | `seneca-4ip.24` | Start from retained Q3 branch lists. Audit source rank and concentration, section and terminology coverage, and complementary evidence. Compare bounded source aggregation, section discovery and source-local nominations through the existing retrieval seams. Measure direct candidate displacement and preserve provenance. Use additional local retrieval only if the retained data is insufficient and the run is authorized. |
+| KDV-05 adaptive evidence assembly | `seneca-4ip.25` | Compare the current five anchors against section-aware assembly at the same 6,000-token ceiling using natural candidates. Consider separately measured 12,000 and conditional 24,000-token ceilings only after the equal-budget comparison and exact accounting for framing, history, output reservation and runtime limits. |
+| KDV-06A early answerability control | `seneca-4ip.26` | Independently of KDV-04/05, prepare a separately authorized Qwen control using verified MReX and T2 context through the canonical generation and validation path. Separate evidence coverage, reasoning and structured-output failure. Reference injection is diagnostic only and is excluded from natural retrieval results. The control needs its own approved dispatch budget. |
+| KDV-06B matched workspace answers | `seneca-4ip.26` | After viable acquisition and assembly treatments are selected, compare Q3/BGE/current assembly with the treatment on the six exact questions. Use fresh conversations, recovery off, pinned source and snapshot identities and matched non-treatment settings. Retain the maximum of 24 actual provider dispatches, including retries, subject to fresh execution authority. A comparison against the original product configuration is needed before claiming overall product improvement. |
+| KDV-07 sufficiency and bounded recovery | `seneca-4ip.27` | Consider one evidence-informed additional search only if gaps remain after acquisition, assembly and answerability assessment. Reuse the existing coordinator, shared recovery slot and deadline. Any new sufficiency policy requires separate qualification. |
+| KDV-08 convergence | `seneca-4ip.28` | Reconcile demonstrated benefits and limitations with PF06 and SP06–SP10. Preserve existing scientific and release gates. |
+
+The first KDV-04 audit used the six retained top-150 Q3 lists. At depth 30 they represent 3–5 distinct documents per question, and a single document contributes as many as 25 passages in one case. The MReX sentinel's top 30 represents four documents with counts 12, 11, 6 and 1. The MReX manual contributes the single passage at rank 16 (page 7). It contributes 15 passages by depth 150, including the pages 64–65 reference at rank 68. Counts measure representation. Document-level relevance, section utility and technical complementarity still need assessment.
+
+Judge product candidates on technical correctness, completeness, source support, citation correctness, appropriate abstention and robustness as documents are added. Score equivalent and complementary support alongside the exact reference. Keep candidate admission, RRF and BGE rank as diagnostics and report latency and resource costs separately. Reuse the established Stage A–D source order for collection interference. Start with 1 and 20 sources, then use 5 and 10 to localize degradation. Require held-out questions and independent adjudication for broader claims. Prior external application behavior informs the experiment design. Claims about those applications' internal mechanisms remain outside this plan.
+
+This roadmap revision carries planning and retained-evidence review only. Live generation, newly executed retrieval, code integration, configuration activation and promotion follow their existing authority gates.
+
 ## 1. Product outcome and boundaries
 
 The goal is correct, sufficiently complete, source-supported technical answers in the ordinary workspace experience, under practical local latency and resource constraints. Use fixed exact development questions including the singular MReX sentinel; improve factual retrieval, resistance to knowledge dilution, complementary evidence synthesis, citation accuracy and answer reliability. Do not optimize solely for the known passage, maximize tests or replace valid abstention with unsupported output. The six known cases are a small development regression, not scientific evidence; freeze an additional independently authored unseen set before selecting weights or generalizing results.
