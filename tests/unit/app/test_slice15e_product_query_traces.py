@@ -454,8 +454,15 @@ def _patch_execute(
         control: object | None = None,
         document_ids: object | None = None,
         provider_correlation_id: str | None = None,
+        attempt_observer: object | None = None,
     ) -> GroundedAnswerResult:
-        del control, document_ids, answer_intent, provider_correlation_id
+        del (
+            control,
+            document_ids,
+            answer_intent,
+            provider_correlation_id,
+            attempt_observer,
+        )
         captured["question"] = retrieval_question
         captured["binding"] = handle.binding
         captured["handle"] = handle
@@ -720,8 +727,15 @@ def test_snapshot_pin_mid_flight_and_resolve_once(
         control: object | None = None,
         document_ids: object | None = None,
         provider_correlation_id: str | None = None,
+        attempt_observer: object | None = None,
     ) -> GroundedAnswerResult:
-        del control, document_ids, answer_intent, provider_correlation_id
+        del (
+            control,
+            document_ids,
+            answer_intent,
+            provider_correlation_id,
+            attempt_observer,
+        )
         binding = handle.binding
         product_seen["dense_index_id"] = binding.dense_index_id
         product_seen["lexical_index_id"] = binding.lexical_index_id
@@ -1301,8 +1315,15 @@ def test_health_responsive_during_blocking_query(
         control: object | None = None,
         document_ids: object | None = None,
         provider_correlation_id: str | None = None,
+        attempt_observer: object | None = None,
     ) -> GroundedAnswerResult:
-        del control, document_ids, answer_intent, provider_correlation_id
+        del (
+            control,
+            document_ids,
+            answer_intent,
+            provider_correlation_id,
+            attempt_observer,
+        )
         entered.set()
         assert block.wait(timeout=10)
         return _canned(
@@ -1423,8 +1444,15 @@ def test_same_snapshot_query_runtime_cache_reuse(
         control: object | None = None,
         document_ids: object | None = None,
         provider_correlation_id: str | None = None,
+        attempt_observer: object | None = None,
     ) -> GroundedAnswerResult:
-        del control, document_ids, answer_intent, provider_correlation_id
+        del (
+            control,
+            document_ids,
+            answer_intent,
+            provider_correlation_id,
+            attempt_observer,
+        )
         lexical_ids.append(id(handle.lexical))
         return _canned(
             citations=[_citation()],
@@ -1471,8 +1499,15 @@ def test_cache_n_to_n1_keeps_inflight_n_and_binds_new_entry(
         control: object | None = None,
         document_ids: object | None = None,
         provider_correlation_id: str | None = None,
+        attempt_observer: object | None = None,
     ) -> GroundedAnswerResult:
-        del control, document_ids, answer_intent, provider_correlation_id
+        del (
+            control,
+            document_ids,
+            answer_intent,
+            provider_correlation_id,
+            attempt_observer,
+        )
         if retrieval_question == "inflight-n":
             seen["n_lexical"] = handle.lexical
             seen["n_snapshot"] = handle.binding.snapshot_id
@@ -1567,8 +1602,15 @@ def test_query_runtime_cache_closes_owned_resources_on_shutdown(
         control: object | None = None,
         document_ids: object | None = None,
         provider_correlation_id: str | None = None,
+        attempt_observer: object | None = None,
     ) -> GroundedAnswerResult:
-        del control, document_ids, answer_intent, provider_correlation_id
+        del (
+            control,
+            document_ids,
+            answer_intent,
+            provider_correlation_id,
+            attempt_observer,
+        )
         lexical = handle.lexical
         orig_close = lexical.close
 

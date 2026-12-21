@@ -364,8 +364,21 @@ def _stub_outcome(
         control: Any = None,
         document_ids: Any = None,
         source_scope: Any = None,
+        workspace_sources: Any = None,
+        workspace_sources_omitted: int = 0,
+        indexed_parent_chunk_count: int | None = None,
+        indexed_child_chunk_count: int | None = None,
+        claim_terminal: bool = False,
     ) -> BoundSnapshotQueryOutcome:
-        del document_ids, source_scope
+        del (
+            document_ids,
+            source_scope,
+            workspace_sources,
+            workspace_sources_omitted,
+            indexed_parent_chunk_count,
+            indexed_child_chunk_count,
+            claim_terminal,
+        )
         captured.append(snapshot)
         rows = citations
         if rows is None:
