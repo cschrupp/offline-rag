@@ -16,6 +16,7 @@ from offline_rag.context.clip import (
 )
 from offline_rag.context.contracts import (
     BINDING_CONTIGUOUS,
+    BINDING_PARENT_MEMBERSHIP,
     BINDING_VERIFIED_TABLE,
     STOP_ANCHOR_WOULD_NOT_FIT,
     STOP_CHILD_WOULD_NOT_FIT,
@@ -84,6 +85,7 @@ class ContextExpander:
         clipping_occurred = False
         dedup_hits = 0
         containment_suppressions = 0
+        parent_memberships_verified = 0
         contiguous_bindings_verified = 0
         structured_table_bindings_verified = 0
         full_parent_emissions = 0
@@ -130,6 +132,7 @@ class ContextExpander:
 
             dedup_hits += outcome.dedup_hits
             containment_suppressions += outcome.containment_suppressions
+            parent_memberships_verified += outcome.parent_memberships_verified
             contiguous_bindings_verified += outcome.contiguous_bindings_verified
             structured_table_bindings_verified += (
                 outcome.structured_table_bindings_verified
@@ -159,6 +162,7 @@ class ContextExpander:
         diagnostics.clipping_occurred = clipping_occurred
         diagnostics.dedup_hits = dedup_hits
         diagnostics.containment_suppressions = containment_suppressions
+        diagnostics.parent_memberships_verified = parent_memberships_verified
         diagnostics.contiguous_bindings_verified = contiguous_bindings_verified
         diagnostics.structured_table_bindings_verified = (
             structured_table_bindings_verified
@@ -251,6 +255,7 @@ class ContextExpander:
         ):
             return _AnchorOutcome(
                 dedup_hits=1,
+                parent_memberships_verified=1,
                 contiguous_bindings_verified=int(binding.kind == BINDING_CONTIGUOUS),
                 structured_table_bindings_verified=int(
                     binding.kind == BINDING_VERIFIED_TABLE
@@ -283,6 +288,7 @@ class ContextExpander:
                 ):
                     return _AnchorOutcome(
                         dedup_hits=1,
+                        parent_memberships_verified=1,
                         structured_table_bindings_verified=1,
                     )
 
@@ -305,11 +311,15 @@ class ContextExpander:
                     owned[child.chunk_id] = len(units)
                     units.append(unit)
                     return _AnchorOutcome(
+                        parent_memberships_verified=1,
                         structured_table_bindings_verified=1,
                         structured_table_child_fallbacks=1,
                     )
             return _AnchorOutcome(
-                contiguous_bindings_verified=int(binding.kind == BINDING_CONTIGUOUS),
+                parent_memberships_verified=1,
+                contiguous_bindings_verified=int(
+                    binding.kind in {BINDING_CONTIGUOUS, BINDING_PARENT_MEMBERSHIP}
+                ),
                 structured_table_bindings_verified=int(
                     binding.kind == BINDING_VERIFIED_TABLE
                 ),
@@ -328,6 +338,7 @@ class ContextExpander:
         if not decision.clipped:
             full_parent_ids.add(parent.chunk_id)
             return _AnchorOutcome(
+                parent_memberships_verified=1,
                 contiguous_bindings_verified=int(binding.kind == BINDING_CONTIGUOUS),
                 structured_table_bindings_verified=int(
                     binding.kind == BINDING_VERIFIED_TABLE
@@ -335,6 +346,7 @@ class ContextExpander:
                 full_parent_emissions=1,
             )
         return _AnchorOutcome(
+            parent_memberships_verified=1,
             contiguous_bindings_verified=1,
             clipping_occurred=True,
             stop_reason=STOP_PARENT_CLIPPED_TO_BUDGET,
@@ -394,7 +406,7 @@ class ContextExpander:
         # Parent membership is bound by the selected immutable chunk artifact.
         # A full parent can be emitted without a unique text span. The exact
         # locator remains mandatory if the parent later needs clipping.
-        return ParentChildBinding(kind=BINDING_CONTIGUOUS)
+        return ParentChildBinding(kind=BINDING_PARENT_MEMBERSHIP)
 
     def _neighbor_window_children(
         self, anchor_child: Chunk
@@ -552,6 +564,9 @@ class ContextExpander:
             if outcome.stop_reason is not None:
                 outcome.dedup_hits = total_dedup
                 outcome.containment_suppressions = total_suppress
+                outcome.parent_memberships_verified += (
+                    parent_outcome.parent_memberships_verified
+                )
                 outcome.contiguous_bindings_verified += (
                     parent_outcome.contiguous_bindings_verified
                 )
@@ -566,6 +581,7 @@ class ContextExpander:
         return _AnchorOutcome(
             dedup_hits=total_dedup,
             containment_suppressions=total_suppress,
+            parent_memberships_verified=(parent_outcome.parent_memberships_verified),
             contiguous_bindings_verified=(parent_outcome.contiguous_bindings_verified),
             structured_table_bindings_verified=(
                 parent_outcome.structured_table_bindings_verified
@@ -581,6 +597,7 @@ class ContextExpander:
 class _AnchorOutcome:
     dedup_hits: int = 0
     containment_suppressions: int = 0
+    parent_memberships_verified: int = 0
     contiguous_bindings_verified: int = 0
     structured_table_bindings_verified: int = 0
     full_parent_emissions: int = 0

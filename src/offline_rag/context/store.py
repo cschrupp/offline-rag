@@ -24,6 +24,11 @@ from offline_rag.chunking.structure_aware import (
 )
 from offline_rag.chunking.tokenize import TokenCounter
 from offline_rag.config.models import AppSettings
+from offline_rag.context.contracts import (
+    BINDING_CONTIGUOUS,
+    BINDING_PARENT_MEMBERSHIP,
+    BINDING_VERIFIED_TABLE,
+)
 from offline_rag.core.ids import (
     artifact_bytes_hash,
     chunk_set_id_from_entries,
@@ -326,9 +331,9 @@ def load_structure_store_for_chunk_manifest(
         if join_blocks(parent_blocks) != parent.text:
             return None
 
-        # Exact source-contiguous table content is independently verifiable from
-        # the checksum-bound parsed artifact and does not depend on the current
-        # chunking settings. Only a non-contiguous derived child needs a replay.
+        # A whole source table is independently verifiable from the
+        # checksum-bound parsed artifact. Partial table partitions, even when
+        # contiguous, require canonical replay before they are trusted.
         matching_table_children = [
             item
             for item in artifact.children
@@ -336,15 +341,15 @@ def load_structure_store_for_chunk_manifest(
             and item.source_block_ids == [table_block_id]
             and item.text == child.text
         ]
-        if child.text in table_block.text and len(matching_table_children) == 1:
+        if child.text == table_block.text.strip() and len(matching_table_children) == 1:
             first = parent.text.find(child.text)
             if first >= 0 and parent.text.find(child.text, first + 1) < 0:
                 return ParentChildBinding(
-                    kind="contiguous",
+                    kind=BINDING_CONTIGUOUS,
                     start_char=first,
                     end_char=first + len(child.text),
                 )
-            return ParentChildBinding(kind="contiguous")
+            return ParentChildBinding(kind=BINDING_PARENT_MEMBERSHIP)
 
         counter_key = (
             child.document_id,
@@ -443,20 +448,20 @@ def load_structure_store_for_chunk_manifest(
                 end = table_start + len(child.text)
                 if parent.text[table_start:end] == child.text:
                     return ParentChildBinding(
-                        kind="contiguous",
+                        kind=BINDING_CONTIGUOUS,
                         start_char=table_start,
                         end_char=end,
                     )
-            return ParentChildBinding(kind="verified_structured_table")
+            return ParentChildBinding(kind=BINDING_VERIFIED_TABLE)
 
         end = table_start + len(child.text)
         if parent.text[table_start:end] == child.text:
             return ParentChildBinding(
-                kind="contiguous",
+                kind=BINDING_CONTIGUOUS,
                 start_char=table_start,
                 end_char=end,
             )
-        return ParentChildBinding(kind="verified_structured_table")
+        return ParentChildBinding(kind=BINDING_VERIFIED_TABLE)
 
     return ChunkStructureStore(
         children=children,

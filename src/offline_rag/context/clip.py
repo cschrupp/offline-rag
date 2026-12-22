@@ -5,6 +5,7 @@ from __future__ import annotations
 from offline_rag.chunking.tokenize import TokenCounter
 from offline_rag.context.contracts import (
     BINDING_CONTIGUOUS,
+    BINDING_PARENT_MEMBERSHIP,
     BINDING_VERIFIED_TABLE,
     CLIP_CONTRACT,
 )
@@ -116,7 +117,12 @@ def try_emit_parent(
     anchor_span: tuple[int, int] | None = None,
 ) -> ClipDecision | None:
     """Return a parent evidence decision, or None if the full anchor cannot fit."""
-    if anchor_binding not in {None, BINDING_CONTIGUOUS, BINDING_VERIFIED_TABLE}:
+    if anchor_binding not in {
+        None,
+        BINDING_CONTIGUOUS,
+        BINDING_PARENT_MEMBERSHIP,
+        BINDING_VERIFIED_TABLE,
+    }:
         raise ContextStructureError(f"unsupported anchor binding: {anchor_binding}")
 
     def rendered_count(candidate_text: str) -> int:
@@ -139,7 +145,7 @@ def try_emit_parent(
     if anchor_binding == BINDING_VERIFIED_TABLE:
         return None
 
-    if anchor_binding not in {None, BINDING_CONTIGUOUS}:
+    if anchor_binding not in {None, BINDING_CONTIGUOUS, BINDING_PARENT_MEMBERSHIP}:
         raise ContextStructureError(f"unsupported anchor binding: {anchor_binding}")
 
     if anchor_span is None:

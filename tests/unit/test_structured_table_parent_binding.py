@@ -103,7 +103,7 @@ def _fixture(
     table_text: str,
     *,
     surrounding_prose: bool = False,
-    second_table: bool = False,
+    second_table: bool | str = False,
     child_max: int = 8,
 ) -> TableFixture:
     paths = PathSettings(
@@ -168,7 +168,11 @@ def _fixture(
                 document_id=document_id,
                 order=len(source_blocks),
                 content_type=ContentType.TABLE,
-                text="Code Meaning\nA Alpha\nB Beta\nC Gamma",
+                text=(
+                    second_table
+                    if isinstance(second_table, str)
+                    else "Code Meaning\nA Alpha\nB Beta\nC Gamma"
+                ),
                 page_number=5,
                 section_path=["Section 4"],
             )
@@ -727,6 +731,125 @@ def test_rows_combined_from_different_tables_are_rejected(tmp_path: Path) -> Non
         )
 
 
+@pytest.mark.parametrize(
+    "replacement",
+    [
+        "Parameter Value Unit\nA 10 m\nB 20 m",
+        "Parameter Value Unit\nA 10 m\nC 30 m\nD 40 m",
+    ],
+    ids=["shortened-table-child", "table-child-with-omitted-row"],
+)
+def test_partial_full_table_substring_requires_canonical_replay(
+    tmp_path: Path,
+    replacement: str,
+) -> None:
+    fixture = _fixture(tmp_path, TABLE, child_max=20)
+
+    def shorten_only_table_child(artifact):
+        children = list(artifact.children)
+        children[0] = children[0].model_copy(update={"text": replacement})
+        return artifact.model_copy(update={"children": children})
+
+    fixture.mutate_artifact(shorten_only_table_child)
+    store = fixture.reload_store()
+    shortened = _table_children(store)[0]
+
+    with pytest.raises(ContextStructureError, match="canonical_chunk_replay_mismatch"):
+        store.verify_structured_table_binding(
+            store.resolve_parent_for_child(shortened),
+            shortened,
+            counter=fixture.counter,
+        )
+
+
+def test_partial_table_child_without_repeated_header_requires_replay(
+    tmp_path: Path,
+) -> None:
+    fixture = _fixture(tmp_path, TABLE, child_max=8)
+
+    def remove_repeated_header(artifact):
+        children = list(artifact.children)
+        later_child_index = next(
+            index
+            for index, item in enumerate(children)
+            if item.source_block_ids == ["table-main"] and item.order == 1
+        )
+        later_child = children[later_child_index]
+        children[later_child_index] = later_child.model_copy(
+            update={"text": later_child.text.splitlines()[-1]}
+        )
+        return artifact.model_copy(update={"children": children})
+
+    fixture.mutate_artifact(remove_repeated_header)
+    store = fixture.reload_store()
+    malformed = next(
+        child
+        for child in store.children.values()
+        if child.source_block_ids == ["table-main"] and child.order == 1
+    )
+
+    assert malformed.text in fixture.parsed.blocks[0].text
+    with pytest.raises(ContextStructureError, match="canonical_chunk_replay_mismatch"):
+        store.verify_structured_table_binding(
+            store.resolve_parent_for_child(malformed),
+            malformed,
+            counter=fixture.counter,
+        )
+
+
+def test_table_child_assigned_to_the_wrong_table_block_is_rejected(
+    tmp_path: Path,
+) -> None:
+    fixture = _fixture(tmp_path, TABLE, second_table=True, child_max=8)
+
+    def assign_main_child_to_secondary_table(artifact):
+        children = list(artifact.children)
+        child_index = next(
+            index
+            for index, item in enumerate(children)
+            if item.source_block_ids == ["table-main"] and item.order == 1
+        )
+        children[child_index] = children[child_index].model_copy(
+            update={"source_block_ids": ["table-secondary"]}
+        )
+        return artifact.model_copy(update={"children": children})
+
+    fixture.mutate_artifact(assign_main_child_to_secondary_table)
+    store = fixture.reload_store()
+    misassigned = next(
+        child
+        for child in store.children.values()
+        if child.source_block_ids == ["table-secondary"] and child.order == 1
+    )
+
+    with pytest.raises(ContextStructureError, match="canonical_chunk_replay_mismatch"):
+        store.verify_structured_table_binding(
+            store.resolve_parent_for_child(misassigned),
+            misassigned,
+            counter=fixture.counter,
+        )
+
+
+def test_ambiguous_table_parent_placement_fails_when_clipping_is_required(
+    tmp_path: Path,
+) -> None:
+    fixture = _fixture(tmp_path, TABLE, second_table=TABLE, child_max=20)
+    store = fixture.reload_store()
+    child = _table_children(store, "table-main")[0]
+    parent = store.resolve_parent_for_child(child)
+    assert parent.text.count(child.text) == 2
+
+    with pytest.raises(ContextStructureError, match="occurs 2 times"):
+        ContextExpander(
+            store=store,
+            counter=fixture.counter,
+            context=ContextSettings(
+                strategy="parent",
+                max_context_tokens=fixture.counter.count(parent.text) - 1,
+            ),
+        ).expand([_candidate(child)])
+
+
 def test_wrong_parent_span_metadata_is_rejected_before_fallback(tmp_path: Path) -> None:
     fixture = _fixture(tmp_path, TABLE)
 
@@ -858,6 +981,8 @@ def test_repeated_ordinary_anchor_emits_fitting_parent_without_unique_span() -> 
     assert result.evidence_units[0].kind == "parent"
     assert result.evidence_units[0].text == parent_text
     assert result.diagnostics.full_parent_emissions == 1
+    assert result.diagnostics.parent_memberships_verified == 1
+    assert result.diagnostics.contiguous_bindings_verified == 0
 
 
 def test_ambiguous_ordinary_anchor_still_requires_span_when_clipping() -> None:
@@ -881,6 +1006,32 @@ def test_whitespace_normalized_ordinary_child_can_emit_fitting_parent() -> None:
     assert len(result.evidence_units) == 1
     assert result.evidence_units[0].kind == "parent"
     assert result.evidence_units[0].text == parent_text
+    assert result.diagnostics.parent_memberships_verified == 1
+    assert result.diagnostics.contiguous_bindings_verified == 0
+
+
+def test_unique_clipped_ordinary_anchor_reports_contiguous_span() -> None:
+    result = _expand_plain_anchor(
+        parent_text="one two three four five",
+        child_text="three",
+        max_tokens=3,
+    )
+
+    assert result.diagnostics.parent_memberships_verified == 1
+    assert result.diagnostics.contiguous_bindings_verified == 1
+    assert result.diagnostics.clipping_occurred
+
+
+def test_unique_ordinary_span_is_reported_when_anchor_cannot_fit() -> None:
+    result = _expand_plain_anchor(
+        parent_text="one two three four five",
+        child_text="three four",
+        max_tokens=1,
+    )
+
+    assert result.diagnostics.stop_reason == "anchor_would_not_fit"
+    assert result.diagnostics.parent_memberships_verified == 1
+    assert result.diagnostics.contiguous_bindings_verified == 1
 
 
 def test_contiguous_historical_table_does_not_require_current_chunk_config(
@@ -911,6 +1062,27 @@ def test_contiguous_historical_table_does_not_require_current_chunk_config(
 
     assert result.evidence_units[0].kind == "parent"
     assert result.evidence_units[0].text == store.resolve_parent_for_child(child).text
+    assert result.diagnostics.parent_memberships_verified == 1
+    assert result.diagnostics.contiguous_bindings_verified == 1
+    assert result.diagnostics.structured_table_bindings_verified == 0
+
+
+def test_partial_contiguous_table_partition_uses_canonical_replay(
+    tmp_path: Path,
+) -> None:
+    fixture = _fixture(tmp_path, TABLE, child_max=8)
+    store = fixture.reload_store()
+    first_partition = _table_children(store)[0]
+
+    binding = store.verify_structured_table_binding(
+        store.resolve_parent_for_child(first_partition),
+        first_partition,
+        counter=fixture.counter,
+    )
+
+    assert binding.kind == BINDING_CONTIGUOUS
+    assert binding.start_char is not None
+    assert binding.end_char is not None
 
 
 def test_noncontiguous_table_still_fails_closed_without_historical_config(
@@ -983,6 +1155,7 @@ def test_table_fallback_counters_survive_neighbor_budget_stop(tmp_path: Path) ->
     )
 
     assert result.diagnostics.stop_reason == "child_would_not_fit"
+    assert result.diagnostics.parent_memberships_verified == 1
     assert result.diagnostics.structured_table_bindings_verified == 1
     assert result.diagnostics.structured_table_child_fallbacks == 1
 
@@ -1038,5 +1211,6 @@ def test_full_parent_counters_survive_neighbor_budget_stop() -> None:
     ).expand([_candidate(anchor)])
 
     assert result.diagnostics.stop_reason == "child_would_not_fit"
-    assert result.diagnostics.contiguous_bindings_verified == 1
+    assert result.diagnostics.parent_memberships_verified == 1
+    assert result.diagnostics.contiguous_bindings_verified == 0
     assert result.diagnostics.full_parent_emissions == 1
