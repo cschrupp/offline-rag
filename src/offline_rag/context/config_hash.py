@@ -13,6 +13,7 @@ from offline_rag.context.contracts import (
     DEDUP_CONTRACT,
     NEIGHBOR_CONTRACT,
     RENDER_CONTRACT,
+    TABLE_PARENT_BINDING_CONTRACT,
 )
 from offline_rag.core.ids import context_config_hash
 
@@ -43,11 +44,13 @@ def build_context_semantic_payload(
     }
     if ctx.strategy == "parent":
         payload["clip_contract"] = CLIP_CONTRACT
+        payload["table_parent_binding_contract"] = TABLE_PARENT_BINDING_CONTRACT
     elif ctx.strategy == "neighbors":
         payload["neighbor_contract"] = NEIGHBOR_CONTRACT
         payload["neighbor_window"] = int(ctx.neighbor_window)
     elif ctx.strategy == "parent+neighbors":
         payload["clip_contract"] = CLIP_CONTRACT
+        payload["table_parent_binding_contract"] = TABLE_PARENT_BINDING_CONTRACT
         payload["neighbor_contract"] = NEIGHBOR_CONTRACT
         payload["neighbor_window"] = int(ctx.neighbor_window)
         payload["containment_contract"] = CONTAINMENT_CONTRACT

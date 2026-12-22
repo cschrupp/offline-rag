@@ -3,7 +3,11 @@
 from __future__ import annotations
 
 from offline_rag.chunking.tokenize import TokenCounter
-from offline_rag.context.contracts import CLIP_CONTRACT
+from offline_rag.context.contracts import (
+    BINDING_CONTIGUOUS,
+    BINDING_VERIFIED_TABLE,
+    CLIP_CONTRACT,
+)
 from offline_rag.context.store import ContextStructureError
 from offline_rag.core.ids import evidence_unit_id_from_payload, text_content_hash
 from offline_rag.domain.documents import Chunk
@@ -108,6 +112,8 @@ def try_emit_parent(
     existing_assembled: str,
     max_context_tokens: int,
     counter: TokenCounter,
+    anchor_binding: str | None = None,
+    anchor_span: tuple[int, int] | None = None,
 ) -> ClipDecision | None:
     """Return a parent evidence decision, or None if the full anchor cannot fit."""
 
@@ -115,6 +121,25 @@ def try_emit_parent(
         if existing_assembled:
             return counter.count(existing_assembled + "\n\n" + candidate_text)
         return counter.count(candidate_text)
+
+    if anchor_binding is None or anchor_binding == BINDING_CONTIGUOUS:
+        if anchor_span is None:
+            anchor_start, anchor_end = locate_anchor_in_parent(parent, anchor)
+        else:
+            anchor_start, anchor_end = anchor_span
+            if (
+                not (0 <= anchor_start < anchor_end <= len(parent.text))
+                or parent.text[anchor_start:anchor_end] != anchor.text
+            ):
+                raise ContextStructureError(
+                    f"anchor {anchor.chunk_id} verified source span does not match"
+                )
+        binding_kind = BINDING_CONTIGUOUS
+    elif anchor_binding == BINDING_VERIFIED_TABLE:
+        binding_kind = BINDING_VERIFIED_TABLE
+        anchor_start = anchor_end = 0
+    else:
+        raise ContextStructureError(f"unsupported anchor binding: {anchor_binding}")
 
     full_text = parent.text
     full_count = rendered_count(full_text)
@@ -128,7 +153,9 @@ def try_emit_parent(
             token_count=unit_tokens,
         )
 
-    anchor_start, anchor_end = locate_anchor_in_parent(parent, anchor)
+    if binding_kind == BINDING_VERIFIED_TABLE:
+        return None
+
     start = anchor_start
     end = anchor_end
     if rendered_count(parent.text[start:end]) > max_context_tokens:
@@ -181,6 +208,7 @@ def make_parent_evidence_unit(
     decision: ClipDecision,
     primary_anchor_chunk_id: str,
     contributing: list[str],
+    metadata: dict[str, object] | None = None,
 ) -> EvidenceUnit:
     return EvidenceUnit(
         evidence_unit_id=decision.evidence_unit_id,
@@ -199,6 +227,7 @@ def make_parent_evidence_unit(
         line_start=parent.line_start,
         line_end=parent.line_end,
         clip=decision.clip,
+        metadata=metadata or {},
     )
 
 
@@ -210,6 +239,7 @@ def make_child_evidence_unit(
     counter: TokenCounter,
     relationship: str | None = None,
     distance: int | None = None,
+    metadata: dict[str, object] | None = None,
 ) -> EvidenceUnit:
     return EvidenceUnit(
         evidence_unit_id=full_evidence_unit_id(child.chunk_id),
@@ -230,6 +260,7 @@ def make_child_evidence_unit(
         clip=None,
         relationship=relationship,
         distance=distance,
+        metadata=metadata or {},
     )
 
 
@@ -241,5 +272,7 @@ def candidate_fits(
     counter: TokenCounter,
 ) -> bool:
     if existing_assembled:
-        return counter.count(existing_assembled + "\n\n" + new_text) <= max_context_tokens
+        return (
+            counter.count(existing_assembled + "\n\n" + new_text) <= max_context_tokens
+        )
     return counter.count(new_text) <= max_context_tokens

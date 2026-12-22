@@ -29,7 +29,7 @@ class ChunkerBudgets:
     parent_child: bool = True
 
 
-def _join_blocks(blocks: list[ContentBlock]) -> str:
+def join_blocks(blocks: list[ContentBlock]) -> str:
     parts: list[str] = []
     for block in blocks:
         text = block.text.strip()
@@ -94,7 +94,8 @@ def _split_text_units(text: str, counter: TokenCounter, max_tokens: int) -> list
     return units or [text]
 
 
-def _split_table_text(text: str, counter: TokenCounter, max_tokens: int) -> list[str]:
+def split_table_text(text: str, counter: TokenCounter, max_tokens: int) -> list[str]:
+    """Apply the canonical repeated-prefix table row partitioning contract."""
     lines = text.splitlines()
     if not lines:
         return [text]
@@ -153,7 +154,7 @@ def _group_parent_spans(
             current_key = key
             current.append(block)
             # Split oversized section into parent_max spans.
-            if counter.count(_join_blocks(current)) > budgets.parent_max and len(current) > 1:
+            if counter.count(join_blocks(current)) > budgets.parent_max and len(current) > 1:
                 overflow = current.pop()
                 spans.append(current)
                 current = [overflow]
@@ -166,13 +167,13 @@ def _group_parent_spans(
     current = []
     for block in blocks:
         candidate = [*current, block]
-        tokens = counter.count(_join_blocks(candidate))
+        tokens = counter.count(join_blocks(candidate))
         if current and tokens > budgets.parent_max:
             spans.append(current)
             current = [block]
         else:
             current = candidate
-            if counter.count(_join_blocks(current)) >= budgets.parent_target and block.content_type != ContentType.HEADING:
+            if counter.count(join_blocks(current)) >= budgets.parent_target and block.content_type != ContentType.HEADING:
                 spans.append(current)
                 current = []
     if current:
@@ -213,7 +214,7 @@ class StructureAwareChunker:
 
         spans = _group_parent_spans(blocks, self.counter, self.budgets)
         for span in spans:
-            parent_text = _join_blocks(span)
+            parent_text = join_blocks(span)
             if not parent_text.strip():
                 continue
             page_start, page_end = _aggregate_pages(span)
@@ -256,11 +257,11 @@ class StructureAwareChunker:
                 block_tokens = self.counter.count(block.text)
                 if block_tokens > self.budgets.child_max:
                     if buffer_blocks:
-                        text = _join_blocks(buffer_blocks)
+                        text = join_blocks(buffer_blocks)
                         child_units.append((buffer_blocks, text, "merged"))
                         buffer_blocks = []
                     if block.content_type == ContentType.TABLE:
-                        parts = _split_table_text(block.text, self.counter, self.budgets.child_max)
+                        parts = split_table_text(block.text, self.counter, self.budgets.child_max)
                     elif block.content_type in {ContentType.CODE, ContentType.LIST}:
                         parts = _split_code_or_list(block.text, self.counter, self.budgets.child_max)
                     else:
@@ -276,22 +277,22 @@ class StructureAwareChunker:
                     continue
 
                 candidate_blocks = [*buffer_blocks, block]
-                candidate_text = _join_blocks(candidate_blocks)
+                candidate_text = join_blocks(candidate_blocks)
                 if buffer_blocks and self.counter.count(candidate_text) > self.budgets.child_max:
-                    text = _join_blocks(buffer_blocks)
+                    text = join_blocks(buffer_blocks)
                     child_units.append((buffer_blocks, text, "merged"))
                     buffer_blocks = [block]
                 else:
                     buffer_blocks = candidate_blocks
                     if (
-                        self.counter.count(_join_blocks(buffer_blocks)) >= self.budgets.child_target
+                        self.counter.count(join_blocks(buffer_blocks)) >= self.budgets.child_target
                         and block.content_type != ContentType.HEADING
                     ):
-                        text = _join_blocks(buffer_blocks)
+                        text = join_blocks(buffer_blocks)
                         child_units.append((buffer_blocks, text, "merged"))
                         buffer_blocks = []
             if buffer_blocks:
-                text = _join_blocks(buffer_blocks)
+                text = join_blocks(buffer_blocks)
                 child_units.append((buffer_blocks, text, "merged"))
 
             for unit_blocks, text, mode in child_units:

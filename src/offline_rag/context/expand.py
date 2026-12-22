@@ -9,11 +9,14 @@ from offline_rag.chunking.tokenize import TokenCounter
 from offline_rag.config.models import ContextSettings
 from offline_rag.context.clip import (
     candidate_fits,
+    locate_anchor_in_parent,
     make_child_evidence_unit,
     make_parent_evidence_unit,
     try_emit_parent,
 )
 from offline_rag.context.contracts import (
+    BINDING_CONTIGUOUS,
+    BINDING_VERIFIED_TABLE,
     STOP_ANCHOR_WOULD_NOT_FIT,
     STOP_CHILD_WOULD_NOT_FIT,
     STOP_COMPLETED,
@@ -21,7 +24,11 @@ from offline_rag.context.contracts import (
     STOP_PARENT_CLIPPED_TO_BUDGET,
 )
 from offline_rag.context.render import render_plain_evidence
-from offline_rag.context.store import ChunkStructureStore, ContextStructureError
+from offline_rag.context.store import (
+    ChunkStructureStore,
+    ContextStructureError,
+    ParentChildBinding,
+)
 from offline_rag.domain.documents import Chunk
 from offline_rag.domain.indexing import ContextAssemblyDiagnostics, EvidenceUnit
 
@@ -77,6 +84,10 @@ class ContextExpander:
         clipping_occurred = False
         dedup_hits = 0
         containment_suppressions = 0
+        contiguous_bindings_verified = 0
+        structured_table_bindings_verified = 0
+        full_parent_emissions = 0
+        structured_table_child_fallbacks = 0
         anchors_processed = 0
 
         for anchor in ordered:
@@ -119,6 +130,12 @@ class ContextExpander:
 
             dedup_hits += outcome.dedup_hits
             containment_suppressions += outcome.containment_suppressions
+            contiguous_bindings_verified += outcome.contiguous_bindings_verified
+            structured_table_bindings_verified += (
+                outcome.structured_table_bindings_verified
+            )
+            full_parent_emissions += outcome.full_parent_emissions
+            structured_table_child_fallbacks += outcome.structured_table_child_fallbacks
             if outcome.clipping_occurred:
                 clipping_occurred = True
             if outcome.stop_reason is not None:
@@ -142,6 +159,12 @@ class ContextExpander:
         diagnostics.clipping_occurred = clipping_occurred
         diagnostics.dedup_hits = dedup_hits
         diagnostics.containment_suppressions = containment_suppressions
+        diagnostics.contiguous_bindings_verified = contiguous_bindings_verified
+        diagnostics.structured_table_bindings_verified = (
+            structured_table_bindings_verified
+        )
+        diagnostics.full_parent_emissions = full_parent_emissions
+        diagnostics.structured_table_child_fallbacks = structured_table_child_fallbacks
         return ExpandedContext(
             evidence_units=units,
             assembled_text=assembled,
@@ -219,13 +242,20 @@ class ContextExpander:
         full_parent_ids: set[str],
     ) -> _AnchorOutcome:
         parent = self.store.resolve_parent_for_child(child)
+        binding = self._verify_parent_child_binding(parent=parent, child=child)
         if self._record_dedup(
             structural_id=parent.chunk_id,
             owned=owned,
             units=units,
             anchor_chunk_id=anchor.chunk_id,
         ):
-            return _AnchorOutcome(dedup_hits=1)
+            return _AnchorOutcome(
+                dedup_hits=1,
+                contiguous_bindings_verified=int(binding.kind == BINDING_CONTIGUOUS),
+                structured_table_bindings_verified=int(
+                    binding.kind == BINDING_VERIFIED_TABLE
+                ),
+            )
 
         existing = self._assembled_so_far(units)
         decision = try_emit_parent(
@@ -236,9 +266,53 @@ class ContextExpander:
             existing_assembled=existing,
             max_context_tokens=int(self.context.max_context_tokens),
             counter=self.counter,
+            anchor_binding=binding.kind,
+            anchor_span=(
+                (binding.start_char, binding.end_char)
+                if binding.start_char is not None and binding.end_char is not None
+                else None
+            ),
         )
         if decision is None:
+            if binding.kind == BINDING_VERIFIED_TABLE:
+                if self._record_dedup(
+                    structural_id=child.chunk_id,
+                    owned=owned,
+                    units=units,
+                    anchor_chunk_id=anchor.chunk_id,
+                ):
+                    return _AnchorOutcome(
+                        dedup_hits=1,
+                        structured_table_bindings_verified=1,
+                    )
+
+                existing = self._assembled_so_far(units)
+                if candidate_fits(
+                    existing_assembled=existing,
+                    new_text=child.text,
+                    max_context_tokens=int(self.context.max_context_tokens),
+                    counter=self.counter,
+                ):
+                    unit = make_child_evidence_unit(
+                        child=child,
+                        primary_anchor_chunk_id=anchor.chunk_id,
+                        contributing=[anchor.chunk_id],
+                        counter=self.counter,
+                        relationship="verified_table_child_fallback",
+                        distance=0,
+                        metadata={"parent_child_binding": BINDING_VERIFIED_TABLE},
+                    )
+                    owned[child.chunk_id] = len(units)
+                    units.append(unit)
+                    return _AnchorOutcome(
+                        structured_table_bindings_verified=1,
+                        structured_table_child_fallbacks=1,
+                    )
             return _AnchorOutcome(
+                contiguous_bindings_verified=int(binding.kind == BINDING_CONTIGUOUS),
+                structured_table_bindings_verified=int(
+                    binding.kind == BINDING_VERIFIED_TABLE
+                ),
                 stop_reason=STOP_ANCHOR_WOULD_NOT_FIT,
                 budget_exhausted=True,
             )
@@ -253,14 +327,76 @@ class ContextExpander:
         units.append(unit)
         if not decision.clipped:
             full_parent_ids.add(parent.chunk_id)
-            return _AnchorOutcome()
+            return _AnchorOutcome(
+                contiguous_bindings_verified=int(binding.kind == BINDING_CONTIGUOUS),
+                structured_table_bindings_verified=int(
+                    binding.kind == BINDING_VERIFIED_TABLE
+                ),
+                full_parent_emissions=1,
+            )
         return _AnchorOutcome(
+            contiguous_bindings_verified=1,
             clipping_occurred=True,
             stop_reason=STOP_PARENT_CLIPPED_TO_BUDGET,
             budget_exhausted=True,
         )
 
-    def _neighbor_window_children(self, anchor_child: Chunk) -> list[tuple[Chunk, str, int]]:
+    def _verify_parent_child_binding(
+        self,
+        *,
+        parent: Chunk,
+        child: Chunk,
+    ) -> ParentChildBinding:
+        """Verify exact containment or the canonical table splitter derivation."""
+        metadata = child.metadata or {}
+        has_start = "parent_char_start" in metadata
+        has_end = "parent_char_end" in metadata
+        if has_start != has_end:
+            raise ContextStructureError(
+                "parent_binding_rejected[incomplete_parent_span_metadata]"
+            )
+
+        if child.content_type == "table":
+            try:
+                binding = self.store.verify_structured_table_binding(
+                    parent,
+                    child,
+                    counter=self.counter,
+                )
+            except ContextStructureError as exc:
+                if str(exc).startswith("parent_binding_rejected["):
+                    raise
+                raise ContextStructureError(
+                    "parent_binding_rejected[unverified_table_derivation]"
+                ) from exc
+            if has_start:
+                try:
+                    start, end = locate_anchor_in_parent(parent, child)
+                except ContextStructureError as exc:
+                    raise ContextStructureError(
+                        "parent_binding_rejected[table_span_metadata_mismatch]"
+                    ) from exc
+                if (binding.start_char, binding.end_char) != (start, end):
+                    raise ContextStructureError(
+                        "parent_binding_rejected[table_span_metadata_mismatch]"
+                    )
+            return binding
+
+        try:
+            start, end = locate_anchor_in_parent(parent, child)
+            return ParentChildBinding(
+                kind=BINDING_CONTIGUOUS,
+                start_char=start,
+                end_char=end,
+            )
+        except ContextStructureError as exc:
+            raise ContextStructureError(
+                "parent_binding_rejected[contiguous_anchor_validation_failed]"
+            ) from exc
+
+    def _neighbor_window_children(
+        self, anchor_child: Chunk
+    ) -> list[tuple[Chunk, str, int]]:
         """Return (chunk, relationship, distance) in document order including anchor."""
         window = int(self.context.neighbor_window)
         prev_chain: list[Chunk] = []
@@ -311,7 +447,11 @@ class ContextExpander:
         full_parent_ids: set[str] | None = None,
     ) -> _AnchorOutcome | None:
         """Return stop outcome, empty outcome for continue, or None if unit added."""
-        if full_parent_ids and child.parent_chunk_id and child.parent_chunk_id in full_parent_ids:
+        if (
+            full_parent_ids
+            and child.parent_chunk_id
+            and child.parent_chunk_id in full_parent_ids
+        ):
             return _AnchorOutcome(containment_suppressions=1)
 
         if self._record_dedup(
@@ -414,6 +554,14 @@ class ContextExpander:
         return _AnchorOutcome(
             dedup_hits=total_dedup,
             containment_suppressions=total_suppress,
+            contiguous_bindings_verified=(parent_outcome.contiguous_bindings_verified),
+            structured_table_bindings_verified=(
+                parent_outcome.structured_table_bindings_verified
+            ),
+            full_parent_emissions=parent_outcome.full_parent_emissions,
+            structured_table_child_fallbacks=(
+                parent_outcome.structured_table_child_fallbacks
+            ),
         )
 
 
@@ -421,6 +569,10 @@ class ContextExpander:
 class _AnchorOutcome:
     dedup_hits: int = 0
     containment_suppressions: int = 0
+    contiguous_bindings_verified: int = 0
+    structured_table_bindings_verified: int = 0
+    full_parent_emissions: int = 0
+    structured_table_child_fallbacks: int = 0
     clipping_occurred: bool = False
     stop_reason: str | None = None
     budget_exhausted: bool = False
