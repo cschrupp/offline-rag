@@ -116,30 +116,13 @@ def try_emit_parent(
     anchor_span: tuple[int, int] | None = None,
 ) -> ClipDecision | None:
     """Return a parent evidence decision, or None if the full anchor cannot fit."""
+    if anchor_binding not in {None, BINDING_CONTIGUOUS, BINDING_VERIFIED_TABLE}:
+        raise ContextStructureError(f"unsupported anchor binding: {anchor_binding}")
 
     def rendered_count(candidate_text: str) -> int:
         if existing_assembled:
             return counter.count(existing_assembled + "\n\n" + candidate_text)
         return counter.count(candidate_text)
-
-    if anchor_binding is None or anchor_binding == BINDING_CONTIGUOUS:
-        if anchor_span is None:
-            anchor_start, anchor_end = locate_anchor_in_parent(parent, anchor)
-        else:
-            anchor_start, anchor_end = anchor_span
-            if (
-                not (0 <= anchor_start < anchor_end <= len(parent.text))
-                or parent.text[anchor_start:anchor_end] != anchor.text
-            ):
-                raise ContextStructureError(
-                    f"anchor {anchor.chunk_id} verified source span does not match"
-                )
-        binding_kind = BINDING_CONTIGUOUS
-    elif anchor_binding == BINDING_VERIFIED_TABLE:
-        binding_kind = BINDING_VERIFIED_TABLE
-        anchor_start = anchor_end = 0
-    else:
-        raise ContextStructureError(f"unsupported anchor binding: {anchor_binding}")
 
     full_text = parent.text
     full_count = rendered_count(full_text)
@@ -153,8 +136,23 @@ def try_emit_parent(
             token_count=unit_tokens,
         )
 
-    if binding_kind == BINDING_VERIFIED_TABLE:
+    if anchor_binding == BINDING_VERIFIED_TABLE:
         return None
+
+    if anchor_binding not in {None, BINDING_CONTIGUOUS}:
+        raise ContextStructureError(f"unsupported anchor binding: {anchor_binding}")
+
+    if anchor_span is None:
+        anchor_start, anchor_end = locate_anchor_in_parent(parent, anchor)
+    else:
+        anchor_start, anchor_end = anchor_span
+        if (
+            not (0 <= anchor_start < anchor_end <= len(parent.text))
+            or parent.text[anchor_start:anchor_end] != anchor.text
+        ):
+            raise ContextStructureError(
+                f"anchor {anchor.chunk_id} verified source span does not match"
+            )
 
     start = anchor_start
     end = anchor_end

@@ -6,6 +6,8 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
+from pydantic import ValidationError
+
 from offline_rag.chunking.persistence import (
     chunk_artifact_path,
     chunk_artifact_relpath,
@@ -34,7 +36,6 @@ from offline_rag.domain.documents import Chunk, ChunkKind
 from offline_rag.ingestion.discovery import validate_corpus_name
 from offline_rag.ingestion.persistence import (
     load_corpus_manifest,
-    load_parsed_document,
     processed_artifact_path,
 )
 
@@ -280,6 +281,77 @@ def load_structure_store_for_chunk_manifest(
         table_block_id = child.source_block_ids[0]
         if table_block_id not in parent.source_block_ids:
             return None
+        parsed = parsed_documents.get(child.document_id)
+        if parsed is None:
+            parsed_path = processed_artifact_path(
+                settings.paths.processed, corpus_entry.parsed_artifact_id
+            )
+            if not parsed_path.exists():
+                raise ContextStructureError(
+                    "parent_binding_rejected[missing_pinned_parsed_artifact]"
+                )
+            parsed_bytes = parsed_path.read_bytes()
+            if (
+                artifact_bytes_hash(parsed_bytes)
+                != corpus_entry.processed_artifact_hash
+            ):
+                raise ContextStructureError(
+                    "parent_binding_rejected[parsed_artifact_checksum_mismatch]"
+                )
+            try:
+                parsed = ParsedDocument.model_validate_json(parsed_bytes)
+            except ValidationError as exc:
+                raise ContextStructureError(
+                    "parent_binding_rejected[parsed_artifact_validation_failed]"
+                ) from exc
+            if (
+                parsed.parsed_artifact_id != corpus_entry.parsed_artifact_id
+                or parsed.document.document_id != corpus_entry.document_id
+                or parsed.document.content_hash != corpus_entry.source_content_hash
+                or parsed.parse_config_hash != corpus_entry.parse_config_hash
+            ):
+                raise ContextStructureError(
+                    "parent_binding_rejected[parsed_artifact_identity_mismatch]"
+                )
+            parsed_documents[child.document_id] = parsed
+
+        source_blocks = {block.id: block for block in parsed.blocks}
+        table_block = source_blocks.get(table_block_id)
+        if table_block is None or table_block.content_type != ContentType.TABLE:
+            return None
+        try:
+            parent_blocks = [source_blocks[item] for item in parent.source_block_ids]
+        except KeyError:
+            return None
+        if join_blocks(parent_blocks) != parent.text:
+            return None
+
+        # Exact source-contiguous table content is independently verifiable from
+        # the checksum-bound parsed artifact and does not depend on the current
+        # chunking settings. Only a non-contiguous derived child needs a replay.
+        matching_table_children = [
+            item
+            for item in artifact.children
+            if item.content_type == ContentType.TABLE.value
+            and item.source_block_ids == [table_block_id]
+            and item.text == child.text
+        ]
+        if child.text in table_block.text and len(matching_table_children) == 1:
+            first = parent.text.find(child.text)
+            if first >= 0 and parent.text.find(child.text, first + 1) < 0:
+                return ParentChildBinding(
+                    kind="contiguous",
+                    start_char=first,
+                    end_char=first + len(child.text),
+                )
+            return ParentChildBinding(kind="contiguous")
+
+        counter_key = (
+            child.document_id,
+            counter.name,
+            counter.encoding,
+            counter.version,
+        )
         if manifest.chunker_version != StructureAwareChunker.version:
             raise ContextStructureError(
                 "parent_binding_rejected[chunker_contract_mismatch]"
@@ -298,41 +370,8 @@ def load_structure_store_for_chunk_manifest(
                 "parent_binding_rejected[chunk_config_identity_unavailable]"
             )
 
-        counter_key = (
-            child.document_id,
-            counter.name,
-            counter.encoding,
-            counter.version,
-        )
         replayed = replayed_artifacts.get(counter_key)
         if replayed is None:
-            parsed_path = processed_artifact_path(
-                settings.paths.processed, corpus_entry.parsed_artifact_id
-            )
-            if not parsed_path.exists():
-                raise ContextStructureError(
-                    "parent_binding_rejected[missing_pinned_parsed_artifact]"
-                )
-            parsed_bytes = parsed_path.read_bytes()
-            if (
-                artifact_bytes_hash(parsed_bytes)
-                != corpus_entry.processed_artifact_hash
-            ):
-                raise ContextStructureError(
-                    "parent_binding_rejected[parsed_artifact_checksum_mismatch]"
-                )
-            parsed = load_parsed_document(parsed_path)
-            if (
-                parsed.parsed_artifact_id != corpus_entry.parsed_artifact_id
-                or parsed.document.document_id != corpus_entry.document_id
-                or parsed.document.content_hash != corpus_entry.source_content_hash
-                or parsed.parse_config_hash != corpus_entry.parse_config_hash
-            ):
-                raise ContextStructureError(
-                    "parent_binding_rejected[parsed_artifact_identity_mismatch]"
-                )
-            parsed_documents[child.document_id] = parsed
-
             chunker = StructureAwareChunker(
                 counter,
                 ChunkerBudgets(
@@ -355,18 +394,9 @@ def load_structure_store_for_chunk_manifest(
                 )
             replayed_artifacts[counter_key] = replayed
 
-        parsed = parsed_documents[child.document_id]
-        source_blocks = {block.id: block for block in parsed.blocks}
-        table_block = source_blocks.get(table_block_id)
-        if table_block is None or table_block.content_type != ContentType.TABLE:
-            return None
         if not any(item.chunk_id == parent.chunk_id for item in replayed.parents):
             return None
         if not any(item == child for item in replayed.children):
-            return None
-
-        parent_blocks = [source_blocks[item] for item in parent.source_block_ids]
-        if join_blocks(parent_blocks) != parent.text:
             return None
 
         table_start: int | None = None

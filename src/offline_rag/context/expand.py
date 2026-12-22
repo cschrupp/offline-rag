@@ -347,7 +347,7 @@ class ContextExpander:
         parent: Chunk,
         child: Chunk,
     ) -> ParentChildBinding:
-        """Verify exact containment or the canonical table splitter derivation."""
+        """Verify table derivations; defer exact span lookup until clipping."""
         metadata = child.metadata or {}
         has_start = "parent_char_start" in metadata
         has_end = "parent_char_end" in metadata
@@ -376,23 +376,25 @@ class ContextExpander:
                     raise ContextStructureError(
                         "parent_binding_rejected[table_span_metadata_mismatch]"
                     ) from exc
-                if (binding.start_char, binding.end_char) != (start, end):
+                if binding.kind != BINDING_CONTIGUOUS or (
+                    binding.start_char is not None
+                    and binding.end_char is not None
+                    and (binding.start_char, binding.end_char) != (start, end)
+                ):
                     raise ContextStructureError(
                         "parent_binding_rejected[table_span_metadata_mismatch]"
                     )
+                return ParentChildBinding(
+                    kind=binding.kind,
+                    start_char=start,
+                    end_char=end,
+                )
             return binding
 
-        try:
-            start, end = locate_anchor_in_parent(parent, child)
-            return ParentChildBinding(
-                kind=BINDING_CONTIGUOUS,
-                start_char=start,
-                end_char=end,
-            )
-        except ContextStructureError as exc:
-            raise ContextStructureError(
-                "parent_binding_rejected[contiguous_anchor_validation_failed]"
-            ) from exc
+        # Parent membership is bound by the selected immutable chunk artifact.
+        # A full parent can be emitted without a unique text span. The exact
+        # locator remains mandatory if the parent later needs clipping.
+        return ParentChildBinding(kind=BINDING_CONTIGUOUS)
 
     def _neighbor_window_children(
         self, anchor_child: Chunk
@@ -550,6 +552,16 @@ class ContextExpander:
             if outcome.stop_reason is not None:
                 outcome.dedup_hits = total_dedup
                 outcome.containment_suppressions = total_suppress
+                outcome.contiguous_bindings_verified += (
+                    parent_outcome.contiguous_bindings_verified
+                )
+                outcome.structured_table_bindings_verified += (
+                    parent_outcome.structured_table_bindings_verified
+                )
+                outcome.full_parent_emissions += parent_outcome.full_parent_emissions
+                outcome.structured_table_child_fallbacks += (
+                    parent_outcome.structured_table_child_fallbacks
+                )
                 return outcome
         return _AnchorOutcome(
             dedup_hits=total_dedup,

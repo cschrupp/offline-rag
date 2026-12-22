@@ -27,7 +27,7 @@ from offline_rag.context.contracts import (
     BINDING_VERIFIED_TABLE,
     TABLE_PARENT_BINDING_CONTRACT,
 )
-from offline_rag.context.expand import ContextExpander
+from offline_rag.context.expand import ContextExpander, ExpandedContext
 from offline_rag.context.store import (
     ChunkStructureStore,
     ContextStructureError,
@@ -50,7 +50,7 @@ from offline_rag.domain.chunking import (
     DocumentChunkArtifact,
 )
 from offline_rag.domain.corpus import CorpusDocumentEntry, CorpusManifest
-from offline_rag.domain.documents import Chunk, Document
+from offline_rag.domain.documents import Chunk, ChunkKind, Document
 from offline_rag.domain.indexing import HybridRerankCandidate, HybridRerankProvenance
 from offline_rag.ingestion.persistence import (
     write_corpus_manifest,
@@ -358,6 +358,71 @@ def _expand(
         counter=fixture.counter,
         context=context,
     ).expand(candidates)
+
+
+def _plain_chunk(
+    *,
+    chunk_id: str,
+    text: str,
+    counter: FakeTokenCounter,
+    kind: ChunkKind,
+    parent_chunk_id: str | None = None,
+    previous_chunk_id: str | None = None,
+    next_chunk_id: str | None = None,
+    order: int = 0,
+) -> Chunk:
+    return Chunk(
+        chunk_id=chunk_id,
+        document_id="ordinary-document",
+        kind=kind,
+        parent_chunk_id=parent_chunk_id,
+        text=text,
+        order=order,
+        token_count=counter.count(text),
+        content_type=ContentType.TEXT.value,
+        content_hash=f"content-{chunk_id}",
+        source_block_ids=[f"block-{chunk_id}"],
+        previous_chunk_id=previous_chunk_id,
+        next_chunk_id=next_chunk_id,
+    )
+
+
+def _expand_plain_anchor(
+    *,
+    parent_text: str,
+    child_text: str,
+    max_tokens: int,
+) -> ExpandedContext:
+    counter = FakeTokenCounter()
+    parent = _plain_chunk(
+        chunk_id="ordinary-parent",
+        text=parent_text,
+        counter=counter,
+        kind=ChunkKind.PARENT,
+    )
+    child = _plain_chunk(
+        chunk_id="ordinary-child",
+        text=child_text,
+        counter=counter,
+        kind=ChunkKind.CHILD,
+        parent_chunk_id=parent.chunk_id,
+    )
+    store = ChunkStructureStore(
+        children={child.chunk_id: child},
+        parents={parent.chunk_id: parent},
+        chunk_set_id="ordinary-chunk-set",
+        corpus_id="ordinary-corpus",
+    )
+    result = ContextExpander(
+        store=store,
+        counter=counter,
+        context=ContextSettings(
+            strategy="parent",
+            anchor_k=1,
+            max_context_tokens=max_tokens,
+        ),
+    ).expand([_candidate(child)])
+    return result
 
 
 TABLE = "Parameter Value Unit\nA 10 m\nB 20 m\nC 30 m\nD 40 m"
@@ -778,3 +843,200 @@ def test_parent_context_contract_changes_but_child_only_does_not() -> None:
     assert build_context_config_hash(child, token_counter=counter) == (
         context_config_hash(current_child_payload)
     )
+
+
+def test_repeated_ordinary_anchor_emits_fitting_parent_without_unique_span() -> None:
+    parent_text = "Repeated paragraph\n\nRepeated paragraph"
+
+    result = _expand_plain_anchor(
+        parent_text=parent_text,
+        child_text="Repeated paragraph",
+        max_tokens=4,
+    )
+
+    assert len(result.evidence_units) == 1
+    assert result.evidence_units[0].kind == "parent"
+    assert result.evidence_units[0].text == parent_text
+    assert result.diagnostics.full_parent_emissions == 1
+
+
+def test_ambiguous_ordinary_anchor_still_requires_span_when_clipping() -> None:
+    with pytest.raises(ContextStructureError, match="occurs 2 times"):
+        _expand_plain_anchor(
+            parent_text="Repeated paragraph\n\nRepeated paragraph",
+            child_text="Repeated paragraph",
+            max_tokens=2,
+        )
+
+
+def test_whitespace_normalized_ordinary_child_can_emit_fitting_parent() -> None:
+    parent_text = "A normalized\nparagraph with whitespace"
+
+    result = _expand_plain_anchor(
+        parent_text=parent_text,
+        child_text="A normalized paragraph with whitespace",
+        max_tokens=6,
+    )
+
+    assert len(result.evidence_units) == 1
+    assert result.evidence_units[0].kind == "parent"
+    assert result.evidence_units[0].text == parent_text
+
+
+def test_contiguous_historical_table_does_not_require_current_chunk_config(
+    tmp_path: Path,
+) -> None:
+    fixture = _fixture(tmp_path, TABLE, child_max=20)
+    child = _table_children(fixture.reload_store())[0]
+    current_chunking = fixture.settings.chunking.model_copy(
+        update={
+            "child": fixture.settings.chunking.child.model_copy(
+                update={"max_tokens": 21}
+            )
+        }
+    )
+    current_settings = fixture.settings.model_copy(
+        update={"chunking": current_chunking}
+    )
+    store = load_structure_store_for_chunk_manifest(
+        current_settings,
+        fixture.chunk_manifest_path.name,
+    )
+
+    result = ContextExpander(
+        store=store,
+        counter=fixture.counter,
+        context=ContextSettings(strategy="parent", max_context_tokens=100),
+    ).expand([_candidate(child)])
+
+    assert result.evidence_units[0].kind == "parent"
+    assert result.evidence_units[0].text == store.resolve_parent_for_child(child).text
+
+
+def test_noncontiguous_table_still_fails_closed_without_historical_config(
+    tmp_path: Path,
+) -> None:
+    fixture = _fixture(tmp_path, TABLE, child_max=8)
+    child = _table_children(fixture.reload_store())[1]
+    current_chunking = fixture.settings.chunking.model_copy(
+        update={
+            "child": fixture.settings.chunking.child.model_copy(
+                update={"max_tokens": 9}
+            )
+        }
+    )
+    current_settings = fixture.settings.model_copy(
+        update={"chunking": current_chunking}
+    )
+    store = load_structure_store_for_chunk_manifest(
+        current_settings,
+        fixture.chunk_manifest_path.name,
+    )
+
+    with pytest.raises(
+        ContextStructureError,
+        match="chunk_config_identity_unavailable",
+    ):
+        ContextExpander(
+            store=store,
+            counter=fixture.counter,
+            context=ContextSettings(strategy="parent", max_context_tokens=6),
+        ).expand([_candidate(child)])
+
+
+def test_noncontiguous_table_parses_exact_bytes_that_passed_checksum(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fixture = _fixture(tmp_path, TABLE)
+    child = _table_children(fixture.reload_store())[1]
+    store = fixture.reload_store()
+    original_read_text = Path.read_text
+
+    def reject_parsed_artifact_text_read(path: Path, *args, **kwargs) -> str:
+        if path.resolve() == fixture.parsed_path.resolve():
+            raise AssertionError("verified parsed bytes must be deserialized directly")
+        return original_read_text(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", reject_parsed_artifact_text_read)
+
+    binding = store.verify_structured_table_binding(
+        store.resolve_parent_for_child(child),
+        child,
+        counter=fixture.counter,
+    )
+
+    assert binding.kind == BINDING_VERIFIED_TABLE
+
+
+def test_table_fallback_counters_survive_neighbor_budget_stop(tmp_path: Path) -> None:
+    fixture = _fixture(tmp_path, TABLE)
+    target = _table_children(fixture.reload_store())[1]
+    target_tokens = fixture.counter.count(target.text)
+
+    result = _expand(
+        fixture,
+        target,
+        max_tokens=target_tokens,
+        strategy="parent+neighbors",
+        neighbor_window=1,
+    )
+
+    assert result.diagnostics.stop_reason == "child_would_not_fit"
+    assert result.diagnostics.structured_table_bindings_verified == 1
+    assert result.diagnostics.structured_table_child_fallbacks == 1
+
+
+def test_full_parent_counters_survive_neighbor_budget_stop() -> None:
+    counter = FakeTokenCounter()
+    parent = _plain_chunk(
+        chunk_id="direct-parent",
+        text="Direct evidence",
+        counter=counter,
+        kind=ChunkKind.PARENT,
+    )
+    neighbor_parent = _plain_chunk(
+        chunk_id="neighbor-parent",
+        text="Separate neighbor has several words",
+        counter=counter,
+        kind=ChunkKind.PARENT,
+        order=1,
+    )
+    anchor = _plain_chunk(
+        chunk_id="direct-child",
+        text="Direct evidence",
+        counter=counter,
+        kind=ChunkKind.CHILD,
+        parent_chunk_id=parent.chunk_id,
+        next_chunk_id="neighbor-child",
+    )
+    neighbor = _plain_chunk(
+        chunk_id="neighbor-child",
+        text="Separate neighbor has several words",
+        counter=counter,
+        kind=ChunkKind.CHILD,
+        parent_chunk_id=neighbor_parent.chunk_id,
+        previous_chunk_id=anchor.chunk_id,
+        order=1,
+    )
+    store = ChunkStructureStore(
+        children={anchor.chunk_id: anchor, neighbor.chunk_id: neighbor},
+        parents={parent.chunk_id: parent, neighbor_parent.chunk_id: neighbor_parent},
+        chunk_set_id="ordinary-neighbor-chunk-set",
+        corpus_id="ordinary-neighbor-corpus",
+    )
+
+    result = ContextExpander(
+        store=store,
+        counter=counter,
+        context=ContextSettings(
+            strategy="parent+neighbors",
+            anchor_k=1,
+            neighbor_window=1,
+            max_context_tokens=counter.count(parent.text),
+        ),
+    ).expand([_candidate(anchor)])
+
+    assert result.diagnostics.stop_reason == "child_would_not_fit"
+    assert result.diagnostics.contiguous_bindings_verified == 1
+    assert result.diagnostics.full_parent_emissions == 1
