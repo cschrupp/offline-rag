@@ -9,15 +9,11 @@ from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import Any, Literal
 
-from offline_rag.app.candidate_recovery import recover_abandoned_candidates
 from offline_rag.app.capacity import CapacityGate
 from offline_rag.app.errors import AppError, ErrorCode
 from offline_rag.app.ingest_hooks import ProductIngestHooks
 from offline_rag.app.operations import OperationRegistry
 from offline_rag.app.paths import ensure_data_directories, required_data_directories
-from offline_rag.app.publication import ProductPublicationRegistry
-from offline_rag.app.query_runtime import QueryRuntimeCache
-from offline_rag.app.startup_validation import validate_global_startup_requirements
 from offline_rag.config.models import AppSettings
 
 ResourceFactory = Callable[[AppSettings], Any]
@@ -274,8 +270,8 @@ class ApplicationRuntime:
     ingest_capacity: CapacityGate = field(init=False)
     operations: OperationRegistry = field(init=False)
     _shutdown_count: int = field(default=0, init=False)
-    _publication: ProductPublicationRegistry | None = field(default=None, init=False)
-    _query_runtimes: QueryRuntimeCache | None = field(default=None, init=False)
+    _publication: Any | None = field(default=None, init=False)
+    _query_runtimes: Any | None = field(default=None, init=False)
     _workspace_lifecycle: Any = field(default=None, init=False, repr=False)
     _gold_lab: Any = field(default=None, init=False, repr=False)
     _finalize_lock: Any = field(init=False, repr=False)
@@ -311,16 +307,20 @@ class ApplicationRuntime:
         return self.state is not RuntimeState.STOPPED
 
     @property
-    def publication(self) -> ProductPublicationRegistry:
+    def publication(self) -> Any:
         if self._publication is None:
+            from offline_rag.app.publication import ProductPublicationRegistry
+
             qdrant = None if self.resources is None else self.resources.qdrant
             self._publication = ProductPublicationRegistry(self.settings, qdrant=qdrant)
         return self._publication
 
     @property
-    def query_runtimes(self) -> QueryRuntimeCache:
+    def query_runtimes(self) -> Any:
         """Corpus/snapshot-scoped product query wiring cache (D02)."""
         if self._query_runtimes is None:
+            from offline_rag.app.query_runtime import QueryRuntimeCache
+
             self._query_runtimes = QueryRuntimeCache(
                 settings=self.settings,
                 resources_provider=lambda: self.resources,
@@ -372,6 +372,13 @@ class ApplicationRuntime:
                 return
             _assert_required_paths_usable(self.settings)
             # Static global asset/config gates — never download or probe (D09/D16).
+            from offline_rag.app.candidate_recovery import recover_abandoned_candidates
+            from offline_rag.app.publication import ProductPublicationRegistry
+            from offline_rag.app.query_runtime import QueryRuntimeCache
+            from offline_rag.app.startup_validation import (
+                validate_global_startup_requirements,
+            )
+
             validate_global_startup_requirements(self.settings)
             # D15: quarantine unpublished candidates; never auto-publish.
             recover_abandoned_candidates(self.settings)

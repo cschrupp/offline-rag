@@ -106,3 +106,6 @@ data/workspaces/
 # Local raw run outputs. Sanitized, reviewable evidence belongs under
 # docs/evidence; retain these files on disk without treating them as source.
 /artifacts/
+
+# Model-free expert review release archives are local packaging outputs.
+/dist/offline-review/

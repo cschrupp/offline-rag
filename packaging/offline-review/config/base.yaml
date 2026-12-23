@@ -1,0 +1,14 @@
+project:
+  name: seneca-offline-review
+  strict_offline: true
+
+api:
+  http_host: 127.0.0.1
+  http_port: 48670
+  allow_non_loopback: false
+
+generation:
+  enabled: false
+
+authoring:
+  enabled: false
