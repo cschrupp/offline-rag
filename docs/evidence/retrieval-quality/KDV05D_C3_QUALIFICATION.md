@@ -10,6 +10,10 @@ The first 30 global fused results identify eligible sources in first appearance 
 
 The direct BGE input, output and scores keep their existing path. The assembler checks selected nominees against source children from the bound chunk set, keeps the direct prefix, deduplicates by chunk ID, and skips only non-fitting complementary children. It preserves the existing citation and token accounting. It checks cancellation and deadline at local search boundaries and before and after assembly. Acquisition errors fail closed through existing retrieval error handling. Workspace Diagnostics reads retained source IDs, local ranks, outcomes, context budget and acquisition timing. Global candidates, BGE scores and assembled evidence remain independently visible.
 
+## Observer-free deadline correction
+
+IR-KDV05D-01 covers the canonical corpus `POST /v1/query` route, where C3 can run without a retrieval observer. The assembler forwards the available operation checkpoint when C3 is active. The regression expires the actual operation at the first source-local boundary. The reviewed candidate returned an answer because it missed the checkpoint. The corrected path returns `request_timeout` after the global dense search, before any source-local search or generation.
+
 ## Retained replay
 
 Well Logging revision 10, snapshot `snap_caf20d03c65be55f6266c082c7278b28e58c476e5c30f5dad07139cc32d55bb8`, 20 sources. The private replay used the canonical nomination function and ContextExpander with retained Q3 global candidates, BGE anchors, KDV-04 local ranks and the frozen KDV-05C record. It compared nominal candidate order, full evidence identities and content, token counts, and skipped IDs. All six C3 contexts matched the frozen replay byte for byte and kept 30/30 direct anchors. Exact coverage was 5/6 direct and 6/6 combined. No context exceeded 6,000 tokens.

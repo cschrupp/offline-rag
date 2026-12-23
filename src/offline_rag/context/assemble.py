@@ -175,6 +175,7 @@ class HybridRerankContextAssembler:
                         search_query is not None
                         or capture_pool is not None
                         or capture_retrieval is not None
+                        or (enabled and checkpoint is not None)
                     )
                     else {}
                 ),

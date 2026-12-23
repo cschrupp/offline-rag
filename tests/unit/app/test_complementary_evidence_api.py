@@ -133,3 +133,38 @@ def test_c3_rejects_invalid_local_execution_before_generation(
         if fault == "deadline":
             assert "request_timeout" in response.text
         assert not captures["generator_requests"]
+
+
+def test_c3_corpus_query_honors_deadline_without_retrieval_observer(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from offline_rag.app.operations import OperationHandle
+    from offline_rag.app.workspace.models import backing_corpus_name_for
+
+    with _conversation_client(tmp_path) as (client, runtime, captures, _generator):
+        runtime.settings.context = runtime.settings.context.model_copy(
+            update={"strategy": "child-only", "anchor_k": 5, "max_context_tokens": 6000}
+        )
+        runtime.settings.retrieval_quality.complementary_evidence_enabled = True
+        workspace_id, *_ = _seed_workspace(client, key="c3-corpus-deadline")
+        original_checkpoint = OperationHandle.checkpoint
+
+        def expire_before_local_search(self: OperationHandle, where: str = "") -> None:
+            if where == "before_source_local_retrieval":
+                self.deadline_mono = 0.0
+            original_checkpoint(self, where)
+
+        monkeypatch.setattr(OperationHandle, "checkpoint", expire_before_local_search)
+        response = client.post(
+            "/v1/query",
+            json={
+                "corpus": backing_corpus_name_for(workspace_id),
+                "question": f"What mentions {ALPHA_SCOPE_MARKER}?",
+            },
+        )
+
+        assert response.json().get("error", {}).get("code") == "request_timeout", (
+            response.text
+        )
+        assert len(captures["dense_docs"]) == 1
+        assert not captures["generator_requests"]
