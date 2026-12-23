@@ -40,6 +40,7 @@ class ManagedOperationKind(StrEnum):
     SOURCE_ADD = "source_add"
     SOURCE_REMOVE = "source_remove"
     SOURCE_REPLACE = "source_replace"
+    WORKSPACE_CONTEXT_REPUBLISH = "workspace_context_republish"
     SOURCE_METADATA_PATCH = "source_metadata_patch"
     EMPTY_TRANSITION = "empty_transition"
     GOLD_LAB_BASELINE_BOOTSTRAP = "gold_lab_baseline_bootstrap"

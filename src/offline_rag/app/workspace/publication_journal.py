@@ -79,6 +79,7 @@ class PublicationMutationKind(StrEnum):
     SOURCE_ADD = "source_add"
     SOURCE_REMOVE = "source_remove"
     SOURCE_REPLACE = "source_replace"
+    CONTEXT_REPUBLISH = "context_republish"
 
 
 _FORWARD_PHASES = (

@@ -31,6 +31,22 @@ The singular MReX query is bound by SHA-256 `a461750b69808b4e99704b1d5a529464f9c
 
 Retained acquisition and record hydration took 1.3–7.1 ms per case and assembly took 72.6–111.4 ms in one local run. The acquisition timing excludes real index searches and query encoding. Private result SHA-256 `e1c282194e7029576459c3b624aa209d7fe5b34e997c762d665b24529e10c0aa`. The frozen KDV-05C report and KDV-07 result remain in their original custody.
 
+## KDV-06C-R1 context-binding correction — provider-free
+
+The original KDV-06C admission returned HTTP 409 with `context_config_stale` before retrieval or generation. The historical revision-10 snapshot is bound to the pre-TBIND context contract, while the three answer-qualification arms use different current context contracts. The failed request and its evidence remain preserved; its generation ledger remains 0/18.
+
+The bounded correction adds context-only republication to the existing workspace lifecycle. It resolves and revalidates the current snapshot and upstream artifact/configuration bindings, computes a new identity with the canonical context hash builder, and publishes it through the existing publication registry, workspace lease, corpus lease, managed-operation store, and publication journal. Source, parsed-artifact, corpus, chunk, dense-index, lexical-index, fusion, and reranker identities remain unchanged. The original immutable snapshot is retained. No ingestion, indexing, retrieval, or model generation is part of this operation. Strict conversation admission still rejects stale or cross-arm context bindings.
+
+Provider-free qualification used isolated copies of the pinned revision-10 data. All three derivative snapshots resolved the same 20 sources and 6,799 children and reused the original corpus, chunk-set, dense-index, and lexical-index identities. Each arm's snapshot differed from the original only in its context configuration identity, passed canonical conversation pre-generation admission, and rejected a mismatched context. The original snapshot manifest and original data tree remained unchanged. The qualification recorded zero embedding, retrieval, reranking, and generation calls; the private equivalence manifest is retained with the existing KDV-06C qualification evidence.
+
+| Arm | Derivative snapshot | Context configuration |
+| --- | --- | --- |
+| A — parent, C3 off | `snap_c6d000b0a60f33a794c30504c6312e73986f5ecaa3da0d52bc0fb4763eae4b8b` | `ctxcfg_63ac80de1eea6eb0c11e0a92719f86232e20ba389d648702fd58506ea3e5c5b8` |
+| B — child-only, C3 off | `snap_0938950dd2d06533e99538c55c958b432b84107b48300024929fa2875eac0f6b` | `ctxcfg_642e7cd3a2e8c3eb6ac13f91b7d43a3fa188cda1ef9dcb83c62429e39fd20402` |
+| C — child-only, C3 on | `snap_cd225ce60f7208bdf5582f8169e9a5b1e4f52b286e63aea731eeeecc2377e4ae` | `ctxcfg_5aab3bf4b7a83fbe2f16a99d89f3edd431b844a42ee4d82c482ae2a5c6affba8` |
+
+The new provider-free lifecycle regression passes (`pytest -q tests/unit/app/test_slice16b_integrity_rework.py -k context_republication`: 1 passed, 30 deselected). The full focused file reports 29 passed and two failures (`test_f7_failure_recovery_holds_corpus_lease` and `test_f12_pipeline_supersession_isolation`); both signatures were reproduced against the immediate predecessor. The six related workspace suites report 83 passed and four failures, all four in `test_workspace_turn_ownership`; the same failure identities and signatures were reproduced against the predecessor with equivalent tokenizer prerequisites. Ruff lint and `git diff --check` pass. Full-file Ruff format checking still reports pre-existing formatting differences outside this correction. No live generation was resumed.
+
 ## KDV-06C proposed matched answer qualification
 
 Use these arms through the existing snapshot-bound query and workspace conversation path.

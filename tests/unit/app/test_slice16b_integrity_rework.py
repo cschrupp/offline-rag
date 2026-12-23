@@ -14,20 +14,35 @@ import pytest
 from fastapi.testclient import TestClient
 
 from offline_rag.api.app import create_app
+from offline_rag.app.conversation.turn import (
+    prepare_conversation_turn,
+    validate_conversation_request,
+)
 from offline_rag.app.errors import AppError, ErrorCode
 from offline_rag.app.leases import CorpusMutationLease
-from offline_rag.app.publication import current_pointer_path
+from offline_rag.app.publication import current_pointer_path, snapshot_manifest_path
 from offline_rag.app.query import run_workspace_query
 from offline_rag.app.query_binding import build_snapshot_query_binding
 from offline_rag.app.runtime import ApplicationRuntime, ResourceFactories
-from offline_rag.app.snapshot import PublishedPointer
+from offline_rag.app.snapshot import (
+    PublishedPointer,
+    compute_snapshot_id,
+)
+from offline_rag.app.workspace.leases import WorkspaceMutationLease
+from offline_rag.app.workspace.lifecycle import WorkspaceLifecycleService
 from offline_rag.app.workspace.models import ManagedOperationStatus
 from offline_rag.app.workspace.mutation_ops import ManagedOperationStore
 from offline_rag.app.workspace.publication_journal import NonEmptyPublicationCoordinator
 from offline_rag.app.workspace.store import WorkspaceStore
 from offline_rag.app.workspace.sync_journal import SyncMutationCoordinator
+from offline_rag.chunking.tokenize import TiktokenTokenCounter
 from offline_rag.config import load_settings
 from offline_rag.config.models import AppSettings
+from offline_rag.context.config_hash import (
+    build_context_config_hash,
+    build_context_semantic_payload,
+)
+from offline_rag.core.ids import context_config_hash
 from offline_rag.dense.embedder import FakeEmbedder
 from offline_rag.dense.qdrant_local import QdrantLocalBackend
 from offline_rag.dense.retrieve import DenseRetriever
@@ -210,6 +225,207 @@ def test_f8_exact_retry_with_historical_revision(tmp_path: Path) -> None:
         )
         assert retry.status_code == 202
         assert retry.json()["operation_id"] == op_id
+
+
+def test_context_republication_reuses_snapshot_artifacts_and_keeps_binding_strict(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import offline_rag.app.workspace.lifecycle as lifecycle_module
+
+    with _client(tmp_path / "historical") as (client, runtime):
+        wid = _create(client, "context-republish")["workspace_id"]
+        added = client.post(
+            f"/v1/workspaces/{wid}/sources",
+            headers={"Idempotency-Key": "context-source", "If-Match": '"1"'},
+            files={"files": ("manual.txt", b"valve torque evidence\n", "text/plain")},
+        )
+        assert added.status_code == 202, added.text
+        assert _wait(client, added.json()["operation_id"])["status"] == "succeeded"
+
+        store = WorkspaceStore(runtime.settings)
+        original_record = store.get(wid)
+        original_snapshot = runtime.publication.resolve_snapshot(
+            original_record.backing_corpus_name, original_record.current_snapshot_id
+        )
+        original_identity = original_snapshot.identity
+        original_snapshot_path = snapshot_manifest_path(
+            runtime.settings.paths.corpora,
+            original_record.backing_corpus_name,
+            original_snapshot.snapshot_id,
+        )
+        original_manifest_bytes = original_snapshot_path.read_bytes()
+
+        # Build a faithful pre-TBIND context identity while keeping every
+        # corpus, chunk, dense-index, lexical-index and retrieval contract fixed.
+        counter = TiktokenTokenCounter(
+            encoding=runtime.settings.chunking.tokenizer.encoding,
+            artifacts_path=runtime.settings.paths.tokenizer_artifacts,
+        )
+        old_context_payload = build_context_semantic_payload(
+            runtime.settings, token_counter=counter
+        )
+        old_context_payload.pop("table_parent_binding_contract")
+        old_context_hash = context_config_hash(old_context_payload)
+        stale_identity = original_identity.model_copy(
+            update={"context_config_hash": old_context_hash}
+        )
+        stale_snapshot_id = compute_snapshot_id(stale_identity)
+        runtime.publication.publish(
+            original_record.backing_corpus_name,
+            stale_identity,
+            require_current_config_match=False,
+        )
+        with WorkspaceMutationLease(runtime.settings, wid) as lease:
+            stale_record = store.get(wid)
+            stale_record = stale_record.model_copy(
+                update={
+                    "revision": stale_record.revision + 1,
+                    "current_snapshot_id": stale_snapshot_id,
+                    "updated_at": stale_record.updated_at,
+                }
+            )
+            store.save(stale_record, lease=lease)
+
+        source_ids = [
+            source.source_id for source in stale_record.sources if source.active
+        ]
+        validated = validate_conversation_request(
+            "What does the manual say about valve torque?", []
+        )
+        with pytest.raises(AppError) as stale_error:
+            prepare_conversation_turn(
+                runtime,
+                workspace_id=wid,
+                validated=validated,
+                source_ids=source_ids,
+            )
+        assert stale_error.value.code is ErrorCode.CORPUS_NOT_READY
+        assert stale_error.value.details["reason"] == "context_config_stale"
+
+        def ingestion_is_forbidden(*_args, **_kwargs):
+            raise AssertionError("context-only republication must not run ingestion")
+
+        monkeypatch.setattr(
+            lifecycle_module, "run_product_replace_ingest", ingestion_is_forbidden
+        )
+        historical_data = runtime.settings.paths.workspaces.parent
+        source_projection = [
+            source.model_dump(mode="json") for source in stale_record.sources
+        ]
+        expected_upstream_bindings = original_identity.model_dump(mode="json")
+        expected_upstream_bindings.pop("context_config_hash")
+
+    # Each arm receives an isolated copy of the same frozen scientific corpus.
+    # Context configuration is the only permitted identity difference.
+    snapshot_ids: set[str] = set()
+    for arm, strategy, complementary in (
+        ("A", "parent", False),
+        ("B", "child-only", False),
+        ("C", "child-only", True),
+    ):
+        arm_root = tmp_path / f"arm-{arm}"
+        settings = _settings(arm_root)
+        shutil.copytree(
+            historical_data,
+            settings.paths.workspaces.parent,
+            dirs_exist_ok=True,
+        )
+        settings.context.strategy = strategy
+        settings.retrieval_quality.complementary_evidence_enabled = complementary
+        runtime = _runtime(settings)
+
+        with TestClient(create_app(runtime=runtime)):
+            lifecycle = WorkspaceLifecycleService(runtime)
+            current = WorkspaceStore(settings).get(wid)
+            assert current.current_snapshot_id == stale_snapshot_id
+            assert [source.model_dump(mode="json") for source in current.sources] == (
+                source_projection
+            )
+
+            idempotency_key = f"context-arm-{arm}"
+            operation = lifecycle.republish_context_binding(
+                wid,
+                expected_revision=current.revision,
+                idempotency_key=idempotency_key,
+            )
+            assert operation.status is ManagedOperationStatus.SUCCEEDED
+            assert operation.result is not None
+            snapshot_id = operation.result.snapshot_id
+            assert snapshot_id is not None
+            snapshot_ids.add(snapshot_id)
+            replay = lifecycle.republish_context_binding(
+                wid,
+                expected_revision=current.revision,
+                idempotency_key=idempotency_key,
+            )
+            assert replay.operation_id == operation.operation_id
+            assert replay.result is not None
+            assert replay.result.snapshot_id == snapshot_id
+
+            after = WorkspaceStore(settings).get(wid)
+            assert after.current_snapshot_id == snapshot_id
+            bound = runtime.publication.resolve_snapshot(
+                after.backing_corpus_name, snapshot_id
+            )
+            bindings = bound.identity.model_dump(mode="json")
+            context_hash = bindings.pop("context_config_hash")
+            assert bindings == expected_upstream_bindings
+            assert context_hash == build_context_config_hash(
+                settings,
+                token_counter=TiktokenTokenCounter(
+                    encoding=settings.chunking.tokenizer.encoding,
+                    artifacts_path=settings.paths.tokenizer_artifacts,
+                ),
+            )
+            assert context_hash != old_context_hash
+
+            # Exercise the canonical pre-generation admission path. This
+            # resolves source scope and the strict snapshot binding without
+            # invoking the generator or retrieval stack.
+            prepared = prepare_conversation_turn(
+                runtime,
+                workspace_id=wid,
+                validated=validate_conversation_request(
+                    "What does the manual say about valve torque?", []
+                ),
+                source_ids=[
+                    source.source_id for source in after.sources if source.active
+                ],
+            )
+            assert prepared.snapshot.snapshot_id == snapshot_id
+            assert set(prepared.source_scope.document_ids) == prepared.document_scope
+
+            # The original historical snapshot remains byte-for-byte intact.
+            assert (
+                snapshot_manifest_path(
+                    settings.paths.corpora,
+                    after.backing_corpus_name,
+                    original_snapshot.snapshot_id,
+                ).read_bytes()
+                == original_manifest_bytes
+            )
+
+            # A changed arm configuration cannot admit this arm's snapshot.
+            settings.context.strategy = (
+                "child-only" if strategy == "parent" else "parent"
+            )
+            with pytest.raises(AppError) as mismatch:
+                prepare_conversation_turn(
+                    runtime,
+                    workspace_id=wid,
+                    validated=validate_conversation_request(
+                        "What does the manual say about valve torque?", []
+                    ),
+                    source_ids=[
+                        source.source_id for source in after.sources if source.active
+                    ],
+                )
+            assert mismatch.value.code is ErrorCode.CORPUS_NOT_READY
+            assert mismatch.value.details["reason"] == "context_config_stale"
+
+    assert len(snapshot_ids) == 3
+    assert original_snapshot_path.read_bytes() == original_manifest_bytes
 
 
 # ---------------------------------------------------------------------------

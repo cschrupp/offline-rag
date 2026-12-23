@@ -246,7 +246,28 @@ class ProductPublicationRegistry:
                 details=SafeErrorDetails(reason="lexical_index_invalid"),
             )
 
-    def _assert_current_config_matches(self, identity: CanonicalSnapshotManifest) -> None:
+    def _assert_current_config_matches(
+        self, identity: CanonicalSnapshotManifest
+    ) -> None:
+        self._assert_current_upstream_config_matches(identity)
+        settings = self.settings
+        counter = TiktokenTokenCounter(
+            encoding=settings.chunking.tokenizer.encoding,
+            artifacts_path=settings.paths.tokenizer_artifacts,
+        )
+        if (
+            build_context_config_hash(settings, token_counter=counter)
+            != identity.context_config_hash
+        ):
+            raise AppError(
+                ErrorCode.CORPUS_NOT_READY,
+                details=SafeErrorDetails(reason="context_config_stale"),
+            )
+
+    def _assert_current_upstream_config_matches(
+        self, identity: CanonicalSnapshotManifest
+    ) -> None:
+        """Require unchanged source, embedding, index and ranking semantics."""
         settings = self.settings
         if build_embedding_config_hash(settings) != identity.embedding_config_hash:
             raise AppError(
@@ -273,15 +294,27 @@ class ProductPublicationRegistry:
                 ErrorCode.CORPUS_NOT_READY,
                 details=SafeErrorDetails(reason="reranker_config_stale"),
             )
+
+    def prepare_context_republication_identity(
+        self, identity: CanonicalSnapshotManifest
+    ) -> CanonicalSnapshotManifest:
+        """Create a new canonical binding for changed assembly semantics only.
+
+        The supplied manifest must already name the caller's bound snapshot.
+        Its immutable source, chunk and retrieval artifact bindings are
+        revalidated and must match the effective non-context runtime settings.
+        The returned manifest changes only ``context_config_hash``; callers
+        still publish it through :meth:`publish`, which applies full validation.
+        """
+        self.validate_grounded_identity(identity, require_current_config_match=False)
+        self._assert_current_upstream_config_matches(identity)
+        settings = self.settings
         counter = TiktokenTokenCounter(
             encoding=settings.chunking.tokenizer.encoding,
             artifacts_path=settings.paths.tokenizer_artifacts,
         )
-        if build_context_config_hash(settings, token_counter=counter) != identity.context_config_hash:
-            raise AppError(
-                ErrorCode.CORPUS_NOT_READY,
-                details=SafeErrorDetails(reason="context_config_stale"),
-            )
+        context_hash = build_context_config_hash(settings, token_counter=counter)
+        return identity.model_copy(update={"context_config_hash": context_hash})
 
     def publish(
         self,
