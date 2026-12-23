@@ -413,6 +413,10 @@ class ProductTraceDiagnosticSummary(BaseModel):
     finish_reason: str | None = Field(default=None, max_length=80)
     validation_failure_detail: str | None = Field(default=None, max_length=80)
     abstention_reason: str | None = Field(default=None, max_length=80)
+    response_canonicalization_applied: bool = False
+    response_canonicalization_operation: (
+        Literal["insert_null_abstention_reason_for_answered_response_v1"] | None
+    ) = None
     evidence_unit_ids: list[str] = Field(default_factory=list, max_length=256)
     evidence_document_ids: list[str] = Field(default_factory=list, max_length=256)
     candidate_chunk_ids: list[str] = Field(default_factory=list, max_length=256)

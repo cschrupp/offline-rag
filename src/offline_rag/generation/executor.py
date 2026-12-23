@@ -1158,6 +1158,8 @@ class GroundedGenerationExecutor:
                         "generation_attempts": generation_call.attempts,
                         "recovered_after_local_runner_reset": generation_call.retry_attempted,
                         "validation_failure_detail": parsed.failure_detail,
+                        "response_canonicalization_applied": parsed.canonicalization_applied,
+                        "response_canonicalization_operation": parsed.canonicalization_operation,
                         "stage_latency_ms": self._diagnostic_stage_timings(
                             provenance,
                             prompt_ms=prompt_ms,
@@ -1205,6 +1207,8 @@ class GroundedGenerationExecutor:
                         "generation_attempts": generation_call.attempts,
                         "recovered_after_local_runner_reset": generation_call.retry_attempted,
                         "abstention_reason": reason,
+                        "response_canonicalization_applied": parsed.canonicalization_applied,
+                        "response_canonicalization_operation": parsed.canonicalization_operation,
                         "stage_latency_ms": self._diagnostic_stage_timings(
                             provenance,
                             prompt_ms=prompt_ms,
@@ -1280,6 +1284,8 @@ class GroundedGenerationExecutor:
                     **self._response_diagnostics(response),
                     "generation_attempts": generation_call.attempts,
                     "recovered_after_local_runner_reset": generation_call.retry_attempted,
+                    "response_canonicalization_applied": parsed.canonicalization_applied,
+                    "response_canonicalization_operation": parsed.canonicalization_operation,
                     "stage_latency_ms": self._diagnostic_stage_timings(
                         provenance,
                         prompt_ms=prompt_ms,
