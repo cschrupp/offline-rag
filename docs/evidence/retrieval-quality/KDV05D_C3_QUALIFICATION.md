@@ -39,13 +39,34 @@ The bounded correction adds context-only republication to the existing workspace
 
 Provider-free qualification used isolated copies of the pinned revision-10 data. All three derivative snapshots resolved the same 20 sources and 6,799 children and reused the original corpus, chunk-set, dense-index, and lexical-index identities. Each arm's snapshot differed from the original only in its context configuration identity, passed canonical conversation pre-generation admission, and rejected a mismatched context. The original snapshot manifest and original data tree remained unchanged. The qualification recorded zero embedding, retrieval, reranking, and generation calls; the private equivalence manifest is retained with the existing KDV-06C qualification evidence.
 
+That three-arm qualification was executed at candidate `5aea49ccda545ac0780bcdc5ba5fa3e847381f0d`. The later integrity successor changes only the already-matching-context managed-operation transition and adds qualification; it does not change derivative identity construction or publication. The original and three retained derivative manifests and current pointers were rechecked read-only, with their prior context identities and all non-context bindings matching the private manifest. They were not rebuilt or republished.
+
 | Arm | Derivative snapshot | Context configuration |
 | --- | --- | --- |
 | A — parent, C3 off | `snap_c6d000b0a60f33a794c30504c6312e73986f5ecaa3da0d52bc0fb4763eae4b8b` | `ctxcfg_63ac80de1eea6eb0c11e0a92719f86232e20ba389d648702fd58506ea3e5c5b8` |
 | B — child-only, C3 off | `snap_0938950dd2d06533e99538c55c958b432b84107b48300024929fa2875eac0f6b` | `ctxcfg_642e7cd3a2e8c3eb6ac13f91b7d43a3fa188cda1ef9dcb83c62429e39fd20402` |
 | C — child-only, C3 on | `snap_cd225ce60f7208bdf5582f8169e9a5b1e4f52b286e63aea731eeeecc2377e4ae` | `ctxcfg_5aab3bf4b7a83fbe2f16a99d89f3edd431b844a42ee4d82c482ae2a5c6affba8` |
 
-The new provider-free lifecycle regression passes (`pytest -q tests/unit/app/test_slice16b_integrity_rework.py -k context_republication`: 1 passed, 30 deselected). The full focused file reports 29 passed and two failures (`test_f7_failure_recovery_holds_corpus_lease` and `test_f12_pipeline_supersession_isolation`); both signatures were reproduced against the immediate predecessor. The six related workspace suites report 83 passed and four failures, all four in `test_workspace_turn_ownership`; the same failure identities and signatures were reproduced against the predecessor with equivalent tokenizer prerequisites. Ruff lint and `git diff --check` pass. Full-file Ruff format checking still reports pre-existing formatting differences outside this correction. No live generation was resumed.
+### Transactional integrity qualification
+
+IR-KDV06C-R1-01 required checking whether a supported competing publisher can interleave between the workspace pointer check and corpus lease acquisition. The workspace mutation lease is acquired first and is held for the whole operation, matching the established workspace-then-corpus order. Workspace-managed publication paths require that same workspace lease. The only legacy API writer calls `assert_legacy_ingest_allowed` before it can acquire a corpus lease or publish, and that guard rejects workspace-owned backing corpora. A new regression injects a legacy `POST /v1/ingest` attempt during identity preparation: it receives `409 workspace_conflict`, and no competing pointer is published. The supported write paths therefore cannot alter the publication during this interval; no additional lock or lock-order change was needed. The actual context publication still occurs under `CorpusMutationLease`.
+
+IR-KDV06C-R1-02 was qualified with six one-shot fault injections through the existing live exception handling and publication recovery path:
+
+| Injected boundary | Recovered state | Operation |
+| --- | --- | --- |
+| Intent recorded, before publication | A — original revision and pointer | Failed |
+| Derivative pointer written, before observation | A — original revision and pointer | Failed |
+| Publication observed, before workspace commit | A — original revision and pointer | Failed |
+| Workspace record written, before journal phase update | B — advanced revision and derivative pointer | Succeeded |
+| Journal committed, before operation success | B — advanced revision and derivative pointer | Succeeded |
+| Operation succeeded, before journal removal | B — advanced revision and derivative pointer | Succeeded |
+
+Every injected case converged to matching workspace and corpus pointers, preserved the original immutable snapshot manifest and source history, removed the journal fence, and returned `clean` on repeated recovery. Source-version lists remained identical. The test forbids ingestion during all cases; the lifecycle path does not invoke retrieval, embedding, reranking, or generation. The pre-existing workspace corpus ownership regression was supplemented with the preparation-window attempt above.
+
+Additional negative controls cover stale workspace revision, changed upstream embedding configuration, already-matching context, exact idempotent replay, B-versus-C complementary-evidence context mismatch, and rejection of an enrolled inspection companion when rebinding is unsupported. The already-matching case exposed and corrected a state-machine defect: the operation now advances through `RUNNING` before `SUCCEEDED`, without creating another snapshot or advancing the workspace revision.
+
+Targeted qualification (`pytest -q tests/unit/app/test_slice16b_integrity_rework.py -k 'context_republication or context_republication_faults'`) reports 11 passed, 30 deselected. The full integrity-rework file reports 39 passed and two failures (`test_f7_failure_recovery_holds_corpus_lease`, `test_f12_pipeline_supersession_isolation`), matching the predecessor failures. Six related workspace suites report 83 passed and four failures in `test_workspace_turn_ownership`; those four identities and signatures also match the predecessor under equivalent tokenizer prerequisites. Ruff lint and `git diff --check` pass. Full-file Ruff format checking still reports pre-existing formatting differences outside this correction. No live generation was resumed.
 
 ## KDV-06C proposed matched answer qualification
 

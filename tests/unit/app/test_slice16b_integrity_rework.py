@@ -32,7 +32,10 @@ from offline_rag.app.workspace.leases import WorkspaceMutationLease
 from offline_rag.app.workspace.lifecycle import WorkspaceLifecycleService
 from offline_rag.app.workspace.models import ManagedOperationStatus
 from offline_rag.app.workspace.mutation_ops import ManagedOperationStore
-from offline_rag.app.workspace.publication_journal import NonEmptyPublicationCoordinator
+from offline_rag.app.workspace.publication_journal import (
+    NonEmptyPublicationCoordinator,
+    NonEmptyPublicationPhase,
+)
 from offline_rag.app.workspace.store import WorkspaceStore
 from offline_rag.app.workspace.sync_journal import SyncMutationCoordinator
 from offline_rag.chunking.tokenize import TiktokenTokenCounter
@@ -319,6 +322,7 @@ def test_context_republication_reuses_snapshot_artifacts_and_keeps_binding_stric
     # Each arm receives an isolated copy of the same frozen scientific corpus.
     # Context configuration is the only permitted identity difference.
     snapshot_ids: set[str] = set()
+    context_hashes_by_arm: dict[str, str] = {}
     for arm, strategy, complementary in (
         ("A", "parent", False),
         ("B", "child-only", False),
@@ -379,6 +383,7 @@ def test_context_republication_reuses_snapshot_artifacts_and_keeps_binding_stric
                 ),
             )
             assert context_hash != old_context_hash
+            context_hashes_by_arm[arm] = context_hash
 
             # Exercise the canonical pre-generation admission path. This
             # resolves source scope and the strict snapshot binding without
@@ -424,8 +429,394 @@ def test_context_republication_reuses_snapshot_artifacts_and_keeps_binding_stric
             assert mismatch.value.code is ErrorCode.CORPUS_NOT_READY
             assert mismatch.value.details["reason"] == "context_config_stale"
 
+            # B and C keep child-only assembly and differ only in complementary
+            # evidence. Their context identities must still remain distinct.
+            if arm in {"B", "C"}:
+                settings.context.strategy = strategy
+                settings.retrieval_quality.complementary_evidence_enabled = (
+                    not complementary
+                )
+                with pytest.raises(AppError) as complementary_mismatch:
+                    prepare_conversation_turn(
+                        runtime,
+                        workspace_id=wid,
+                        validated=validate_conversation_request(
+                            "What does the manual say about valve torque?", []
+                        ),
+                        source_ids=[
+                            source.source_id
+                            for source in after.sources
+                            if source.active
+                        ],
+                    )
+                assert complementary_mismatch.value.code is ErrorCode.CORPUS_NOT_READY
+                assert (
+                    complementary_mismatch.value.details["reason"]
+                    == "context_config_stale"
+                )
+
     assert len(snapshot_ids) == 3
+    assert context_hashes_by_arm["B"] != context_hashes_by_arm["C"]
     assert original_snapshot_path.read_bytes() == original_manifest_bytes
+
+
+def test_context_republication_blocks_legacy_publisher_in_preparation_window(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    with _client(tmp_path) as (client, runtime):
+        wid = _create(client, "context-publisher-ownership")["workspace_id"]
+        added = client.post(
+            f"/v1/workspaces/{wid}/sources",
+            headers={"Idempotency-Key": "context-owner-source", "If-Match": '"1"'},
+            files={"files": ("manual.txt", b"valve torque evidence\n", "text/plain")},
+        )
+        assert added.status_code == 202, added.text
+        assert _wait(client, added.json()["operation_id"])["status"] == "succeeded"
+
+        store = WorkspaceStore(runtime.settings)
+        record = store.get(wid)
+        prior_snapshot_id = record.current_snapshot_id
+        runtime.settings.context.strategy = "child-only"
+        original_prepare = runtime.publication.prepare_context_republication_identity
+        attempted_legacy_publication: list[tuple[int, str]] = []
+
+        def attempt_legacy_publication(identity):
+            body, boundary = _legacy_ingest_body(
+                record.backing_corpus_name, "competitor.txt", b"competing source\n"
+            )
+            response = client.post(
+                "/v1/ingest",
+                content=body,
+                headers={"Content-Type": f"multipart/form-data; boundary={boundary}"},
+            )
+            attempted_legacy_publication.append(
+                (response.status_code, response.json()["error"]["code"])
+            )
+            return original_prepare(identity)
+
+        monkeypatch.setattr(
+            runtime.publication,
+            "prepare_context_republication_identity",
+            attempt_legacy_publication,
+        )
+        operation = WorkspaceLifecycleService(runtime).republish_context_binding(
+            wid,
+            expected_revision=record.revision,
+            idempotency_key="context-publish-after-rejected-competitor",
+        )
+
+        assert attempted_legacy_publication == [(409, "workspace_conflict")]
+        assert operation.status is ManagedOperationStatus.SUCCEEDED
+        after = store.get(wid)
+        assert after.current_snapshot_id == operation.result.snapshot_id
+        assert runtime.publication.published_snapshot_id(
+            record.backing_corpus_name
+        ) == (after.current_snapshot_id)
+        assert after.current_snapshot_id != prior_snapshot_id
+
+
+@pytest.mark.parametrize(
+    ("failure_point", "expected_state"),
+    [
+        ("after_intent", "A"),
+        ("after_pointer", "A"),
+        ("after_observation", "A"),
+        ("after_workspace_write", "B"),
+        ("after_journal_commit", "B"),
+        ("after_operation_success", "B"),
+    ],
+)
+def test_context_republication_faults_recover_to_one_legal_state(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    failure_point: str,
+    expected_state: str,
+) -> None:
+    import offline_rag.app.workspace.lifecycle as lifecycle_module
+
+    with _client(tmp_path) as (client, runtime):
+        wid = _create(client, f"context-fault-{failure_point}")["workspace_id"]
+        added = client.post(
+            f"/v1/workspaces/{wid}/sources",
+            headers={
+                "Idempotency-Key": f"context-source-{failure_point}",
+                "If-Match": '"1"',
+            },
+            files={"files": ("manual.txt", b"valve torque evidence\n", "text/plain")},
+        )
+        assert added.status_code == 202, added.text
+        assert _wait(client, added.json()["operation_id"])["status"] == "succeeded"
+
+        store = WorkspaceStore(runtime.settings)
+        before = store.get(wid)
+        assert before.current_snapshot_id is not None
+        prior_snapshot_id = before.current_snapshot_id
+        corpus_name = before.backing_corpus_name
+        original_manifest = snapshot_manifest_path(
+            runtime.settings.paths.corpora, corpus_name, prior_snapshot_id
+        ).read_bytes()
+        history_root = runtime.settings.paths.workspaces / wid / "history" / "sources"
+        history_before = {
+            path.relative_to(history_root): path.read_bytes()
+            for path in history_root.rglob("*")
+            if path.is_file()
+        }
+        runtime.settings.context.strategy = "child-only"
+        lifecycle = WorkspaceLifecycleService(runtime)
+        injected = {"done": False}
+
+        def ingestion_is_forbidden(*_args, **_kwargs):
+            raise AssertionError("context-only recovery must not run ingestion")
+
+        monkeypatch.setattr(
+            lifecycle_module, "run_product_replace_ingest", ingestion_is_forbidden
+        )
+
+        def fail_once() -> None:
+            assert not injected["done"]
+            injected["done"] = True
+            raise RuntimeError(f"injected context-republication fault: {failure_point}")
+
+        if failure_point == "after_intent":
+            original_begin = lifecycle.publication.begin
+
+            def begin_then_fail(*args, **kwargs):
+                original_begin(*args, **kwargs)
+                fail_once()
+
+            monkeypatch.setattr(lifecycle.publication, "begin", begin_then_fail)
+        elif failure_point == "after_pointer":
+            original_publish = runtime.publication.publish
+
+            def publish_then_fail(*args, **kwargs):
+                original_publish(*args, **kwargs)
+                fail_once()
+
+            monkeypatch.setattr(runtime.publication, "publish", publish_then_fail)
+        elif failure_point == "after_observation":
+
+            def fail_before_workspace_commit(*_args, **_kwargs):
+                fail_once()
+
+            monkeypatch.setattr(
+                lifecycle.publication,
+                "commit_workspace",
+                fail_before_workspace_commit,
+            )
+        elif failure_point == "after_workspace_write":
+            original_save_journal = lifecycle.publication._save_journal
+
+            def save_journal_then_fail(journal):
+                if (
+                    journal.phase is NonEmptyPublicationPhase.WORKSPACE_COMMITTED
+                    and not injected["done"]
+                ):
+                    fail_once()
+                return original_save_journal(journal)
+
+            monkeypatch.setattr(
+                lifecycle.publication, "_save_journal", save_journal_then_fail
+            )
+        elif failure_point == "after_journal_commit":
+            original_update_status = ManagedOperationStore.update_status
+
+            def update_status_then_fail(
+                operations, workspace_id, operation_id, status, **kwargs
+            ):
+                if status is ManagedOperationStatus.SUCCEEDED and not injected["done"]:
+                    fail_once()
+                return original_update_status(
+                    operations, workspace_id, operation_id, status, **kwargs
+                )
+
+            monkeypatch.setattr(
+                ManagedOperationStore, "update_status", update_status_then_fail
+            )
+        elif failure_point == "after_operation_success":
+            original_drop_journal = lifecycle.publication.drop_journal
+
+            def drop_journal_then_fail(*args, **kwargs):
+                if not injected["done"]:
+                    fail_once()
+                return original_drop_journal(*args, **kwargs)
+
+            monkeypatch.setattr(
+                lifecycle.publication, "drop_journal", drop_journal_then_fail
+            )
+        else:
+            raise AssertionError(f"unknown fault point: {failure_point}")
+
+        with pytest.raises(AppError):
+            lifecycle.republish_context_binding(
+                wid,
+                expected_revision=before.revision,
+                idempotency_key=f"context-republish-{failure_point}",
+            )
+        assert injected["done"]
+
+        after = store.get(wid)
+        operation = lifecycle.operations.find_by_idempotency(
+            wid, f"context-republish-{failure_point}"
+        )
+        assert operation is not None
+        assert runtime.publication.published_snapshot_id(corpus_name) == (
+            after.current_snapshot_id
+        )
+        assert lifecycle.publication.load_journal(wid) is None
+        assert (
+            snapshot_manifest_path(
+                runtime.settings.paths.corpora, corpus_name, prior_snapshot_id
+            ).read_bytes()
+            == original_manifest
+        )
+        assert after.sources == before.sources
+        history_after = {
+            path.relative_to(history_root): path.read_bytes()
+            for path in history_root.rglob("*")
+            if path.is_file()
+        }
+        assert history_after == history_before
+
+        if expected_state == "A":
+            assert after.revision == before.revision
+            assert after.current_snapshot_id == prior_snapshot_id
+            assert operation.status is ManagedOperationStatus.FAILED
+        else:
+            assert after.revision == before.revision + 1
+            assert after.current_snapshot_id is not None
+            assert after.current_snapshot_id != prior_snapshot_id
+            assert operation.status is ManagedOperationStatus.SUCCEEDED
+            assert operation.result is not None
+            assert operation.result.snapshot_id == after.current_snapshot_id
+
+        with WorkspaceMutationLease(runtime.settings, wid) as lease:
+            assert lifecycle.publication.recover(wid, lease=lease) == "clean"
+            assert lifecycle.publication.recover(wid, lease=lease) == "clean"
+
+
+def test_context_republication_negative_controls(
+    tmp_path: Path,
+) -> None:
+    with _client(tmp_path) as (client, runtime):
+        wid = _create(client, "context-negative-controls")["workspace_id"]
+        added = client.post(
+            f"/v1/workspaces/{wid}/sources",
+            headers={"Idempotency-Key": "context-negative-source", "If-Match": '"1"'},
+            files={"files": ("manual.txt", b"valve torque evidence\n", "text/plain")},
+        )
+        assert added.status_code == 202, added.text
+        assert _wait(client, added.json()["operation_id"])["status"] == "succeeded"
+
+        store = WorkspaceStore(runtime.settings)
+        original = store.get(wid)
+        original_snapshot_id = original.current_snapshot_id
+        lifecycle = WorkspaceLifecycleService(runtime)
+
+        with pytest.raises(AppError) as stale_revision:
+            lifecycle.republish_context_binding(
+                wid,
+                expected_revision=original.revision + 1,
+                idempotency_key="context-stale-revision",
+            )
+        assert stale_revision.value.details["reason"] == "revision_conflict"
+        assert runtime.publication.published_snapshot_id(
+            original.backing_corpus_name
+        ) == (original_snapshot_id)
+
+        runtime.settings.context.strategy = "child-only"
+        runtime.settings.indexing.embedding.revision = "changed-upstream-test-revision"
+        with pytest.raises(AppError) as upstream_mismatch:
+            lifecycle.republish_context_binding(
+                wid,
+                expected_revision=original.revision,
+                idempotency_key="context-upstream-mismatch",
+            )
+        assert upstream_mismatch.value.details["reason"] == "embedding_config_stale"
+        assert runtime.publication.published_snapshot_id(
+            original.backing_corpus_name
+        ) == (original_snapshot_id)
+        assert store.get(wid).current_snapshot_id == original_snapshot_id
+
+
+def test_context_republication_matching_context_is_idempotent(
+    tmp_path: Path,
+) -> None:
+    with _client(tmp_path) as (client, runtime):
+        wid = _create(client, "context-already-matching")["workspace_id"]
+        added = client.post(
+            f"/v1/workspaces/{wid}/sources",
+            headers={"Idempotency-Key": "context-matching-source", "If-Match": '"1"'},
+            files={"files": ("manual.txt", b"valve torque evidence\n", "text/plain")},
+        )
+        assert added.status_code == 202, added.text
+        assert _wait(client, added.json()["operation_id"])["status"] == "succeeded"
+
+        before = WorkspaceStore(runtime.settings).get(wid)
+        lifecycle = WorkspaceLifecycleService(runtime)
+        first = lifecycle.republish_context_binding(
+            wid,
+            expected_revision=before.revision,
+            idempotency_key="context-no-change",
+        )
+        replay = lifecycle.republish_context_binding(
+            wid,
+            expected_revision=before.revision,
+            idempotency_key="context-no-change",
+        )
+        after = WorkspaceStore(runtime.settings).get(wid)
+
+        assert first.status is ManagedOperationStatus.SUCCEEDED
+        assert first.result is not None
+        assert first.result.snapshot_id == before.current_snapshot_id
+        assert replay.operation_id == first.operation_id
+        assert replay.result is not None
+        assert replay.result.snapshot_id == before.current_snapshot_id
+        assert after.revision == before.revision
+        assert after.current_snapshot_id == before.current_snapshot_id
+
+
+def test_context_republication_rejects_unbound_inspection_companion(
+    tmp_path: Path,
+) -> None:
+    with _client(tmp_path) as (client, runtime):
+        wid = _create(client, "context-inspection-companion")["workspace_id"]
+        added = client.post(
+            f"/v1/workspaces/{wid}/sources",
+            headers={"Idempotency-Key": "context-companion-source", "If-Match": '"1"'},
+            files={"files": ("manual.txt", b"valve torque evidence\n", "text/plain")},
+        )
+        assert added.status_code == 202, added.text
+        assert _wait(client, added.json()["operation_id"])["status"] == "succeeded"
+
+        store = WorkspaceStore(runtime.settings)
+        before = store.get(wid)
+        assert before.current_snapshot_id is not None
+        with WorkspaceMutationLease(runtime.settings, wid) as lease:
+            store.save(
+                before.model_copy(
+                    update={
+                        "inspection_companion_id": "inspection_test_companion",
+                        "inspection_companion_snapshot_id": before.current_snapshot_id,
+                    }
+                ),
+                lease=lease,
+            )
+        runtime.settings.context.strategy = "child-only"
+        with pytest.raises(AppError) as unsupported:
+            WorkspaceLifecycleService(runtime).republish_context_binding(
+                wid,
+                expected_revision=before.revision,
+                idempotency_key="context-companion-rejected",
+            )
+
+        assert (
+            unsupported.value.details["reason"]
+            == "context_republish_companion_rebinding_required"
+        )
+        assert runtime.publication.published_snapshot_id(
+            before.backing_corpus_name
+        ) == (before.current_snapshot_id)
 
 
 # ---------------------------------------------------------------------------
@@ -490,7 +881,9 @@ def test_f9_source_rename_replay_after_replace(tmp_path: Path) -> None:
         )
         assert _wait(client, add.json()["operation_id"])["status"] == "succeeded"
         ws = client.get(f"/v1/workspaces/{wid}").json()
-        sid = client.get(f"/v1/workspaces/{wid}/sources").json()["sources"][0]["source_id"]
+        sid = client.get(f"/v1/workspaces/{wid}/sources").json()["sources"][0][
+            "source_id"
+        ]
         rename = client.patch(
             f"/v1/workspaces/{wid}/sources/{sid}",
             json={"display_name": "renamed.txt"},
@@ -720,7 +1113,9 @@ def test_f13_patch_crash_before_workspace_write(tmp_path: Path) -> None:
         runtime.shutdown()
 
 
-def test_f13_patch_crash_after_workspace_before_journal_committed(tmp_path: Path) -> None:
+def test_f13_patch_crash_after_workspace_before_journal_committed(
+    tmp_path: Path,
+) -> None:
     """Torn window: workspace.json landed; journal still INTENT (no mark_committed)."""
     settings = _settings(tmp_path)
     runtime = _runtime(settings)
@@ -794,7 +1189,9 @@ def test_f13_delete_crash_before_workspace_write(tmp_path: Path) -> None:
 
         out = recover_workspace_transactions(settings)
         assert any(item[1] == "A" for item in out["sync_mutations"])
-        assert ops.get(wid, op.operation_id).status is ManagedOperationStatus.INTERRUPTED
+        assert (
+            ops.get(wid, op.operation_id).status is ManagedOperationStatus.INTERRUPTED
+        )
         assert store.get(wid).revision == prior_rev
         assert store.get(wid).status.value == "empty"
     finally:
@@ -869,7 +1266,9 @@ def test_f13_source_patch_three_crash_points(tmp_path: Path) -> None:
             files={"files": ("a.txt", b"src patch pumps\n", "text/plain")},
         )
         assert _wait(client, add.json()["operation_id"])["status"] == "succeeded"
-        sid = client.get(f"/v1/workspaces/{wid}/sources").json()["sources"][0]["source_id"]
+        sid = client.get(f"/v1/workspaces/{wid}/sources").json()["sources"][0][
+            "source_id"
+        ]
         settings = runtime.settings
         from offline_rag.app.workspace.leases import WorkspaceMutationLease
         from offline_rag.app.workspace.lifecycle import recover_workspace_transactions
@@ -879,7 +1278,9 @@ def test_f13_source_patch_three_crash_points(tmp_path: Path) -> None:
         )
         out = recover_workspace_transactions(settings)
         assert any(item[1] == "A" for item in out["sync_mutations"])
-        assert ops.get(wid, op_a.operation_id).status is ManagedOperationStatus.INTERRUPTED
+        assert (
+            ops.get(wid, op_a.operation_id).status is ManagedOperationStatus.INTERRUPTED
+        )
         assert store.get(wid).revision == prior
 
         op_b, prepared, result, sync, store, ops, _ = _f13_prepare_source_patch(
@@ -926,9 +1327,7 @@ def test_f7_failure_recovery_holds_corpus_lease(tmp_path: Path) -> None:
             entered.set()
             assert corpus_lease is not None and corpus_lease.held
             assert release.wait(timeout=10)
-            return original(
-                self, workspace_id, lease=lease, corpus_lease=corpus_lease
-            )
+            return original(self, workspace_id, lease=lease, corpus_lease=corpus_lease)
 
         NonEmptyPublicationCoordinator.recover = gated  # type: ignore[method-assign]
         original_commit = NonEmptyPublicationCoordinator.commit_workspace
@@ -970,15 +1369,21 @@ def test_f7_failure_recovery_holds_corpus_lease(tmp_path: Path) -> None:
 # ---------------------------------------------------------------------------
 
 
-def _legacy_ingest_body(corpus: str, filename: str, content: bytes) -> tuple[bytes, str]:
+def _legacy_ingest_body(
+    corpus: str, filename: str, content: bytes
+) -> tuple[bytes, str]:
     boundary = "----own"
     body = (
-        f"--{boundary}\r\n"
-        f'Content-Disposition: form-data; name="corpus"\r\n\r\n{corpus}\r\n'
-        f"--{boundary}\r\n"
-        f'Content-Disposition: form-data; name="files"; filename="{filename}"\r\n'
-        f"Content-Type: text/plain\r\n\r\n"
-    ).encode() + content + f"\r\n--{boundary}--\r\n".encode()
+        (
+            f"--{boundary}\r\n"
+            f'Content-Disposition: form-data; name="corpus"\r\n\r\n{corpus}\r\n'
+            f"--{boundary}\r\n"
+            f'Content-Disposition: form-data; name="files"; filename="{filename}"\r\n'
+            f"Content-Type: text/plain\r\n\r\n"
+        ).encode()
+        + content
+        + f"\r\n--{boundary}--\r\n".encode()
+    )
     return body, boundary
 
 
@@ -1004,7 +1409,9 @@ def test_workspace_owned_corpus_blocks_legacy_ingest(tmp_path: Path) -> None:
         assert legacy.status_code == 409, legacy.text
         assert legacy.json()["error"]["code"] == "workspace_conflict"
         assert _product_current(runtime.settings, corpus) == snap
-        ok_body, boundary = _legacy_ingest_body("manuals", "y.txt", b"standalone pumps\n")
+        ok_body, boundary = _legacy_ingest_body(
+            "manuals", "y.txt", b"standalone pumps\n"
+        )
         ok = client.post(
             "/v1/ingest",
             content=ok_body,
@@ -1183,7 +1590,9 @@ def test_f15_recovery_nonfinal_remove_result(tmp_path: Path) -> None:
         )
         assert _wait(client, add.json()["operation_id"])["status"] == "succeeded"
         sources = client.get(f"/v1/workspaces/{wid}/sources").json()["sources"]
-        remove_id = next(s["source_id"] for s in sources if s["display_name"] == "one.txt")
+        remove_id = next(
+            s["source_id"] for s in sources if s["display_name"] == "one.txt"
+        )
         removed_version = next(
             s["version"] for s in sources if s["source_id"] == remove_id
         )
@@ -1375,9 +1784,7 @@ def test_f12_pipeline_supersession_isolation(tmp_path: Path) -> None:
                 chunk_set_id=binding.chunk_set_id,
             )
             dense_docs = {c.document_id for c in dens.candidates}
-            dense_text = " ".join(
-                getattr(c, "text", "") or "" for c in dens.candidates
-            )
+            dense_text = " ".join(getattr(c, "text", "") or "" for c in dens.candidates)
             assert old_doc not in dense_docs
             assert OLD_MARKER not in dense_text
 
@@ -1519,7 +1926,9 @@ def test_f17_source_patch_reconciles_after_post_write_apperror(tmp_path: Path) -
             files={"files": ("a.txt", b"f17 src pumps\n", "text/plain")},
         )
         assert _wait(client, add.json()["operation_id"])["status"] == "succeeded"
-        sid = client.get(f"/v1/workspaces/{wid}/sources").json()["sources"][0]["source_id"]
+        sid = client.get(f"/v1/workspaces/{wid}/sources").json()["sources"][0][
+            "source_id"
+        ]
         rev = client.get(f"/v1/workspaces/{wid}").json()["revision"]
         life = runtime.workspace_lifecycle
         original = type(life.sync_mutations).mark_workspace_committed
@@ -1674,9 +2083,7 @@ def _wait_startup_trap(
     timeout: float = 30.0,
 ) -> Path:
     """Wait until the worker hit the SUCCEEDED crash with journal retained."""
-    journal = (
-        settings.paths.workspaces / workspace_id / "journal" / journal_name
-    )
+    journal = settings.paths.workspaces / workspace_id / "journal" / journal_name
     deadline = time.time() + timeout
     while time.time() < deadline:
         if crash["hit"] and journal.is_file():
@@ -1791,7 +2198,9 @@ def test_f18_startup_recovery_nonfinal_remove_result(tmp_path: Path) -> None:
         )
         assert _wait(client, add.json()["operation_id"])["status"] == "succeeded"
         sources = client.get(f"/v1/workspaces/{wid}/sources").json()["sources"]
-        remove_id = next(s["source_id"] for s in sources if s["display_name"] == "one.txt")
+        remove_id = next(
+            s["source_id"] for s in sources if s["display_name"] == "one.txt"
+        )
         removed_version = next(
             s["version"] for s in sources if s["source_id"] == remove_id
         )

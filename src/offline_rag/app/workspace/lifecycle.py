@@ -434,6 +434,13 @@ class WorkspaceLifecycleService:
 
                 candidate_snapshot_id = compute_snapshot_id(candidate_identity)
                 if candidate_snapshot_id == record.current_snapshot_id:
+                    self.operations.update_status(
+                        workspace_id,
+                        operation.operation_id,
+                        ManagedOperationStatus.RUNNING,
+                        progress_stage=OperationProgressStage.FINALIZING,
+                        lease=lease,
+                    )
                     result = ManagedOperationResult(
                         workspace_revision=record.revision,
                         workspace_status=record.status,
