@@ -50,6 +50,7 @@ class ExpandedContext:
     assembled_text: str = ""
     context_token_count: int = 0
     diagnostics: ContextAssemblyDiagnostics | None = None
+    excluded_complement_ids: list[str] = field(default_factory=list)
 
 
 class ContextExpander:
@@ -66,8 +67,26 @@ class ContextExpander:
         self.counter = counter
         self.context = context
 
-    def expand(self, anchors: list[RankedAnchor]) -> ExpandedContext:
+    def expand(
+        self,
+        anchors: list[RankedAnchor],
+        *,
+        complements: list[RankedAnchor] | None = None,
+    ) -> ExpandedContext:
         ordered = sorted(anchors, key=lambda item: (item.rank, item.chunk_id))
+        direct_count = len(ordered)
+        if complements is not None:
+            if self.context.strategy != "child-only":
+                raise ContextStructureError(
+                    "complementary evidence requires child-only context"
+                )
+            # Complement rank is source-local, independent of direct BGE rank.
+            seen = {anchor.chunk_id for anchor in ordered}
+            for candidate in complements:
+                if candidate.chunk_id not in seen:
+                    seen.add(candidate.chunk_id)
+                    ordered.append(candidate)
+        excluded_complements: list[str] = []
         diagnostics = ContextAssemblyDiagnostics(
             requested_anchor_k=int(self.context.anchor_k),
             actual_anchor_count=len(ordered),
@@ -92,7 +111,7 @@ class ContextExpander:
         structured_table_child_fallbacks = 0
         anchors_processed = 0
 
-        for anchor in ordered:
+        for position, anchor in enumerate(ordered):
             anchors_processed += 1
             child = self.store.get_child(anchor.chunk_id)
             strategy = self.context.strategy
@@ -141,6 +160,12 @@ class ContextExpander:
             structured_table_child_fallbacks += outcome.structured_table_child_fallbacks
             if outcome.clipping_occurred:
                 clipping_occurred = True
+            if (
+                position >= direct_count
+                and outcome.stop_reason == STOP_CHILD_WOULD_NOT_FIT
+            ):
+                excluded_complements.append(anchor.chunk_id)
+                continue
             if outcome.stop_reason is not None:
                 stop_reason = outcome.stop_reason
                 budget_exhausted = outcome.budget_exhausted
@@ -174,6 +199,7 @@ class ContextExpander:
             assembled_text=assembled,
             context_token_count=token_count,
             diagnostics=diagnostics,
+            excluded_complement_ids=excluded_complements,
         )
 
     def _assembled_so_far(self, units: list[EvidenceUnit]) -> str:

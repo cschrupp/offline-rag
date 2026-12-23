@@ -59,6 +59,7 @@ from offline_rag.generation.projection_v2 import (
     assign_public_citation_refs,
     project_plain_answer,
 )
+from offline_rag.hybrid.complementary import COMPLEMENTARY_EVIDENCE_CONTRACT
 
 MAX_QUESTION_CHARS = 8000
 
@@ -550,6 +551,7 @@ def _generation_attempt_observation(
         effective_reranker_config_hash=(
             None if context is None else context.reranker_config_hash
         ),
+        complementary_evidence=context_metadata.get("complementary_evidence"),
         assembled_evidence=evidence,
         context_latency_ms=event.context_latency_ms,
         rewrite_latency_ms=event.rewrite_latency_ms,
@@ -589,6 +591,11 @@ def _effective_retrieval_configuration(
         if quality.contextual_reranking_enabled
         else settings.reranker.input_construction
     )
+    complementary_policy = (
+        COMPLEMENTARY_EVIDENCE_CONTRACT
+        if quality.complementary_evidence_enabled
+        else None
+    )
     treatment_identity = canonical_config_hash(
         {
             "dense_query_strategy": settings.dense.query_text.strategy,
@@ -609,6 +616,11 @@ def _effective_retrieval_configuration(
                 else 0
             ),
             "contextual_input_contract": input_contract,
+            **(
+                {"complementary_policy_id": complementary_policy}
+                if complementary_policy
+                else {}
+            ),
         }
     ).removeprefix("cfg_")
     return ProductTraceEffectiveRetrievalConfiguration(
@@ -651,6 +663,7 @@ def _effective_retrieval_configuration(
             else 0
         ),
         contextual_input_contract=input_contract,
+        complementary_policy_id=complementary_policy,
         treatment_config_sha256=treatment_identity,
     )
 

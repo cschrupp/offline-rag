@@ -88,6 +88,23 @@ export type WorkspaceQueryRetrievalAttempt = {
   contextual_metadata_token_counts: Record<string, number>;
   effective_fusion_config_hash: string | null;
   effective_reranker_config_hash: string | null;
+  complementary_evidence?: {
+    policy: string;
+    source_document_ids: string[];
+    direct_chunk_ids: string[];
+    nominations: Array<{
+      chunk_id: string;
+      document_id: string;
+      local_rank: number;
+      dense_rank: number | null;
+      lexical_rank: number | null;
+      outcome: "direct_overlap" | "assembled" | "nonfit" | "direct_budget_stop";
+    }>;
+    direct_tokens: number;
+    total_tokens: number;
+    token_limit: number;
+    acquisition_ms: number;
+  } | null;
   assembled_evidence: WorkspaceQueryEvidenceObservation[];
   context_latency_ms: number | null;
   rewrite_latency_ms: number | null;
@@ -136,6 +153,7 @@ export type WorkspaceQueryEffectiveConfiguration = {
   contextual_reranking_enabled: boolean;
   contextual_metadata_max_tokens: number;
   contextual_input_contract: string;
+  complementary_policy_id?: string | null;
   treatment_config_sha256: string;
 };
 

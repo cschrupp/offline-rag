@@ -94,6 +94,7 @@ class HybridRetriever:
         dense_top_k: int | None = None,
         lexical_top_k: int | None = None,
         nomination_contract: str | None = None,
+        request_query_vectors: dict[str, list[float]] | None = None,
     ) -> HybridRetrievalResult:
         if not query or not query.strip():
             raise HybridRetrievalError("query must be non-empty")
@@ -153,6 +154,11 @@ class HybridRetriever:
 
         wall_t0 = time.perf_counter()
         t0 = time.perf_counter()
+        vector_options = (
+            {"request_query_vectors": request_query_vectors}
+            if request_query_vectors is not None
+            else {}
+        )
         if bound:
             dense_result = self._dense.retrieve(
                 query=query.strip(),
@@ -162,6 +168,7 @@ class HybridRetriever:
                 collection_name=dense_collection_name,
                 chunk_set_id=chunk_set_id,
                 document_ids=document_ids,
+                **vector_options,
             )
         else:
             dense_result = self._dense.retrieve(
@@ -169,6 +176,7 @@ class HybridRetriever:
                 corpus_name=name,
                 top_k=dense_depth,
                 document_ids=document_ids,
+                **vector_options,
             )
         dense_s = time.perf_counter() - t0
         dense_ms = int(dense_s * 1000)

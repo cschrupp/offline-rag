@@ -359,6 +359,8 @@ class GroundedAnswerOrchestrator:
                 assemble_args["capture_retrieval"] = options["capture_retrieval"]
                 if callable(options.get("capture_pool")):
                     assemble_args["capture_pool"] = options["capture_pool"]
+            if self.settings.retrieval_quality.complementary_evidence_enabled:
+                assemble_args["checkpoint"] = checkpoint
             try:
                 context = self._assembler.assemble(**assemble_args)
             except HybridRerankContextError as exc:

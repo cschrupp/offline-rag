@@ -235,6 +235,35 @@ function AttemptView({
         <span>BGE passed to context {attempt.reranker_survivors.length}</span>
         <span>Evidence units {attempt.assembled_evidence.length}</span>
       </div>
+      {attempt.complementary_evidence ? (
+        <details>
+          <summary>Complementary evidence ({attempt.complementary_evidence.policy})</summary>
+          <p>
+            Searched {attempt.complementary_evidence.source_document_ids.length} sources in global RRF order
+            · {attempt.complementary_evidence.nominations.length} local nominations
+            · {attempt.complementary_evidence.acquisition_ms} ms
+          </p>
+          <p>
+            Kept {attempt.complementary_evidence.direct_chunk_ids.length} direct BGE anchors
+            · {attempt.complementary_evidence.nominations.filter((item) => item.outcome === "assembled").length} complements assembled
+            · {attempt.complementary_evidence.nominations.filter((item) => item.outcome === "nonfit").length} skipped for budget
+          </p>
+          <p>
+            {attempt.complementary_evidence.direct_tokens} direct tokens
+            · {attempt.complementary_evidence.total_tokens} of {attempt.complementary_evidence.token_limit} total
+          </p>
+          <ul>
+            {attempt.complementary_evidence.nominations.map((item) => (
+              <li key={item.chunk_id}>
+                {searchedSources.find((source) => source.document_id === item.document_id)?.display_name ?? item.document_id}
+                {" · "}Local RRF {item.local_rank} · Dense {item.dense_rank ?? "—"}
+                {" · "}Lexical {item.lexical_rank ?? "—"} · {item.outcome.replaceAll("_", " ")}
+                {" · "}<code>{item.chunk_id}</code>
+              </li>
+            ))}
+          </ul>
+        </details>
+      ) : null}
       {attempt.failure_stage ? (
         <p role="status">Stopped at {attempt.failure_stage} ({attempt.failure_class ?? "failure class unavailable"}).</p>
       ) : null}
@@ -391,6 +420,9 @@ function ConfigurationTab({ diagnostics }: { diagnostics: WorkspaceQueryDiagnost
             <dt>Dense query</dt><dd>{configuration.dense_query_strategy} · {configuration.dense_query_contract} · {configuration.dense_model}</dd>
             <dt>Branch depths</dt><dd>Dense {configuration.dense_depth} · lexical {configuration.lexical_depth}</dd>
             <dt>Fusion</dt><dd>{configuration.fusion_method} · {configuration.fusion_contract} · RRF k={configuration.rrf_k} · fused-pool limit {configuration.fused_candidate_limit}</dd>
+            {configuration.complementary_policy_id ? (
+              <><dt>Complementary evidence</dt><dd>{configuration.complementary_policy_id}</dd></>
+            ) : null}
             <dt>BGE</dt><dd>{configuration.reranker_model} ({configuration.reranker_revision}) · {configuration.reranker_input_contract} · input {configuration.reranker_input_limit} · sequence {configuration.reranker_sequence_limit}</dd>
             <dt>Context</dt><dd>Anchors {configuration.context_anchor_limit} · {configuration.context_token_limit} tokens</dd>
             <dt>Candidate nomination</dt><dd>{configuration.candidate_nomination_enabled ? `${configuration.nomination_policy_id} · depth ${configuration.candidate_depth}` : "Off"}</dd>

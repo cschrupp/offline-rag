@@ -74,6 +74,11 @@ class _SnapshotQueryRuntimeEntry:
             retrieval_question if retrieval_question is not None else question
         ) or ""
         intent = (answer_intent if answer_intent is not None else question) or ""
+        if (
+            self.assembler.settings.retrieval_quality.complementary_evidence_enabled
+            and document_ids is None
+        ):
+            document_ids = frozenset(binding.source_name_by_document_id())
         execution = {
             "retrieval_question": retrieval,
             "answer_intent": intent,

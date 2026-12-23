@@ -296,6 +296,23 @@ describe("WorkspaceDiagnosticsPanel", () => {
   it("loads only retained diagnostics and inspects the trace-bound source on request", async () => {
     const user = userEvent.setup();
     const diagnostics = diagnosticsFixture();
+    diagnostics.attempts[0].complementary_evidence = {
+      policy: "source-local-c3-v1",
+      source_document_ids: ["doc_1"],
+      direct_chunk_ids: ["chunk_1"],
+      nominations: [{
+        chunk_id: "chunk_local",
+        document_id: "doc_1",
+        local_rank: 2,
+        dense_rank: 5,
+        lexical_rank: null,
+        outcome: "nonfit",
+      }],
+      direct_tokens: 14,
+      total_tokens: 14,
+      token_limit: 6000,
+      acquisition_ms: 3,
+    };
     const inspection = inspectionFixture();
     const fetchMock = installFetchMock((call) => {
       if (call.url.includes("/diagnostics/trace_1")) {
@@ -368,6 +385,9 @@ describe("WorkspaceDiagnosticsPanel", () => {
     expect(screen.getByText("Displaced from BGE input")).toBeInTheDocument();
     expect(screen.getByText("Evidence assembled")).toBeInTheDocument();
     expect(screen.getByText("Clipped · 14 tokens")).toBeInTheDocument();
+    await user.click(screen.getByText("Complementary evidence (source-local-c3-v1)"));
+    expect(screen.getByText(/1 skipped for budget/)).toBeInTheDocument();
+    expect(screen.getByText(/Local RRF 2/)).toBeInTheDocument();
     await user.click(screen.getByRole("tab", { name: "Source inventory" }));
     expect(screen.getByText("other.pdf")).toBeInTheDocument();
     expect(screen.getByText(/Indexed child \/ parent chunks: 2 \/ 0/)).toBeInTheDocument();

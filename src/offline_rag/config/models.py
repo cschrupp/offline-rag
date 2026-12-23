@@ -367,6 +367,7 @@ class RetrievalQualitySettings(BaseModel):
     candidate_nomination_enabled: bool = False
     contextual_reranking_enabled: bool = False
     contextual_metadata_max_tokens: int = Field(default=128, ge=0, le=128)
+    complementary_evidence_enabled: bool = False
 
     @model_validator(mode="after")
     def _nomination_requires_broad_retrieval(self) -> RetrievalQualitySettings:
@@ -844,6 +845,21 @@ class AppSettings(BaseModel):
 
     @model_validator(mode="after")
     def _validate_candidate_nomination_budget(self) -> AppSettings:
+        if self.retrieval_quality.complementary_evidence_enabled and (
+            not self.context.enabled
+            or self.context.strategy != "child-only"
+            or self.context.anchor_k != 5
+            or self.context.max_context_tokens != 6000
+            or not self.reranker.enabled
+            or self.reranker.input_k != 30
+            or self.fusion.rrf_k != 60
+            or self.retrieval_recovery.enabled
+        ):
+            raise ValueError(
+                "complementary evidence requires child-only context (5 anchors, "
+                "6000 tokens), enabled reranker with input_k=30, RRF k=60, "
+                "and recovery disabled"
+            )
         if self.retrieval_quality.candidate_nomination_enabled:
             if not self.reranker.enabled:
                 raise ValueError(
@@ -864,4 +880,6 @@ class AppSettings(BaseModel):
         data = self.model_dump(mode="json")
         data.pop("api", None)
         data.pop("diagnostics", None)
+        if not self.retrieval_quality.complementary_evidence_enabled:
+            data["retrieval_quality"].pop("complementary_evidence_enabled")
         return data

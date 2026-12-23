@@ -21,6 +21,7 @@ from offline_rag.domain.indexing import (
     HybridRerankProvenance,
     HybridRerankRetrievalResult,
 )
+from offline_rag.hybrid.complementary import acquire_complements
 from offline_rag.hybrid.retrieve import (
     HybridRetrievalError,
     HybridRetriever,
@@ -307,6 +308,10 @@ class HybridRerankRetriever:
         capture_pool: Callable[[tuple[HybridCandidate, ...]], None] | None = None,
         capture_retrieval: RetrievalObservationFn | None = None,
         checkpoint: Callable[[str], None] | None = None,
+        capture_complements: Callable[
+            [tuple[HybridCandidate, ...], list[str], int], None
+        ]
+        | None = None,
     ) -> HybridRerankRetrievalResult:
         if not query or not query.strip():
             raise HybridRerankRetrievalError("query must be non-empty")
@@ -395,6 +400,20 @@ class HybridRerankRetriever:
                 else None
             ),
         }
+        if capture_complements is not None:
+            if document_ids is None or not all(
+                (
+                    dense_index_id,
+                    dense_collection_name,
+                    lexical_index_id,
+                    chunk_set_id,
+                    corpus_id,
+                )
+            ):
+                raise HybridRerankRetrievalError(
+                    "complementary evidence requires snapshot and source binding"
+                )
+            hybrid_kwargs["request_query_vectors"] = {}
         if capture_retrieval is not None:
             hybrid_kwargs["capture_retrieval"] = capture_retrieval
         try:
@@ -406,6 +425,19 @@ class HybridRerankRetriever:
 
         if checkpoint is not None:
             checkpoint("after_hybrid_retrieval")
+        if capture_complements is not None:
+            acquisition_started = time.perf_counter()
+            try:
+                nominees, sources = acquire_complements(
+                    self._hybrid, hybrid_result, hybrid_kwargs, checkpoint
+                )
+            except HybridRetrievalError as exc:
+                raise HybridRerankRetrievalError(str(exc)) from exc
+            capture_complements(
+                nominees,
+                sources,
+                int((time.perf_counter() - acquisition_started) * 1000),
+            )
         selected = _candidate_pool_selection(
             query=(search_query if search_query is not None else query).strip(),
             candidates=tuple(hybrid_result.candidates),

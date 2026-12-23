@@ -189,6 +189,30 @@ class ProductTraceEvidenceObservation(BaseModel):
     token_count: int = Field(ge=0)
 
 
+class ProductTraceComplementaryNomination(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    chunk_id: str = Field(max_length=256)
+    document_id: str = Field(max_length=256)
+    local_rank: int = Field(ge=1, le=30)
+    dense_rank: int | None = Field(default=None, ge=1, le=30)
+    lexical_rank: int | None = Field(default=None, ge=1, le=30)
+    outcome: Literal["direct_overlap", "assembled", "nonfit", "direct_budget_stop"]
+
+
+class ProductTraceComplementaryEvidence(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    policy: Literal["source-local-c3-v1"]
+    source_document_ids: list[str] = Field(max_length=30)
+    nominations: list[ProductTraceComplementaryNomination] = Field(max_length=30)
+    direct_chunk_ids: list[str] = Field(max_length=5)
+    direct_tokens: int = Field(ge=0, le=6000)
+    total_tokens: int = Field(ge=0, le=6000)
+    token_limit: Literal[6000]
+    acquisition_ms: int = Field(ge=0)
+
+
 class ProductTraceRetrievalAttempt(BaseModel):
     """One initial or recovery retrieval/assembly attempt."""
 
@@ -225,6 +249,7 @@ class ProductTraceRetrievalAttempt(BaseModel):
     contextual_metadata_token_counts: dict[str, int] = Field(default_factory=dict)
     effective_fusion_config_hash: str | None = Field(default=None, max_length=128)
     effective_reranker_config_hash: str | None = Field(default=None, max_length=128)
+    complementary_evidence: ProductTraceComplementaryEvidence | None = None
     assembled_evidence: list[ProductTraceEvidenceObservation] = Field(
         default_factory=list, max_length=64
     )
@@ -285,6 +310,7 @@ class ProductTraceEffectiveRetrievalConfiguration(BaseModel):
     contextual_reranking_enabled: bool = False
     contextual_metadata_max_tokens: int = Field(default=0, ge=0, le=128)
     contextual_input_contract: str = Field(max_length=128)
+    complementary_policy_id: Literal["source-local-c3-v1"] | None = None
     treatment_config_sha256: str = Field(pattern=r"^[a-f0-9]{64}$")
 
 
