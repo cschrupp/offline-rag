@@ -56,6 +56,7 @@ from offline_rag.dense.retrieve import DenseRetriever
 from offline_rag.generation.fake import FakeGenerator
 from offline_rag.generation.openai_compatible import OpenAICompatibleGeneratorError
 from offline_rag.generation.protocol import GeneratorResponse
+from offline_rag.generation.schema_v2 import ANSWERED_RESPONSE_CANONICALIZATION
 from offline_rag.ingestion.docling_artifacts import write_provisioning_manifest
 from offline_rag.rerank.fake import FakeReranker
 
@@ -1419,6 +1420,66 @@ def test_query_remains_independent_single_turn(tmp_path: Path) -> None:
         assert "CURRENT USER QUESTION" in "\n".join(
             "\n".join(m.content for m in r.messages) for r in captures["generator_requests"]
         ) or outcome.status in {"answered", "insufficient_evidence", "model_abstain"}
+
+
+def test_workspace_api_publishes_answered_response_with_missing_nullable_reason(
+    tmp_path: Path,
+) -> None:
+    with _conversation_client(tmp_path) as (
+        client,
+        runtime,
+        captures,
+        generator,
+    ):
+        workspace_id, source_id, _, _ = _seed_workspace(client)
+
+        def _response_without_reason(request) -> str:
+            captures["generator_requests"].append(request)
+            assert (request.metadata or {}).get("prompt_contract") == GROUNDED_ANSWER_V2
+            prompt = "\n".join(message.content for message in request.messages)
+            handles = list(
+                dict.fromkeys(re.findall(r"\[EVIDENCE (E[1-9][0-9]*)\]", prompt))
+            )
+            assert handles
+            return json.dumps(
+                {
+                    "abstain": False,
+                    "blocks": [
+                        {
+                            "text": "Synthetic grounded answer.",
+                            "evidence_handles": [handles[0]],
+                        }
+                    ],
+                }
+            )
+
+        generator._response_fn = _response_without_reason  # type: ignore[attr-defined]
+        captures["generator_requests"].clear()
+        response = client.post(
+            f"/v1/workspaces/{workspace_id}/conversation/turn",
+            json={
+                "question": "What is the synthetic alpha marker?",
+                "source_ids": [source_id],
+            },
+        )
+
+        assert response.status_code == 200, response.text
+        body = response.json()
+        assert body["status"] == "answered"
+        assert body["answer"] == "Synthetic grounded answer."
+        assert body["answer_blocks"][0]["text"] == "Synthetic grounded answer."
+        assert len(body["citations"]) == 1
+        assert body["citations"][0]["source_id"] == source_id
+        assert len(captures["generator_requests"]) == 1
+
+        trace = ProductTraceStore(runtime.settings).get(body["query_trace_id"])
+        assert trace is not None
+        assert trace.internal_diagnostics is not None
+        assert trace.internal_diagnostics.response_canonicalization_applied is True
+        assert (
+            trace.internal_diagnostics.response_canonicalization_operation
+            == ANSWERED_RESPONSE_CANONICALIZATION
+        )
 
 
 def test_conversation_trace_has_no_transcript(tmp_path: Path) -> None:
