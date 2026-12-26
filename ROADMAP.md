@@ -3695,3 +3695,11 @@ conflated with the primary CRQ-01 result. It is not part of the current
 comparison protocol. Recovery remains disabled by default. This roadmap entry
 does not authorize live inference, runtime activation, merging, or production
 promotion.
+
+### KDV convergence following KDV-06C
+
+The six-case KDV-06C development campaign is complete and accepted. Follow the
+[convergence and qualification record](docs/evidence/retrieval-quality/KDV_CONVERGENCE.md)
+for the opt-in integration candidate, the return to SP06–SP09, and the proposed
+unseen-question comparison. Revisit KDV-07 only if separate evidence establishes
+a repeatable sufficiency gap.
