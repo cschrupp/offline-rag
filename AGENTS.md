@@ -408,6 +408,28 @@ A successful lower-level check does not automatically authorize the next phase.
 
 Absence of a failure is not evidence of authorization.
 
+### Primary Evidence and Scientific Independence
+
+For every LLM-based experiment, qualification campaign, diagnostic investigation or comparative evaluation, complete prompts and verbatim responses constitute mandatory primary evidence.
+
+Metrics, classifications, validation outcomes, automated judgments and summaries are derived evidence. They must never substitute for direct inspection of the original model interactions.
+
+Preserve and make available:
+
+- Complete transmitted requests, including instructions, injected evidence, schemas and generation settings.
+- Unmodified provider responses, including failed and rejected outputs.
+- Original source passages and their provenance.
+- Human-readable prompt-response transcripts.
+- Derived measurements and assessments, clearly separated from primary observations.
+
+Independent reviewers must be able to reassess the experiment without inheriting the execution agent's assumptions, classifications or conclusions.
+
+Evaluate both the predefined hypotheses and unexpected observations. Preserve contradictory evidence and distinguish mechanical failures from substantive failures.
+
+An experimental handoff containing only aggregate metrics, discrete classifications or interpreted summaries is insufficient for independent scientific acceptance.
+
+Retain primary evidence privately where required by source confidentiality, and provide authorized reviewers with an accessible review package.
+
 ### Benchmark provenance and baseline evolution
 
 Distinguish an aspirational performance target from an empirically calibrated
