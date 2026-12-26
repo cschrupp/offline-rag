@@ -1,0 +1,49 @@
+# KDV convergence and independent qualification proposal
+
+## Scientific disposition
+
+SOL accepted KDV-06C as a completed development investigation on `3feee1df86f203de4238b8d04ac5d9d159b33f3a`. The private primary evidence archive has SHA-256 `c757c75e188d93110e5dc93f4ecec9b715a553b085afde0ddb08b8465506fbec`. SOL verified its ZIP integrity, 226 file checksums, 18 completed matched cells and 19 charged submissions. The ledger has no remaining budget. This disposition supplements the original observations and preserves both failures, raw interactions and source bindings.
+
+C3 demonstrated acquisition of complementary knowledge beyond the direct global BGE pool. The saline-fluid answer gained conductive-fluid attenuation, signal-to-noise consequences, logging-speed implications and mitigation. The instrument-specific evidence still leaves gaps in the salinity bridge and does not establish universal QC thresholds. Arm C added useful instrument and software behavior on the gas question. Arm B supplied useful shale and invasion caveats. T2, NPHI and formation-factor answers were substantively equivalent. SP Arm C addressed the historical question directly with less physical explanation than A and B. The contexts contain both 1928 and 1931. The selected date had source support, and the unresolved disagreement limits the synthesis. C3 preserves direct anchors. Its additional evidence can improve richness, while synthesis varies and documents outside the initial source pool remain unreachable through C3. Six known development questions cannot establish general efficacy. The review assigns no retrospective scores.
+
+| Arm | Completed cells | Mean API latency (s) | Mean provider prompt tokens |
+| --- | ---: | ---: | ---: |
+| A, parent and C3 off | 6 | 33.0055 | 4,361.67 |
+| B, child and C3 off | 6 | 27.3685 | 2,819 |
+| C, child and C3 on | 6 | 39.5822 | 8,444.5 |
+
+C used about 3.0 times B's mean prompt tokens and added 12.21 s mean API latency. Completion lengths remained comparable. The original local timeout remains unexplained. R4 did not reproduce it and all four continuation cells completed with the accepted product and runtime. `seneca-71m` tracks cooperative deadlines, cancellation and owned-worker lifecycle, and persistent diagnostics for interrupted stages.
+
+## Integration ancestry
+
+Verified main `ed61589518d8ec56961ccd2981c9ec8ddf3233fa` includes PR #30 and is the merge base of the accepted KDV line. Merge `5c34cbd1` retains the accepted chain and its existing conditional recovery and CRQ foundations. TBIND `5f4a0482` follows `b277cdeb` and `915db889`. C3 `c61522bf` follows `61766241`. Context republication `e9078ddc` follows `5aea49cc`. Grounded-answer canonicalization `de1cc081` follows republication and is qualified by `1c54beee` and `3feee1df`. Governance commit `7c0b5dc8` imports the Primary Evidence and Scientific Independence text from the original working copy. The accepted product files are byte-identical at this integration point. C3 and conditional recovery still require explicit configuration; the accepted binding and provenance checks apply on every path.
+
+## Return to the product roadmap
+
+| Objective and existing work | Current disposition and next dependency |
+| --- | --- |
+| KDV-01–04 and SSC retrieval diagnostics | Completed development work. Retain MReX and the other five known cases as engineering regressions. The depth, alternative reranker, concatenated metadata and independent semantic nomination experiments have served their decision purpose. Their results stay available. |
+| KDV-05 and TBIND | C3 preserves BGE anchors and adds source-local child evidence at the existing budget. TBIND preserves legitimate table partitions with authenticated source binding. Keep the accepted lineages identifiable and the opt-in candidate subject to qualification. |
+| KDV-06 | Development answerability and matched campaign complete. Record scientific acceptance on `seneca-4ip.26`. Keep integration and independent efficacy readiness on `seneca-4ip.28`; the reliability issue remains open. |
+| KDV-07 | Defer `seneca-4ip.27`. C3's remaining source-discovery and synthesis limitations do not justify an automatic sufficiency change. Reconsider only if unseen results establish a repeatable evidence gap suitable for the existing one-slot coordinator, with separate authorization. |
+| PF06A–D, SP06–SP07 | PF-BETA supplies deterministic source inspection. KDV provides candidate-depth and source-local evidence. SP06 still needs snapshot-bound catalog/library coverage and profile-quality evidence. SP07 still needs independent evidence on sources that miss the initial pool. Current C3 is a narrower post-ranking complementary path. Keep contextual indexing, late chunking and semantic enrichment ablations deferred pending measured need. |
+| SP08–SP10 and delivery | Keep G1 incomplete and retired. Keep catalog-aware rewriting and profile migration gated. Use SP09's independent-reference approach for the smallest opt-in evaluation. Gate SP10 promotion on reliability, efficacy, provenance and compatibility evidence. Installer work retains its separate release authority. |
+
+The research plan remains at `1d2f06a59360ee83c4c6c08439f73f7069ef9276:docs/SEMANTIC_PROFILE_IMPLEMENTATION_PLAN.md`. The KDV dependency history and revised sequence remain at `0f665d15:docs/evidence/retrieval-quality/CRQ02_CONVERGENCE_PLAN.md`. Retain the existing Beads links to the catalog, recall, diagnostic and runtime workstreams.
+
+## Proposed unseen population and dispatch budget
+
+Freeze twelve new, independently authored query families in a separate development scope. Select two cases for each stratum below. Use different source sections and mechanisms from the six known KDV cases, no Find the Evidence questions or labels, and at least three source types. For each stratum select the first two eligible independently authored cases in the frozen roster after deduplication by technical intent. If a stratum has fewer than two eligible cases, report the gap before execution.
+
+| Stratum | Independent source-reference requirement |
+| --- | --- |
+| Technical terminology mismatch | One manual procedure and one physical mechanism. Verify the equivalent terms from source text. |
+| Acronym or instrument identifier | One definition with units or applicability and one instrument-specific distinction. |
+| Ambiguous technical name | One source-supported disambiguation and one case requiring clarification or qualification. |
+| Ordinary direct question | One stated operating limit and one procedure or definition in distinct sources. |
+| Compound question | Two cases each requiring independently evidenced claims across distinct sections or sources. |
+| Insufficient evidence | One plausible unsupported claim and one case with partial support requiring qualification or abstention. |
+
+Independent authors freeze exact question strings, applicable original evidence spans, claim inventory, instrument/version applicability, conflicts and expected abstention behavior before outputs are revealed. The twelve slots define the proposed population. Exact questions and independent references are still prerequisites. Keep the roster private and blind arm labels for claim reviewers. Two reviewers assess correctness, coverage, useful complementary detail, claim-level citation support, conflicting evidence and appropriate abstention, then adjudicate disagreements before unblinding. Report paired per-family outcomes and uncertainty, unsupported additions, direct-anchor preservation, extra source regions, source-pool misses, latency, tokens and failures. Predeclare tolerable cost and direct-answer regression criteria with SOL after roster authoring. The pilot's size limits inference about general efficacy.
+
+Compare B and C at the same snapshot and ordered source selection, original query, BGE, child-only assembly, 6,000-token budget and approved generator contract. Use fresh conversations and recovery off. Counterbalance arm order by frozen case order and record cache status; preserve exact requests, verbatim responses, source scopes, traces and failures privately. Use 24 actual generation dispatches maximum, one per cell, with no retries, rewrite calls or replacement dispatches. Count at the existing provider-dispatch boundary. Stop on custody, scope, configuration or material runtime failure. Live execution requires Human approval of the pinned model and endpoint, private source transmission, final roster and actual-dispatch ceiling. Future comparison against the shipped parent configuration needs separate approval if needed for promotion.
