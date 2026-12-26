@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from pathlib import Path
 from unittest.mock import MagicMock
 
@@ -203,6 +204,7 @@ def test_unauthorized_endpoint_not_probed() -> None:
     )
     client = MagicMock()
     generator = OpenAICompatibleGenerator(settings, client=client)
+    submissions = []
     probe = generator.probe()
     assert not probe.ok
     assert "rejected by network policy" in probe.reason
@@ -215,9 +217,11 @@ def test_unauthorized_endpoint_not_probed() -> None:
                 model="test-model",
                 temperature=0.0,
                 max_output_tokens=10,
-            )
+            ),
+            provider_submission_started=lambda: submissions.append("submitted"),
         )
     client.post.assert_not_called()
+    assert submissions == []
 
 
 def test_provider_http_failure_retains_only_safe_machine_diagnostics() -> None:
@@ -332,9 +336,13 @@ def test_api_key_sent_as_bearer_header() -> None:
         temperature=0.0,
         max_output_tokens=10,
     )
+    request = replace(
+        request, metadata={**request.metadata, "seneca_request_id": "trace_" + "a" * 32}
+    )
     generator.generate(request)
     post_headers = client.post.call_args.kwargs.get("headers") or {}
     assert post_headers.get("Authorization") == "Bearer sk-unsloth-test"
+    assert post_headers.get("X-Seneca-Request-ID") == "trace_" + "a" * 32
 
 
 def test_direct_output_v1_disables_thinking_in_request_body() -> None:
@@ -537,7 +545,14 @@ def test_citation_invalid_no_retry() -> None:
 
 
 def test_schema_failure_no_retry_or_raw_output_retention() -> None:
-    rejected = "not-json" + "x" * 3000
+    rejected = json.dumps(
+        {
+            "abstain": False,
+            "blocks": [],
+            "abstention_reason": None,
+            "unrecognized": "x" * 3000,
+        }
+    )
     fake = FakeGenerator(default_response=rejected)
     orch, _ = _orchestrator(_settings(), fake=fake)
     result = orch.answer(query="pressure?", corpus_name="default")
@@ -559,11 +574,12 @@ def test_schema_failure_no_retry_or_raw_output_retention() -> None:
     opted_fake = FakeGenerator(default_response=rejected)
     opted_orch, _ = _orchestrator(opted_settings, fake=opted_fake)
     opted_result = opted_orch.answer(query="pressure?", corpus_name="default")
-    excerpt = opted_result.diagnostics["trace_diagnostics"][
-        "rejected_response_excerpt"
-    ]
+    trace = opted_result.diagnostics["trace_diagnostics"]
+    excerpt = trace["rejected_response_excerpt"]
     assert excerpt == rejected[:2048]
     assert len(excerpt) <= 2048
+    assert trace["max_output_tokens"] == opted_settings.generation.max_output_tokens
+    assert trace["validation_failure_detail"] is not None
 
 
 def test_generation_failed_on_transport() -> None:

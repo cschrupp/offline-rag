@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
 from typing import Any
 from urllib.parse import urlparse, urlunparse
 
@@ -216,11 +217,22 @@ class OpenAICompatibleGenerator:
             available_models=tuple(models),
         )
 
-    def generate(self, request: GeneratorRequest) -> GeneratorResponse:
-        return self._generate(request)
+    def generate(
+        self,
+        request: GeneratorRequest,
+        *,
+        provider_submission_started: Callable[[], None] | None = None,
+    ) -> GeneratorResponse:
+        return self._generate(
+            request, provider_submission_started=provider_submission_started
+        )
 
     def generate_with_timeout(
-        self, request: GeneratorRequest, *, timeout_seconds: float
+        self,
+        request: GeneratorRequest,
+        *,
+        timeout_seconds: float,
+        provider_submission_started: Callable[[], None] | None = None,
     ) -> GeneratorResponse:
         """Generate with a call-scoped timeout used by bounded recovery."""
         if timeout_seconds <= 0:
@@ -229,10 +241,18 @@ class OpenAICompatibleGenerator:
                 failure_reason="timeout",
                 safe_detail="request_deadline_exhausted",
             )
-        return self._generate(request, timeout_seconds=timeout_seconds)
+        return self._generate(
+            request,
+            timeout_seconds=timeout_seconds,
+            provider_submission_started=provider_submission_started,
+        )
 
     def _generate(
-        self, request: GeneratorRequest, *, timeout_seconds: float | None = None
+        self,
+        request: GeneratorRequest,
+        *,
+        timeout_seconds: float | None = None,
+        provider_submission_started: Callable[[], None] | None = None,
     ) -> GeneratorResponse:
         self._assert_authorized()
         body: dict[str, Any] = {
@@ -251,11 +271,19 @@ class OpenAICompatibleGenerator:
             deployment_profile=self.settings.deployment.profile,
             base_url=self.base_url,
         )
+        headers = self._request_headers()
+        correlation_id = request.metadata.get("seneca_request_id")
+        if isinstance(correlation_id, str) and re.fullmatch(
+            r"trace_[a-f0-9]{32}", correlation_id
+        ):
+            headers["X-Seneca-Request-ID"] = correlation_id
+        if provider_submission_started is not None:
+            provider_submission_started()
         try:
             response = self._client.post(
                 self._chat_url(),
                 json=body,
-                headers=self._request_headers() or None,
+                headers=headers or None,
                 **({"timeout": timeout_seconds} if timeout_seconds is not None else {}),
             )
         except httpx.TimeoutException as exc:

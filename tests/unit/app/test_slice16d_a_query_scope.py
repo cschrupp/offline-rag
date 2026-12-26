@@ -26,6 +26,7 @@ from offline_rag.app.traces import (
 )
 from offline_rag.app.workspace.models import SourceVersionRecord, WorkspaceRecord
 from offline_rag.app.workspace.store import WorkspaceStore
+from offline_rag.chunking.persistence import load_chunk_set_manifest
 from offline_rag.config import load_settings
 from offline_rag.config.models import AppSettings
 from offline_rag.context.assemble import HybridRerankContextAssembler
@@ -603,6 +604,68 @@ def test_f3_canonical_source_isolation_end_to_end(tmp_path: Path) -> None:
         assert scope.mode == "selected"
         assert scope.source_ids == [alpha_sid]
         assert scope.document_ids == [alpha_doc]
+
+        retrieval_calls_before_diagnostics = len(captures["hybrid_docs"])
+
+        diagnostics_response = client.get(
+            f"/v1/workspaces/{wid}/diagnostics/{outcome.trace_id}"
+        )
+        assert diagnostics_response.status_code == 200
+        diagnostics = diagnostics_response.json()
+        assert diagnostics["workspace_id"] == wid
+        assert diagnostics["workspace_revision"] == record.revision
+        assert diagnostics["snapshot_id"] == record.current_snapshot_id
+        assert diagnostics["source_scope"]["document_ids"] == [alpha_doc]
+        assert diagnostics["diagnostics_available"] is True
+        assert len(diagnostics["attempts"]) == 1
+        assert diagnostics["attempts"][0]["role"] == "initial"
+        assert diagnostics["attempts"][0]["dense_candidates"]
+        assert diagnostics["effective_configuration"] is not None
+        assert diagnostics["generation"]["answer_generation_dispatch_count"] >= 0
+        assert diagnostics["generation"]["rewriter_dispatch_count"] == 0
+        assert (
+            diagnostics["generation"]["total_latency_ms"] is None
+            or diagnostics["generation"]["total_latency_ms"] >= 0
+        )
+        chunk_manifest = load_chunk_set_manifest(
+            runtime.settings.paths.chunk_manifests
+            / f"{trace.identity.chunk_set_id}.json"
+        )
+        assert diagnostics["indexed_parent_chunk_count"] == (
+            chunk_manifest.total_parent_count
+        )
+        assert diagnostics["indexed_child_chunk_count"] == (
+            chunk_manifest.total_child_count
+        )
+        source_status = {
+            source["document_id"]: source["selected_for_query"]
+            for source in diagnostics["sources"]
+        }
+        assert source_status == {alpha_doc: True, beta_doc: False}
+        source_counts = {
+            source["document_id"]: (
+                source["parent_chunk_count"],
+                source["child_chunk_count"],
+            )
+            for source in diagnostics["sources"]
+        }
+        expected_counts = {
+            entry.document_id: (entry.parent_count, entry.child_count)
+            for entry in chunk_manifest.documents
+        }
+        assert source_counts == expected_counts
+        assert "internal_diagnostics" not in client.get(
+            f"/v1/trace/{outcome.trace_id}"
+        ).json()
+
+        # A trace cannot be read through a different workspace path, even if
+        # the caller knows the opaque trace identity.
+        wrong_workspace = client.get(
+            f"/v1/workspaces/another-workspace/diagnostics/{outcome.trace_id}"
+        )
+        assert wrong_workspace.status_code == 404
+        assert wrong_workspace.json()["error"]["code"] == "trace_unknown"
+        assert len(captures["hybrid_docs"]) == retrieval_calls_before_diagnostics
 
         # Omitted source_ids → all active sources form effective trace scope.
         for key in captures:

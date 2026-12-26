@@ -22,8 +22,10 @@ from offline_rag.app.conversation.traces import (
 from offline_rag.app.errors import AppError, ErrorCode, SafeErrorDetails
 from offline_rag.app.operations import OperationHandle
 from offline_rag.app.query import (
+    _capture_workspace_source_inventory,
     _enrich_workspace_citations,
     _resolve_workspace_source_scope,
+    _WorkspaceSourceInventory,
     normalize_product_question,
     run_bound_snapshot_query,
 )
@@ -64,7 +66,7 @@ def _resolver_diagnostic_summary(
         return ProductTraceDiagnosticSummary.model_validate(
             {"phase": "conversation_resolution", **diagnostics}
         )
-    except TypeError, ValueError:
+    except (TypeError, ValueError):
         return None
 
 
@@ -86,7 +88,7 @@ class ConversationTurnResponse:
     citations: list[dict[str, Any]]
     answer_origin: Literal["sources", "conversation"] = "sources"
 
-    recovery_diagnostics: dict[str, int | bool] | None = None
+    recovery_diagnostics: dict[str, Any] | None = None
     recovery_notice: str | None = None
     memory_capture_status: (
         Literal["captured", "already_captured", "paused", "not_captured", "unavailable"]
@@ -94,6 +96,7 @@ class ConversationTurnResponse:
     ) = None
     bound_evidence_texts: dict[str, str] | None = None
     retrieved_leads: list[dict[str, Any]] | None = None
+    conditional_recovery: dict[str, Any] | None = None
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -132,6 +135,11 @@ class ConversationTurnResponse:
                 if self.retrieved_leads is not None
                 else {}
             ),
+            **(
+                {"conditional_recovery": self.conditional_recovery}
+                if self.conditional_recovery is not None
+                else {}
+            ),
         }
 
 
@@ -163,6 +171,7 @@ class PreparedConversationTurn:
     source_scope: ProductTraceSourceScope
     selected_logical: frozenset[str]
     document_scope: frozenset[str]
+    source_inventory: _WorkspaceSourceInventory
 
 
 def validate_conversation_request(
@@ -211,9 +220,21 @@ def prepare_conversation_turn(
     snapshot = runtime.publication.resolve_snapshot(
         record.backing_corpus_name, admitted_snapshot_id
     )
+    source_inventory = _capture_workspace_source_inventory(
+        runtime,
+        record=record,
+        snapshot=snapshot,
+        selected_logical=selected_logical,
+    )
 
     return PreparedConversationTurn(
-        *validated, record, snapshot, source_scope, selected_logical, document_scope
+        *validated,
+        record,
+        snapshot,
+        source_scope,
+        selected_logical,
+        document_scope,
+        source_inventory,
     )
 
 
@@ -233,6 +254,7 @@ def execute_prepared_conversation_turn(
     source_scope = prepared.source_scope
     selected_logical = prepared.selected_logical
     document_scope = prepared.document_scope
+    source_inventory = prepared.source_inventory
     # 10. Allocate conversation orchestration trace (admission complete).
     conversation_trace_id = allocate_conversation_trace_id()
     created_at = datetime.now(tz=UTC)
@@ -259,7 +281,7 @@ def execute_prepared_conversation_turn(
                 diagnostic_summary = ProductTraceDiagnosticSummary.model_validate(
                     raw_diagnostics
                 )
-            except TypeError, ValueError:
+            except (TypeError, ValueError):
                 diagnostic_summary = None
         _commit_conversation_trace(
             cstore,
@@ -356,6 +378,10 @@ def execute_prepared_conversation_turn(
             control=control,
             document_ids=document_scope,
             source_scope=source_scope,
+            workspace_sources=list(source_inventory.sources),
+            workspace_sources_omitted=source_inventory.omitted,
+            indexed_parent_chunk_count=source_inventory.indexed_parent_chunk_count,
+            indexed_child_chunk_count=source_inventory.indexed_child_chunk_count,
             claim_terminal=owned,
         )
     except AppError as exc:
@@ -365,7 +391,7 @@ def execute_prepared_conversation_turn(
                 resolver_diagnostics = ProductTraceDiagnosticSummary.model_validate(
                     {"phase": "conversation_resolution", **resolver.diagnostics}
                 )
-            except TypeError, ValueError:
+            except (TypeError, ValueError):
                 resolver_diagnostics = None
         _commit_conversation_trace(
             cstore,
@@ -517,7 +543,13 @@ def execute_prepared_conversation_turn(
             "A brief local model connection issue occurred. Seneca retried once "
             "using the same selected-source evidence."
             if outcome.transient_generation_recovered
-            else None
+            else (
+                "The initial answer was insufficient, so Seneca ran one additional "
+                "search within the same selected sources before completing this turn."
+                if outcome.conditional_recovery
+                and outcome.conditional_recovery.get("retrieval_attempts") == 1
+                else None
+            )
         ),
         memory_capture_status=memory_capture_status,
         question=normalized_question,
@@ -533,6 +565,7 @@ def execute_prepared_conversation_turn(
             selected_document_ids=document_scope,
             workspace_revision=int(admitted_revision),
         ),
+        conditional_recovery=outcome.conditional_recovery,
     )
 
 

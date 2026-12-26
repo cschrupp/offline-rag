@@ -23,6 +23,7 @@ type Props = {
   onClose: () => void;
   children: ReactNode;
   side?: "start" | "end";
+  className?: string;
   initialFocusRef?: RefObject<HTMLElement | null>;
 };
 
@@ -38,6 +39,7 @@ export function ResponsiveDrawer({
   onClose,
   children,
   side = "start",
+  className = "",
   initialFocusRef,
 }: Props) {
   const titleId = useId();
@@ -97,7 +99,7 @@ export function ResponsiveDrawer({
   return createPortal(
     <div className="drawer-backdrop" role="presentation">
       <div
-        className={`drawer-panel drawer-panel-${side}`}
+        className={`drawer-panel drawer-panel-${side} ${className}`.trim()}
         role="dialog"
         aria-modal="true"
         aria-labelledby={titleId}

@@ -47,16 +47,21 @@ from offline_rag.domain.chunking import ChunkSetDocumentEntry, ChunkSetManifest
 from offline_rag.domain.corpus import CorpusDocumentEntry, CorpusManifest
 from offline_rag.domain.generation import GroundedAnswerResult, ResolvedCitation
 from offline_rag.domain.indexing import (
+    ContextAssemblyDiagnostics,
     DenseIndexManifest,
     DenseRetrievalResult,
+    EvidenceUnit,
+    HybridRerankContextResult,
     LexicalIndexManifest,
     LexicalRetrievalResult,
 )
 from offline_rag.generation.config_hash import build_generation_config_hash
+from offline_rag.generation.fake import FakeGenerator
 from offline_rag.generation.orchestrate import (
     GroundedAnswerError,
     GroundedAnswerOrchestrator,
 )
+from offline_rag.generation.schema_v2 import ANSWERED_RESPONSE_CANONICALIZATION
 from offline_rag.hybrid.config_hash import build_fusion_config_hash
 from offline_rag.hybrid.retrieve import HybridRetriever
 from offline_rag.ingestion.docling_artifacts import write_provisioning_manifest
@@ -453,8 +458,16 @@ def _patch_execute(
         answer_intent: str,
         control: object | None = None,
         document_ids: object | None = None,
+        provider_correlation_id: str | None = None,
+        attempt_observer: object | None = None,
     ) -> GroundedAnswerResult:
-        del control, document_ids, answer_intent
+        del (
+            control,
+            document_ids,
+            answer_intent,
+            provider_correlation_id,
+            attempt_observer,
+        )
         captured["question"] = retrieval_question
         captured["binding"] = handle.binding
         captured["handle"] = handle
@@ -718,8 +731,16 @@ def test_snapshot_pin_mid_flight_and_resolve_once(
         answer_intent: str,
         control: object | None = None,
         document_ids: object | None = None,
+        provider_correlation_id: str | None = None,
+        attempt_observer: object | None = None,
     ) -> GroundedAnswerResult:
-        del control, document_ids, answer_intent
+        del (
+            control,
+            document_ids,
+            answer_intent,
+            provider_correlation_id,
+            attempt_observer,
+        )
         binding = handle.binding
         product_seen["dense_index_id"] = binding.dense_index_id
         product_seen["lexical_index_id"] = binding.lexical_index_id
@@ -1298,8 +1319,16 @@ def test_health_responsive_during_blocking_query(
         answer_intent: str,
         control: object | None = None,
         document_ids: object | None = None,
+        provider_correlation_id: str | None = None,
+        attempt_observer: object | None = None,
     ) -> GroundedAnswerResult:
-        del control, document_ids, answer_intent
+        del (
+            control,
+            document_ids,
+            answer_intent,
+            provider_correlation_id,
+            attempt_observer,
+        )
         entered.set()
         assert block.wait(timeout=10)
         return _canned(
@@ -1419,8 +1448,16 @@ def test_same_snapshot_query_runtime_cache_reuse(
         answer_intent: str,
         control: object | None = None,
         document_ids: object | None = None,
+        provider_correlation_id: str | None = None,
+        attempt_observer: object | None = None,
     ) -> GroundedAnswerResult:
-        del control, document_ids, answer_intent
+        del (
+            control,
+            document_ids,
+            answer_intent,
+            provider_correlation_id,
+            attempt_observer,
+        )
         lexical_ids.append(id(handle.lexical))
         return _canned(
             citations=[_citation()],
@@ -1466,8 +1503,16 @@ def test_cache_n_to_n1_keeps_inflight_n_and_binds_new_entry(
         answer_intent: str,
         control: object | None = None,
         document_ids: object | None = None,
+        provider_correlation_id: str | None = None,
+        attempt_observer: object | None = None,
     ) -> GroundedAnswerResult:
-        del control, document_ids, answer_intent
+        del (
+            control,
+            document_ids,
+            answer_intent,
+            provider_correlation_id,
+            attempt_observer,
+        )
         if retrieval_question == "inflight-n":
             seen["n_lexical"] = handle.lexical
             seen["n_snapshot"] = handle.binding.snapshot_id
@@ -1561,8 +1606,16 @@ def test_query_runtime_cache_closes_owned_resources_on_shutdown(
         answer_intent: str,
         control: object | None = None,
         document_ids: object | None = None,
+        provider_correlation_id: str | None = None,
+        attempt_observer: object | None = None,
     ) -> GroundedAnswerResult:
-        del control, document_ids, answer_intent
+        del (
+            control,
+            document_ids,
+            answer_intent,
+            provider_correlation_id,
+            attempt_observer,
+        )
         lexical = handle.lexical
         orig_close = lexical.close
 
@@ -1623,6 +1676,117 @@ def test_answered_with_zero_citations_is_citation_invalid(
         assert "evidence_unit_ids" not in stored["execution"]
         assert "evidence_count" not in stored["execution"]
         assert stored["execution"]["citation_count"] == 0
+    runtime.shutdown()
+
+
+def test_query_api_publishes_canonicalized_product_answer_and_trace(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from unittest.mock import MagicMock
+
+    settings = _settings(tmp_path)
+    runtime = _runtime(settings)
+    runtime.start()
+    sid, _identity = _publish_ready(runtime)
+    snapshot = runtime.publication.resolve("engineering")
+    binding = build_snapshot_query_binding(settings, snapshot)
+
+    unit = EvidenceUnit(
+        evidence_unit_id="eu_product",
+        source_chunk_id="chunk_1",
+        kind="child",
+        text="Synthetic product evidence.",
+        token_count=3,
+        primary_anchor_chunk_id="chunk_1",
+        contributing_anchor_chunk_ids=["chunk_1"],
+        document_id="doc_001",
+        section_path=["Test"],
+        page_start=1,
+        page_end=1,
+    )
+    context = HybridRerankContextResult(
+        query="what pressure?",
+        evidence_units=[unit],
+        assembled_text=unit.text,
+        context_token_count=3,
+        max_context_tokens=6000,
+        context_config_hash=binding.context_config_hash,
+        dense_index_id=binding.dense_index_id,
+        lexical_index_id=binding.lexical_index_id,
+        fusion_config_hash=binding.fusion_config_hash,
+        reranker_config_hash=binding.reranker_config_hash,
+        diagnostics=ContextAssemblyDiagnostics(
+            requested_anchor_k=5,
+            actual_anchor_count=1,
+            evidence_unit_count=1,
+            context_token_count=3,
+            stop_reason="completed",
+        ),
+        metadata={"corpus_id": binding.corpus_id, "chunk_set_id": binding.chunk_set_id},
+    )
+    assembler = MagicMock()
+    assembler.assemble.return_value = context
+    generator = FakeGenerator(
+        default_response=json.dumps(
+            {
+                "abstain": False,
+                "blocks": [
+                    {"text": "Synthetic product answer.", "evidence_handles": ["E1"]}
+                ],
+            }
+        )
+    )
+    orchestrator = GroundedAnswerOrchestrator(
+        settings,
+        context_assembler=assembler,
+        generator=generator,
+    )
+
+    class _BoundHandle:
+        def __init__(self) -> None:
+            self.binding = binding
+
+        def answer(self, *, retrieval_question: str, answer_intent: str, **kwargs):
+            del answer_intent, kwargs
+            return orchestrator.answer(
+                query=retrieval_question,
+                corpus_name=binding.corpus_name,
+                check_ready=False,
+                source_name_by_document_id=binding.source_name_by_document_id(),
+                allow_recovery=False,
+                dense_index_id=binding.dense_index_id,
+                dense_collection_name=binding.dense_collection_name,
+                lexical_index_id=binding.lexical_index_id,
+                chunk_set_id=binding.chunk_set_id,
+                corpus_id=binding.corpus_id,
+                product_v2=True,
+            )
+
+    handle = _BoundHandle()
+    monkeypatch.setattr(runtime.query_runtimes, "acquire", lambda _binding: handle)
+    monkeypatch.setattr(runtime.query_runtimes, "release", lambda _handle: None)
+    app = create_app(runtime=runtime)
+    with TestClient(app, raise_server_exceptions=False) as client:
+        response = client.post(
+            "/v1/query",
+            json={"corpus": "engineering", "question": "what pressure?"},
+        )
+
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["snapshot_id"] == sid
+    assert body["status"] == "answered"
+    assert body["answer"] == "Synthetic product answer."
+    assert body["citations"][0]["evidence_unit_id"] == "eu_product"
+    assert body["answer_blocks"][0]["citation_refs"] == ["c1"]
+    trace = ProductTraceStore(settings).get(body["trace_id"])
+    assert trace is not None
+    assert trace.internal_diagnostics is not None
+    assert trace.internal_diagnostics.response_canonicalization_applied is True
+    assert (
+        trace.internal_diagnostics.response_canonicalization_operation
+        == ANSWERED_RESPONSE_CANONICALIZATION
+    )
     runtime.shutdown()
 
 

@@ -18,6 +18,8 @@ from offline_rag.dense.retrieve import DenseRetriever
 from offline_rag.domain.indexing import (
     DenseCandidate,
     DenseRetrievalResult,
+    FusionProvenance,
+    HybridCandidate,
     IndexingStatus,
     LexicalCandidate,
     LexicalRetrievalResult,
@@ -30,6 +32,31 @@ from offline_rag.hybrid.status import hybrid_status_for_corpus
 from offline_rag.ingestion.pipeline import run_ingestion
 from offline_rag.lexical.pipeline import run_lexical_indexing
 from offline_rag.lexical.retrieve import LexicalRetriever
+from offline_rag.rerank.retrieve import merge_recovery_pools
+
+
+def test_recovery_pool_interleaving_retains_originals_and_deduplicates() -> None:
+    def candidate(chunk_id: str, rank: int) -> HybridCandidate:
+        return HybridCandidate(
+            rank=rank,
+            score=1.0 / rank,
+            chunk_id=chunk_id,
+            document_id="doc1",
+            text=f"passage {chunk_id}",
+            fusion=FusionProvenance(rrf_score=1.0 / rank),
+        )
+
+    original = (candidate("A", 1), candidate("B", 2), candidate("C", 3))
+    rewritten = [
+        candidate("C", 1),
+        candidate("D", 2),
+        candidate("A", 3),
+        candidate("E", 4),
+    ]
+
+    retained = merge_recovery_pools(original, rewritten, limit=4)
+
+    assert [item.chunk_id for item in retained] == ["A", "C", "B", "D"]
 
 
 def test_rrf_v1_both_branches_and_tie_break() -> None:
@@ -109,6 +136,28 @@ def test_fusion_config_hash_ignores_output_top_k() -> None:
         update={"fusion": settings.fusion.model_copy(update={"dense_top_k": 20})}
     )
     assert build_fusion_config_hash(settings3) != h1
+
+
+def test_crq_fusion_identity_preserves_defaults_and_binds_treatments() -> None:
+    settings = AppSettings()
+    default_hash = build_fusion_config_hash(settings)
+    assert build_fusion_config_hash(
+        settings,
+        dense_top_k=settings.fusion.dense_top_k,
+        lexical_top_k=settings.fusion.lexical_top_k,
+    ) == default_hash
+
+    broad_depth_hash = build_fusion_config_hash(
+        settings, dense_top_k=256, lexical_top_k=256
+    )
+    nominated_hash = build_fusion_config_hash(
+        settings,
+        dense_top_k=256,
+        lexical_top_k=256,
+        nomination_contract="section-nomination-24-plus-6-v1",
+    )
+    assert broad_depth_hash != default_hash
+    assert nominated_hash != broad_depth_hash
 
 
 def _settings(tmp_path: Path) -> AppSettings:
@@ -286,7 +335,15 @@ def test_hybrid_sequential_branch_depths_and_truncation() -> None:
 
     retriever = HybridRetriever(settings, dense=dense, lexical=lexical, fusion=fusion)
     retriever._require_ready = lambda _name: None  # type: ignore[method-assign]
-    result = retriever.retrieve(query="q", corpus_name="default", top_k=2)
+    captured = []
+    result = retriever.retrieve(
+        query="q",
+        corpus_name="default",
+        top_k=2,
+        capture_retrieval=lambda dense_hits, lexical_hits, fused_hits: captured.append(
+            (dense_hits, lexical_hits, fused_hits)
+        ),
+    )
 
     assert order == ["dense", "lexical", "fusion"]
     assert dense_kwargs["top_k"] == 30
@@ -300,6 +357,34 @@ def test_hybrid_sequential_branch_depths_and_truncation() -> None:
     assert result.metadata["latency_ms"]["lexical"] >= 0
     assert result.metadata["latency_ms"]["fusion"] >= 0
     assert result.metadata["latency_ms"]["total"] >= 0
+    assert len(captured) == 1
+    assert [candidate.chunk_id for candidate in captured[0][0]] == [
+        f"c{i}" for i in range(1, 31)
+    ]
+    assert [candidate.chunk_id for candidate in captured[0][1]] == [
+        f"c{i}" for i in range(1, 6)
+    ]
+    assert [candidate.chunk_id for candidate in captured[0][2]] == ["c1", "c2"]
+
+    plain_result = retriever.retrieve(
+        query="q",
+        corpus_name="default",
+        top_k=2,
+    )
+    assert plain_result.candidates == result.candidates
+    assert plain_result.dense_index_id == result.dense_index_id
+    assert plain_result.lexical_index_id == result.lexical_index_id
+    assert plain_result.fusion_config_hash == result.fusion_config_hash
+
+    plain_result = retriever.retrieve(
+        query="q",
+        corpus_name="default",
+        top_k=2,
+    )
+    assert plain_result.candidates == result.candidates
+    assert plain_result.dense_index_id == result.dense_index_id
+    assert plain_result.lexical_index_id == result.lexical_index_id
+    assert plain_result.fusion_config_hash == result.fusion_config_hash
 
 
 def test_hybrid_valid_empty_branches() -> None:

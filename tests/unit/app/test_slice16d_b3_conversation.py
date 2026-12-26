@@ -41,6 +41,7 @@ from offline_rag.app.runtime import ApplicationRuntime, ResourceFactories
 from offline_rag.app.traces import ProductTraceStore
 from offline_rag.app.workspace.models import WorkspaceStatus
 from offline_rag.app.workspace.store import WorkspaceStore
+from offline_rag.chunking.persistence import load_chunk_set_manifest
 from offline_rag.config import load_settings
 from offline_rag.config.models import AppSettings
 from offline_rag.context.assemble import HybridRerankContextAssembler
@@ -55,6 +56,7 @@ from offline_rag.dense.retrieve import DenseRetriever
 from offline_rag.generation.fake import FakeGenerator
 from offline_rag.generation.openai_compatible import OpenAICompatibleGeneratorError
 from offline_rag.generation.protocol import GeneratorResponse
+from offline_rag.generation.schema_v2 import ANSWERED_RESPONSE_CANONICALIZATION
 from offline_rag.ingestion.docling_artifacts import write_provisioning_manifest
 from offline_rag.rerank.fake import FakeReranker
 
@@ -643,6 +645,132 @@ def test_first_turn_resolver_bypass(tmp_path: Path) -> None:
         ]
         assert resolver_calls == []
         assert generator.generate_calls >= before  # grounded may run
+
+
+def test_conversation_api_diagnostics_retain_admitted_source_inventory(
+    tmp_path: Path,
+) -> None:
+    with _conversation_client(tmp_path) as (client, runtime, _captures, _generator):
+        workspace_id, alpha_sid, beta_sid, _alpha_doc = _seed_workspace(
+            client, key="conversation-diagnostics-inventory"
+        )
+        workspace_store = WorkspaceStore(runtime.settings)
+        admitted = workspace_store.get(workspace_id)
+        assert admitted.current_snapshot_id is not None
+
+        response = client.post(
+            f"/v1/workspaces/{workspace_id}/conversation/turn",
+            json={
+                "question": f"What mentions {ALPHA_SCOPE_MARKER}?",
+                "source_ids": [alpha_sid],
+            },
+        )
+        assert response.status_code == 200, response.text
+        result = response.json()
+        assert result["query_trace_id"]
+
+        diagnostics_url = (
+            f"/v1/workspaces/{workspace_id}/diagnostics/{result['query_trace_id']}"
+        )
+        diagnostics_response = client.get(diagnostics_url)
+        assert diagnostics_response.status_code == 200, diagnostics_response.text
+        diagnostics = diagnostics_response.json()
+        assert diagnostics["workspace_revision"] == admitted.revision
+        assert diagnostics["snapshot_id"] == admitted.current_snapshot_id
+        assert diagnostics["source_scope"]["workspace_revision"] == admitted.revision
+        assert diagnostics["source_scope"]["source_ids"] == [alpha_sid]
+        assert diagnostics["diagnostics_available"] is True
+        assert diagnostics["indexed_parent_chunk_count"] is not None
+        assert diagnostics["indexed_child_chunk_count"] is not None
+
+        query_trace = ProductTraceStore(runtime.settings).get(result["query_trace_id"])
+        assert query_trace is not None
+        manifest = load_chunk_set_manifest(
+            runtime.settings.paths.chunk_manifests
+            / f"{query_trace.identity.chunk_set_id}.json"
+        )
+        assert diagnostics["indexed_parent_chunk_count"] == manifest.total_parent_count
+        assert diagnostics["indexed_child_chunk_count"] == manifest.total_child_count
+        source_rows = {row["source_id"]: row for row in diagnostics["sources"]}
+        assert set(source_rows) == {alpha_sid, beta_sid}
+        assert source_rows[alpha_sid]["selected_for_query"] is True
+        assert source_rows[beta_sid]["selected_for_query"] is False
+        assert source_rows[alpha_sid]["child_chunk_count"] is not None
+        assert source_rows[beta_sid]["child_chunk_count"] is not None
+
+        # Diagnostics are read from the historical query trace, not refreshed
+        # from source labels in the current workspace record.
+        changed_sources = [
+            source.model_copy(update={"display_name": "changed-after-turn.txt"})
+            for source in admitted.sources
+        ]
+        workspace_store.save(
+            admitted.model_copy(
+                update={
+                    "revision": admitted.revision + 1,
+                    "sources": changed_sources,
+                }
+            )
+        )
+        reread = client.get(diagnostics_url)
+        assert reread.status_code == 200, reread.text
+        assert reread.json()["workspace_revision"] == admitted.revision
+        assert {
+            row["display_name"] for row in reread.json()["sources"]
+        } == {source.display_name for source in admitted.sources}
+
+
+def test_rejected_generation_details_are_private_and_include_output_limit(
+    tmp_path: Path,
+) -> None:
+    with _conversation_client(tmp_path) as (client, runtime, _captures, generator):
+        workspace_id, alpha_sid, _beta_sid, _alpha_doc = _seed_workspace(
+            client, key="private-generation-validation-diagnostic"
+        )
+        runtime.settings.generation = runtime.settings.generation.model_copy(
+            update={"max_output_tokens": 321}
+        )
+        runtime.settings.diagnostics = runtime.settings.diagnostics.model_copy(
+            update={"capture_rejected_generation_output": True}
+        )
+        rejected = json.dumps(
+            {
+                "abstain": False,
+                "blocks": [],
+                "abstention_reason": None,
+                "unrecognized": "private-invalid-output-" + "x" * 3000,
+            }
+        )
+        generator._response_fn = lambda _request: rejected  # type: ignore[attr-defined]
+
+        response = client.post(
+            f"/v1/workspaces/{workspace_id}/query",
+            json={
+                "question": f"What does {ALPHA_SCOPE_MARKER} say?",
+                "source_ids": [alpha_sid],
+            },
+        )
+
+        assert response.status_code == 502, response.text
+        assert response.json()["error"]["code"] == "response_parse_error"
+        trace_id = response.json()["trace_id"]
+        trace = ProductTraceStore(runtime.settings).get(trace_id)
+        assert trace is not None
+        assert trace.internal_diagnostics is not None
+        assert trace.internal_diagnostics.max_output_tokens == 321
+        assert (
+            trace.internal_diagnostics.validation_failure_detail
+            == "unexpected_or_missing_top_level_keys"
+        )
+        excerpt = trace.internal_diagnostics.rejected_response_excerpt
+        assert excerpt is not None
+        assert len(excerpt) <= 2048
+        assert "private-invalid-output" in excerpt
+
+        public_trace = client.get(f"/v1/trace/{trace_id}")
+        assert public_trace.status_code == 200, public_trace.text
+        assert "internal_diagnostics" not in public_trace.text
+        assert "private-invalid-output" not in public_trace.text
 
 
 def test_conflicting_abstention_returns_unverified_leads_without_citations_or_memory_capture(
@@ -1292,6 +1420,66 @@ def test_query_remains_independent_single_turn(tmp_path: Path) -> None:
         assert "CURRENT USER QUESTION" in "\n".join(
             "\n".join(m.content for m in r.messages) for r in captures["generator_requests"]
         ) or outcome.status in {"answered", "insufficient_evidence", "model_abstain"}
+
+
+def test_workspace_api_publishes_answered_response_with_missing_nullable_reason(
+    tmp_path: Path,
+) -> None:
+    with _conversation_client(tmp_path) as (
+        client,
+        runtime,
+        captures,
+        generator,
+    ):
+        workspace_id, source_id, _, _ = _seed_workspace(client)
+
+        def _response_without_reason(request) -> str:
+            captures["generator_requests"].append(request)
+            assert (request.metadata or {}).get("prompt_contract") == GROUNDED_ANSWER_V2
+            prompt = "\n".join(message.content for message in request.messages)
+            handles = list(
+                dict.fromkeys(re.findall(r"\[EVIDENCE (E[1-9][0-9]*)\]", prompt))
+            )
+            assert handles
+            return json.dumps(
+                {
+                    "abstain": False,
+                    "blocks": [
+                        {
+                            "text": "Synthetic grounded answer.",
+                            "evidence_handles": [handles[0]],
+                        }
+                    ],
+                }
+            )
+
+        generator._response_fn = _response_without_reason  # type: ignore[attr-defined]
+        captures["generator_requests"].clear()
+        response = client.post(
+            f"/v1/workspaces/{workspace_id}/conversation/turn",
+            json={
+                "question": "What is the synthetic alpha marker?",
+                "source_ids": [source_id],
+            },
+        )
+
+        assert response.status_code == 200, response.text
+        body = response.json()
+        assert body["status"] == "answered"
+        assert body["answer"] == "Synthetic grounded answer."
+        assert body["answer_blocks"][0]["text"] == "Synthetic grounded answer."
+        assert len(body["citations"]) == 1
+        assert body["citations"][0]["source_id"] == source_id
+        assert len(captures["generator_requests"]) == 1
+
+        trace = ProductTraceStore(runtime.settings).get(body["query_trace_id"])
+        assert trace is not None
+        assert trace.internal_diagnostics is not None
+        assert trace.internal_diagnostics.response_canonicalization_applied is True
+        assert (
+            trace.internal_diagnostics.response_canonicalization_operation
+            == ANSWERED_RESPONSE_CANONICALIZATION
+        )
 
 
 def test_conversation_trace_has_no_transcript(tmp_path: Path) -> None:

@@ -5,6 +5,8 @@ from __future__ import annotations
 import logging
 import sys
 import time
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass
 from typing import Any
 
 from offline_rag.config.models import AppSettings
@@ -19,13 +21,22 @@ from offline_rag.domain.indexing import (
     HybridRerankProvenance,
     HybridRerankRetrievalResult,
 )
-from offline_rag.hybrid.retrieve import HybridRetrievalError, HybridRetriever
+from offline_rag.hybrid.complementary import acquire_complements
+from offline_rag.hybrid.retrieve import (
+    HybridRetrievalError,
+    HybridRetriever,
+    RetrievalObservationFn,
+)
 from offline_rag.ingestion.discovery import validate_corpus_name
+from offline_rag.lexical.analyzer import TechnicalLexicalAnalyzer
 from offline_rag.observability.logging import log_event
 from offline_rag.rerank.config_hash import build_reranker_config_hash
 from offline_rag.rerank.cross_encoder import CrossEncoderReranker
 from offline_rag.rerank.fake import FakeReranker
-from offline_rag.rerank.input_builder import PlainPairInputBuilder
+from offline_rag.rerank.input_builder import (
+    ContextualPairInputBuilder,
+    PlainPairInputBuilder,
+)
 from offline_rag.rerank.protocol import Reranker
 from offline_rag.rerank.status import (
     describe_hybrid_rerank_status,
@@ -41,6 +52,143 @@ class HybridRerankRetrievalError(RuntimeError):
 logger = logging.getLogger(__name__)
 
 
+@dataclass(frozen=True, slots=True)
+class _CandidatePoolSelection:
+    candidates: tuple[HybridCandidate, ...]
+    nominated: tuple[HybridCandidate, ...]
+    displaced: tuple[HybridCandidate, ...]
+    reasons: dict[str, str]
+
+
+def _candidate_pool_selection(
+    *,
+    query: str,
+    candidates: tuple[HybridCandidate, ...],
+    limit: int,
+    nomination_enabled: bool,
+    source_name_by_document_id: Mapping[str, str] | None,
+    rrf_k: int,
+) -> _CandidatePoolSelection:
+    """Choose a bounded direct-plus-section pool without target-specific rules."""
+    direct = candidates[:limit]
+    if not nomination_enabled:
+        return _CandidatePoolSelection(
+            candidates=tuple(direct),
+            nominated=(),
+            displaced=(),
+            reasons={candidate.chunk_id: "direct" for candidate in direct},
+        )
+
+    if source_name_by_document_id is None:
+        raise HybridRerankRetrievalError(
+            "candidate nomination requires snapshot-bound source names"
+        )
+
+    protected = direct[: min(24, limit)]
+    protected_ids = {candidate.chunk_id for candidate in protected}
+    protected_parents = {
+        candidate.parent_chunk_id
+        for candidate in protected
+        if candidate.parent_chunk_id
+    }
+    analyzer = TechnicalLexicalAnalyzer()
+    query_terms = set(analyzer.analyze_query_terms(query))
+    sections: dict[tuple[str, tuple[str, ...]], list[HybridCandidate]] = {}
+    for candidate in candidates:
+        section = tuple(part.strip() for part in candidate.section_path if part.strip())
+        section_key = (candidate.document_id, section)
+        sections.setdefault(section_key, []).append(candidate)
+
+    def group_order(
+        item: tuple[tuple[str, tuple[str, ...]], list[HybridCandidate]],
+    ) -> tuple[float, float, int, tuple[str, tuple[str, ...]]]:
+        section_key, members = item
+        dense_ranks = [
+            member.fusion.dense_rank
+            for member in members
+            if member.fusion.dense_rank is not None
+        ]
+        lexical_ranks = [
+            member.fusion.lexical_rank
+            for member in members
+            if member.fusion.lexical_rank is not None
+        ]
+        branch_score = sum(
+            1.0 / (rrf_k + rank)
+            for rank in (
+                min(dense_ranks, default=10_000),
+                min(lexical_ranks, default=10_000),
+            )
+            if rank < 10_000
+        )
+        title = source_name_by_document_id.get(section_key[0], "")
+        heading_text = " ".join(section_key[1])
+        heading_terms = set(analyzer.analyze(f"{title} {heading_text}"))
+        overlap = len(query_terms & heading_terms)
+        best_rank = min(member.rank for member in members)
+        return (-branch_score, -float(overlap), best_rank, section_key)
+
+    nominated: list[HybridCandidate] = []
+    nominated_ids: set[str] = set()
+    nominated_parents = set(protected_parents)
+    nominated_document_counts: dict[str, int] = {}
+    nomination_limit = min(6, max(0, limit - len(protected)))
+    for section_key, members in sorted(sections.items(), key=group_order):
+        document_id, _section = section_key
+        if nominated_document_counts.get(document_id, 0) >= 2:
+            continue
+        eligible = sorted(
+            (candidate for candidate in members if candidate.rank > limit),
+            key=lambda candidate: (
+                -candidate.fusion.rrf_score,
+                candidate.rank,
+                candidate.chunk_id,
+            ),
+        )
+        for candidate in eligible:
+            parent_id = candidate.parent_chunk_id or candidate.chunk_id
+            if (
+                candidate.chunk_id in protected_ids
+                or candidate.chunk_id in nominated_ids
+                or parent_id in nominated_parents
+            ):
+                continue
+            nominated.append(candidate)
+            nominated_ids.add(candidate.chunk_id)
+            nominated_parents.add(parent_id)
+            nominated_document_counts[document_id] = (
+                nominated_document_counts.get(document_id, 0) + 1
+            )
+            if (
+                nominated_document_counts[document_id] >= 2
+                or len(nominated) >= nomination_limit
+            ):
+                break
+        if len(nominated) >= nomination_limit:
+            break
+
+    selected = list(protected) + nominated
+    reasons = {candidate.chunk_id: "direct" for candidate in protected}
+    reasons.update({candidate.chunk_id: "section_nomination" for candidate in nominated})
+    for candidate in direct[len(protected) :]:
+        if len(selected) >= limit:
+            break
+        if candidate.chunk_id not in reasons:
+            selected.append(candidate)
+            reasons[candidate.chunk_id] = "direct_refill"
+
+    selected_ids = {candidate.chunk_id for candidate in selected}
+    displaced = tuple(
+        candidate for candidate in direct if candidate.chunk_id not in selected_ids
+    )
+    return _CandidatePoolSelection(
+        candidates=tuple(selected[:limit]),
+        nominated=tuple(nominated),
+        displaced=displaced,
+        reasons=reasons,
+    )
+
+
 def _process_peak_rss_bytes() -> int | None:
     """Return the process lifetime RSS high-water mark on supported hosts."""
     try:
@@ -50,7 +198,7 @@ def _process_peak_rss_bytes() -> int | None:
 
     try:
         max_rss = int(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss)
-    except OSError, ValueError:
+    except (OSError, ValueError):
         return None
 
     if sys.platform.startswith("linux"):
@@ -58,6 +206,24 @@ def _process_peak_rss_bytes() -> int | None:
     if sys.platform == "darwin":
         return max_rss
     return None
+
+
+def merge_recovery_pools(
+    original: tuple[HybridCandidate, ...],
+    rewritten: list[HybridCandidate],
+    limit: int,
+) -> list[HybridCandidate]:
+    """Alternate ranks from both pools, reserving odd slots for the original."""
+    merged: dict[str, HybridCandidate] = {}
+    for index in range(max(len(original), len(rewritten))):
+        for pool in (original, rewritten):
+            if index >= len(pool):
+                continue
+            candidate = pool[index]
+            merged.setdefault(candidate.chunk_id, candidate)
+            if len(merged) == limit:
+                return list(merged.values())
+    return list(merged.values())
 
 
 def _sort_scored(
@@ -136,6 +302,16 @@ class HybridRerankRetriever:
         chunk_set_id: str | None = None,
         corpus_id: str | None = None,
         document_ids: frozenset[str] | None = None,
+        search_query: str | None = None,
+        source_name_by_document_id: Mapping[str, str] | None = None,
+        original_pool: tuple[HybridCandidate, ...] = (),
+        capture_pool: Callable[[tuple[HybridCandidate, ...]], None] | None = None,
+        capture_retrieval: RetrievalObservationFn | None = None,
+        checkpoint: Callable[[str], None] | None = None,
+        capture_complements: Callable[
+            [tuple[HybridCandidate, ...], list[str], int], None
+        ]
+        | None = None,
     ) -> HybridRerankRetrievalResult:
         if not query or not query.strip():
             raise HybridRerankRetrievalError("query must be non-empty")
@@ -167,34 +343,132 @@ class HybridRerankRetriever:
 
         if check_ready:
             self._require_ready(name)
-        rrk_hash = build_reranker_config_hash(self.settings)
+        quality = self.settings.retrieval_quality
+        if quality.candidate_nomination_enabled and input_k != 30:
+            raise HybridRerankRetrievalError(
+                "section-nomination-24-plus-6-v1 requires reranker.input_k=30"
+            )
+        if quality.candidate_depth is None:
+            dense_depth = int(self.settings.fusion.dense_top_k)
+            lexical_depth = int(self.settings.fusion.lexical_top_k)
+            retrieval_output_k = input_k
+        else:
+            dense_depth = int(quality.candidate_depth)
+            lexical_depth = int(quality.candidate_depth)
+            retrieval_output_k = max(input_k, dense_depth)
+
+        contextual = bool(quality.contextual_reranking_enabled)
+        if contextual:
+            if source_name_by_document_id is None:
+                raise HybridRerankRetrievalError(
+                    "contextual reranking requires snapshot-bound source names"
+                )
+            input_builder = ContextualPairInputBuilder(
+                source_name_by_document_id=source_name_by_document_id,
+                metadata_token_limit=int(quality.contextual_metadata_max_tokens),
+            )
+        else:
+            input_builder = self._input_builder
+        input_contract = getattr(input_builder, "contract", rrk.input_construction)
+        rrk_hash = build_reranker_config_hash(
+            self.settings,
+            input_construction=input_contract,
+            contextual_metadata_max_tokens=(
+                int(quality.contextual_metadata_max_tokens) if contextual else None
+            ),
+        )
 
         wall_t0 = time.perf_counter()
+        if checkpoint is not None:
+            checkpoint("before_hybrid_retrieval")
         t_hybrid = time.perf_counter()
+        hybrid_kwargs = {
+            "query": (search_query if search_query is not None else query).strip(),
+            "corpus_name": name,
+            "top_k": retrieval_output_k,
+            "dense_index_id": dense_index_id,
+            "dense_collection_name": dense_collection_name,
+            "lexical_index_id": lexical_index_id,
+            "chunk_set_id": chunk_set_id,
+            "corpus_id": corpus_id,
+            "document_ids": document_ids,
+            "dense_top_k": dense_depth,
+            "lexical_top_k": lexical_depth,
+            "nomination_contract": (
+                "section-nomination-24-plus-6-v1"
+                if quality.candidate_nomination_enabled
+                else None
+            ),
+        }
+        if capture_complements is not None:
+            if document_ids is None or not all(
+                (
+                    dense_index_id,
+                    dense_collection_name,
+                    lexical_index_id,
+                    chunk_set_id,
+                    corpus_id,
+                )
+            ):
+                raise HybridRerankRetrievalError(
+                    "complementary evidence requires snapshot and source binding"
+                )
+            hybrid_kwargs["request_query_vectors"] = {}
+        if capture_retrieval is not None:
+            hybrid_kwargs["capture_retrieval"] = capture_retrieval
         try:
-            hybrid_result = self._hybrid.retrieve(
-                query=query.strip(),
-                corpus_name=name,
-                top_k=input_k,
-                dense_index_id=dense_index_id,
-                dense_collection_name=dense_collection_name,
-                lexical_index_id=lexical_index_id,
-                chunk_set_id=chunk_set_id,
-                corpus_id=corpus_id,
-                document_ids=document_ids,
-            )
+            hybrid_result = self._hybrid.retrieve(**hybrid_kwargs)
         except HybridRetrievalError as exc:
             raise HybridRerankRetrievalError(str(exc)) from exc
         hybrid_s = time.perf_counter() - t_hybrid
         hybrid_ms = int(hybrid_s * 1000)
 
-        pool = list(hybrid_result.candidates)
+        if checkpoint is not None:
+            checkpoint("after_hybrid_retrieval")
+        if capture_complements is not None:
+            acquisition_started = time.perf_counter()
+            try:
+                nominees, sources = acquire_complements(
+                    self._hybrid, hybrid_result, hybrid_kwargs, checkpoint
+                )
+            except HybridRetrievalError as exc:
+                raise HybridRerankRetrievalError(str(exc)) from exc
+            capture_complements(
+                nominees,
+                sources,
+                int((time.perf_counter() - acquisition_started) * 1000),
+            )
+        selected = _candidate_pool_selection(
+            query=(search_query if search_query is not None else query).strip(),
+            candidates=tuple(hybrid_result.candidates),
+            limit=input_k,
+            nomination_enabled=bool(quality.candidate_nomination_enabled),
+            source_name_by_document_id=source_name_by_document_id,
+            rrf_k=int(self.settings.fusion.rrf_k),
+        )
+        pool = list(selected.candidates)
+        assert_document_scope(
+            original_pool,
+            document_ids,
+            error_cls=HybridRerankRetrievalError,
+            stage="recovery-original-pool",
+        )
+        if original_pool:
+            pool = merge_recovery_pools(original_pool, pool, input_k)
         assert_document_scope(
             pool,
             document_ids,
             error_cls=HybridRerankRetrievalError,
             stage="hybrid-rerank-input",
         )
+        selection_reasons = dict(selected.reasons)
+        if original_pool:
+            original_ids = {candidate.chunk_id for candidate in original_pool}
+            for candidate in pool:
+                if candidate.chunk_id in original_ids:
+                    selection_reasons[candidate.chunk_id] = "original_retained"
+        if capture_pool is not None:
+            capture_pool(tuple(pool))
         pool_ids = [candidate.chunk_id for candidate in pool]
         hybrid_breakdown = hybrid_result.metadata.get("latency_ms")
         if not isinstance(hybrid_breakdown, dict):
@@ -213,6 +487,24 @@ class HybridRerankRetriever:
                 "input_pool_size": 0,
                 "input_pool_chunk_ids": [],
                 "output_k": final_k,
+                "dense_depth": dense_depth,
+                "lexical_depth": lexical_depth,
+                "candidate_depth": quality.candidate_depth,
+                "nomination_enabled": bool(quality.candidate_nomination_enabled),
+                "nominated_candidates": [],
+                "displaced_candidates": [
+                    {
+                        "chunk_id": candidate.chunk_id,
+                        "document_id": candidate.document_id,
+                        "rank": candidate.rank,
+                        "score": float(candidate.fusion.rrf_score),
+                    }
+                    for candidate in selected.displaced
+                ],
+                "candidate_selection_reasons": {},
+                "contextual_metadata_token_counts": {},
+                "contextual_input_contract": input_contract,
+                "all_reranked_candidate_scores": [],
                 "latency_ms": {
                     "hybrid": hybrid_ms,
                     "pair_build": 0,
@@ -273,7 +565,7 @@ class HybridRerankRetriever:
 
         t_pairs = time.perf_counter()
         try:
-            pairs = self._input_builder.build(query=query, candidates=pool)
+            pairs = input_builder.build(query=query, candidates=pool)
         except Exception as exc:
             raise HybridRerankRetrievalError(
                 f"pair construction failed: {exc}"
@@ -283,7 +575,14 @@ class HybridRerankRetriever:
 
         t_infer = time.perf_counter()
         try:
-            scores = self._reranker.score_pairs(pairs)
+            score_with_observations = getattr(
+                self._reranker, "score_pairs_with_context_observations", None
+            )
+            if callable(score_with_observations):
+                scores, contextual_token_counts = score_with_observations(pairs)
+            else:
+                scores = self._reranker.score_pairs(pairs)
+                contextual_token_counts = [0] * len(scores)
         except Exception as exc:
             scorer_ms = int((time.perf_counter() - t_infer) * 1000)
             if isinstance(self._reranker, CrossEncoderReranker):
@@ -315,8 +614,26 @@ class HybridRerankRetriever:
         # Locked semantic envelope: finalized reranker input → final candidate list.
         t_rerank_envelope = t_infer
         t_sort = time.perf_counter()
+        if checkpoint is not None:
+            checkpoint("after_reranking")
         ordered = _sort_scored(pool, scores)
         truncated = ordered[:final_k]
+        all_reranked_scores = [
+            {
+                "chunk_id": candidate.chunk_id,
+                "rank": rank,
+                "score": float(score),
+            }
+            for rank, (candidate, score) in enumerate(ordered, start=1)
+        ]
+        if len(contextual_token_counts) != len(pool):
+            raise HybridRerankRetrievalError(
+                "context token observation count does not match reranker input"
+            )
+        contextual_tokens_by_chunk_id = {
+            candidate.chunk_id: int(contextual_token_counts[index])
+            for index, candidate in enumerate(pool)
+        }
         candidates: list[HybridRerankCandidate] = []
         for rank, (source, score) in enumerate(truncated, start=1):
             candidates.append(
@@ -367,6 +684,32 @@ class HybridRerankRetriever:
             "input_pool_size": len(pool),
             "input_pool_chunk_ids": pool_ids,
             "output_k": final_k,
+            "dense_depth": dense_depth,
+            "lexical_depth": lexical_depth,
+            "candidate_depth": quality.candidate_depth,
+            "nomination_enabled": bool(quality.candidate_nomination_enabled),
+            "nominated_candidates": [
+                {
+                    "chunk_id": candidate.chunk_id,
+                    "document_id": candidate.document_id,
+                    "rank": candidate.rank,
+                    "score": float(candidate.fusion.rrf_score),
+                }
+                for candidate in selected.nominated
+            ],
+            "displaced_candidates": [
+                {
+                    "chunk_id": candidate.chunk_id,
+                    "document_id": candidate.document_id,
+                    "rank": candidate.rank,
+                    "score": float(candidate.fusion.rrf_score),
+                }
+                for candidate in selected.displaced
+            ],
+            "candidate_selection_reasons": selection_reasons,
+            "contextual_metadata_token_counts": contextual_tokens_by_chunk_id,
+            "contextual_input_contract": input_contract,
+            "all_reranked_candidate_scores": all_reranked_scores,
             "latency_ms": {
                 "hybrid": hybrid_ms,
                 "pair_build": pair_build_ms,

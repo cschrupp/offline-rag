@@ -113,6 +113,7 @@ class DenseRetriever:
         collection_name: str | None = None,
         chunk_set_id: str | None = None,
         document_ids: frozenset[str] | None = None,
+        request_query_vectors: dict[str, list[float]] | None = None,
     ) -> DenseRetrievalResult:
         if not query or not query.strip():
             raise DenseRetrievalError("query must be non-empty")
@@ -145,7 +146,6 @@ class DenseRetriever:
                 "together or all omitted"
             )
 
-        embedder = self._embedder or make_embedder(self.settings)
         if self._backend is None:
             self._backend = QdrantLocalBackend(self.settings.paths.qdrant_storage)
 
@@ -153,7 +153,17 @@ class DenseRetriever:
         # raw embedder/backend faults while keeping original exception as cause.
         embed_started = time.perf_counter()
         try:
-            query_vector = embedder.embed_query(query.strip())
+            effective_query = query.strip()
+            if (
+                request_query_vectors is not None
+                and effective_query in request_query_vectors
+            ):
+                query_vector = request_query_vectors[effective_query]
+            else:
+                embedder = self._embedder or make_embedder(self.settings)
+                query_vector = embedder.embed_query(effective_query)
+                if request_query_vectors is not None:
+                    request_query_vectors[effective_query] = query_vector
             embed_ms = int((time.perf_counter() - embed_started) * 1000)
             search_started = time.perf_counter()
             hits = self._backend.search(
