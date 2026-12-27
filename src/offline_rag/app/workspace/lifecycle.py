@@ -343,7 +343,9 @@ class WorkspaceLifecycleService:
             ]
         payload = {"target_context_config_hash": target_context_config_hash}
 
-        with WorkspaceMutationLease(self.settings, workspace_id) as lease:
+        lease = WorkspaceMutationLease(self.settings, workspace_id)
+        lease.acquire(blocking=control is not None)
+        with lease:
             operation = self.operations.begin(
                 workspace_id=workspace_id,
                 idempotency_key=idempotency_key,
@@ -785,7 +787,7 @@ class WorkspaceLifecycleService:
         from offline_rag.app.workspace.models import canonical_operation_fingerprint
 
         lease = WorkspaceMutationLease(self.settings, workspace_id)
-        lease.acquire(blocking=True)
+        lease.acquire(blocking=kind is not ManagedOperationKind.WORKSPACE_CONTEXT_REPUBLISH)
         try:
             fingerprint = canonical_operation_fingerprint(
                 kind=kind,
