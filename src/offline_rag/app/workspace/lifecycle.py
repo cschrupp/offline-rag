@@ -829,6 +829,17 @@ class WorkspaceLifecycleService:
                     lease=lease,
                 )
 
+            for active_operation in self.operations.list_for_workspace(workspace_id):
+                if active_operation.status in {
+                    ManagedOperationStatus.PENDING,
+                    ManagedOperationStatus.PREPARING,
+                    ManagedOperationStatus.RUNNING,
+                } and ManagedOperationKind.WORKSPACE_CONTEXT_REPUBLISH in {
+                    active_operation.kind,
+                    kind,
+                }:
+                    raise _conflict(workspace_id, "workspace_mutation_in_progress")
+
             # NEW key: cheap preconditions before capacity / reservation.
             record = self.store.get(workspace_id)
             if record.status is WorkspaceStatus.TOMBSTONED:

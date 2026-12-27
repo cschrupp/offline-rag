@@ -488,6 +488,7 @@ export type ProgressStage =
 export type OperationKind =
   | "workspace_create"
   | "workspace_metadata_patch"
+  | "workspace_context_republish"
   | "workspace_delete"
   | "source_add"
   | "source_remove"

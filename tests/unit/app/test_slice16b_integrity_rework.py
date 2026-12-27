@@ -31,7 +31,10 @@ from offline_rag.app.snapshot import (
 )
 from offline_rag.app.workspace.leases import WorkspaceMutationLease
 from offline_rag.app.workspace.lifecycle import WorkspaceLifecycleService
-from offline_rag.app.workspace.models import ManagedOperationStatus
+from offline_rag.app.workspace.models import (
+    ManagedOperationKind,
+    ManagedOperationStatus,
+)
 from offline_rag.app.workspace.mutation_ops import ManagedOperationStore
 from offline_rag.app.workspace.publication_journal import (
     NonEmptyPublicationCoordinator,
@@ -769,28 +772,56 @@ def test_context_republication_negative_controls(
         store = WorkspaceStore(runtime.settings)
         original = store.get(wid)
         original_snapshot_id = original.current_snapshot_id
-        lifecycle = WorkspaceLifecycleService(runtime)
+        url = f"/v1/workspaces/{wid}/context-republication"
+        stale_revision = client.post(
+            url,
+            headers={
+                "If-Match": f'"{original.revision + 1}"',
+                "Idempotency-Key": "context-stale-revision",
+            },
+        )
+        assert stale_revision.status_code == 409
+        assert stale_revision.json()["details"]["reason"] == "revision_conflict"
 
-        with pytest.raises(AppError) as stale_revision:
-            lifecycle.republish_context_binding(
-                wid,
-                expected_revision=original.revision + 1,
-                idempotency_key="context-stale-revision",
-            )
-        assert stale_revision.value.details["reason"] == "revision_conflict"
-        assert runtime.publication.published_snapshot_id(
-            original.backing_corpus_name
-        ) == (original_snapshot_id)
+        operations = ManagedOperationStore(runtime.settings)
+        reserved = operations.begin(
+            workspace_id=wid,
+            idempotency_key="other-source-operation",
+            kind=ManagedOperationKind.SOURCE_ADD,
+            request_payload={"files": []},
+            expected_revision=original.revision,
+        )
+        blocked = client.post(
+            url,
+            headers={
+                "If-Match": f'"{original.revision}"',
+                "Idempotency-Key": "context-concurrent",
+            },
+        )
+        assert blocked.status_code == 409
+        assert blocked.json()["details"]["reason"] == "workspace_mutation_in_progress"
+        operations.interrupt_all_nonterminal()
+        assert _wait(client, reserved.operation_id)["status"] == "interrupted"
 
         runtime.settings.context.strategy = "child-only"
         runtime.settings.indexing.embedding.revision = "changed-upstream-test-revision"
-        with pytest.raises(AppError) as upstream_mismatch:
-            lifecycle.republish_context_binding(
-                wid,
-                expected_revision=original.revision,
-                idempotency_key="context-upstream-mismatch",
-            )
-        assert upstream_mismatch.value.details["reason"] == "embedding_config_stale"
+        question = client.post(
+            f"/v1/workspaces/{wid}/conversation/turn",
+            json={"question": "What does the manual say about valve torque?"},
+        )
+        assert question.status_code == 409
+        assert question.json()["details"]["reason"] == "embedding_config_stale"
+        admitted = client.post(
+            url,
+            headers={
+                "If-Match": f'"{original.revision}"',
+                "Idempotency-Key": "context-upstream-mismatch",
+            },
+        )
+        assert admitted.status_code == 202, admitted.text
+        failed = _wait(client, admitted.json()["operation_id"])
+        assert failed["status"] == "failed"
+        assert failed["error"]["details"]["reason"] == "embedding_config_stale"
         assert runtime.publication.published_snapshot_id(
             original.backing_corpus_name
         ) == (original_snapshot_id)
