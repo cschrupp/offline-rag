@@ -125,7 +125,7 @@ class ConversationTraceStore:
                 record = ConversationTraceRecord.model_validate_json(
                     path.read_text(encoding="utf-8")
                 )
-            except OSError, ValueError:
+            except (OSError, ValueError):
                 return None
             created = record.created_at
             if created.tzinfo is None:
@@ -148,7 +148,7 @@ class ConversationTraceStore:
                 record = ConversationTraceRecord.model_validate_json(
                     path.read_text(encoding="utf-8")
                 )
-            except OSError, ValueError:
+            except (OSError, ValueError):
                 path.unlink(missing_ok=True)
                 continue
             created = record.created_at

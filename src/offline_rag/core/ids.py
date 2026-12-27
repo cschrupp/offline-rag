@@ -56,6 +56,7 @@ FIRST_ANCHOR_OWNS_V1 = "first-anchor-owns-v1"
 SUPPRESS_CONTAINED_CHILDREN_V1 = "suppress-contained-children-v1"
 NEIGHBOR_WINDOW_V1 = "neighbor-window-v1"
 PLAIN_EVIDENCE_V1 = "plain-evidence-v1"
+STRUCTURED_TABLE_PARENT_BINDING_V1 = "structured-table-parent-binding-v1"
 CONTEXT_STRATEGIES = frozenset(
     {"child-only", "parent", "neighbors", "parent+neighbors"}
 )

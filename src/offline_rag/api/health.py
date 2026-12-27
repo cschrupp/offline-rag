@@ -49,7 +49,7 @@ def runtime_revision(response: Response) -> dict[str, str | None]:
             revision = (
                 manifest.get("source_sha") if isinstance(manifest, dict) else None
             )
-        except OSError, ValueError:
+        except (OSError, ValueError):
             revision = None
     response.headers["Cache-Control"] = "no-store"
     return {

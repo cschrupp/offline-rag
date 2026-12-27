@@ -1361,6 +1361,10 @@ button.snapshot-badge {
   margin-left: auto;
 }
 
+.drawer-panel-diagnostics {
+  width: min(72rem, 96vw);
+}
+
 .drawer-body {
   margin-top: var(--space-3);
 }

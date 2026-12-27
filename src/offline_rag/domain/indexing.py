@@ -653,6 +653,11 @@ class ContextAssemblyDiagnostics(BaseModel):
     clipping_occurred: bool = False
     dedup_hits: NonNegativeInt = 0
     containment_suppressions: NonNegativeInt = 0
+    parent_memberships_verified: NonNegativeInt = 0
+    contiguous_bindings_verified: NonNegativeInt = 0
+    structured_table_bindings_verified: NonNegativeInt = 0
+    full_parent_emissions: NonNegativeInt = 0
+    structured_table_child_fallbacks: NonNegativeInt = 0
 
 
 class HybridRerankContextResult(BaseModel):

@@ -15,6 +15,7 @@ from offline_rag.recovery.contracts import (
 from offline_rag.sufficiency.contracts import ExactNonBlankStr
 
 RECOVERY_REWRITE_PROMPT_V1 = "recovery-query-rewrite-v1"
+CONDITIONAL_RECOVERY_REWRITE_PROMPT_V1 = "conditional-recovery-rewrite-v1"
 RECOVERY_REWRITE_OUTPUT_V1 = "recovery-rewrite-output-v1"
 RECOVERY_REWRITER_ADAPTER_V1 = "openai-compatible-recovery-rewriter-v1"
 
@@ -28,10 +29,12 @@ class RecoveryRewriteError(RuntimeError):
         *,
         failure_reason: str = "provider_error",
         provenance: RecoveryRewriteProvenanceV1 | None = None,
+        provider_http_status: int | None = None,
     ) -> None:
         super().__init__(message)
         self.failure_reason = failure_reason
         self.provenance = provenance
+        self.provider_http_status = provider_http_status
 
 
 class RecoveryRewriteInputV1(BaseModel):
@@ -59,7 +62,9 @@ class RecoveryRewriteProvenanceV1(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    prompt_contract: Literal["recovery-query-rewrite-v1"] = RECOVERY_REWRITE_PROMPT_V1
+    prompt_contract: Literal[
+        "recovery-query-rewrite-v1", "conditional-recovery-rewrite-v1"
+    ] = RECOVERY_REWRITE_PROMPT_V1
     output_contract: Literal["recovery-rewrite-output-v1"] = RECOVERY_REWRITE_OUTPUT_V1
     adapter_contract: ExactNonBlankStr
     rewriter_config_hash: ExactNonBlankStr

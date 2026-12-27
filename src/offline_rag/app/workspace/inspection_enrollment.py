@@ -206,7 +206,7 @@ def verified_companion_bindings(
                 state_entry=state_entry,
                 workspace_id=workspace_id,
             )
-        except OSError, ValueError, TypeError, RuntimeError:
+        except (OSError, ValueError, TypeError, RuntimeError):
             incomplete = True
             continue
         verified.append(candidate_binding)
@@ -366,7 +366,7 @@ def prepare_inspection_companion_for_publication(
                 expected_workspace_id=previous_record.workspace_id,
                 expected_snapshot_id=previous_record.current_snapshot_id,
             )
-        except OSError, ValueError, TypeError, RuntimeError:
+        except (OSError, ValueError, TypeError, RuntimeError):
             previous_companion = None
             incomplete = True
         if previous_companion is not None:
@@ -402,7 +402,7 @@ def prepare_inspection_companion_for_publication(
                 state_entry=state_entry,
                 manifest_entry=manifest_entry,
             )
-        except OSError, ValueError, TypeError, RuntimeError:
+        except (OSError, ValueError, TypeError, RuntimeError):
             incomplete = True
             continue
         bindings_by_source[source.source_id] = binding

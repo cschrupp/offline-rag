@@ -193,7 +193,7 @@ def product_api_key_is_managed(root: Path) -> bool:
         return False
     try:
         raw = json.loads(path.read_text(encoding="utf-8"))
-    except OSError, json.JSONDecodeError, ValueError:
+    except (OSError, json.JSONDecodeError, ValueError):
         return False
     if not isinstance(raw, dict):
         return False

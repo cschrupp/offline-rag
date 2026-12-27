@@ -20,17 +20,23 @@ from offline_rag.domain.indexing import (
     HybridRetrievalResult,
 )
 from offline_rag.rerank.config_hash import build_reranker_config_hash
+from offline_rag.rerank.cross_encoder import _contextualized_passage
 from offline_rag.rerank.evaluate import HybridRerankRetrievalEvaluator
 from offline_rag.rerank.fake import (
     FakeReranker,
     FakeRerankerError,
     fake_rerank_digest_score,
 )
-from offline_rag.rerank.input_builder import PairInputError, PlainPairInputBuilder
+from offline_rag.rerank.input_builder import (
+    ContextualPairInputBuilder,
+    PairInputError,
+    PlainPairInputBuilder,
+)
 from offline_rag.rerank.protocol import RerankerPair
 from offline_rag.rerank.retrieve import (
     HybridRerankRetrievalError,
     HybridRerankRetriever,
+    _candidate_pool_selection,
 )
 
 
@@ -90,6 +96,32 @@ def test_reranker_config_hash_payload_and_ignores_output_k() -> None:
     assert settings.reranker.model.revision == BGE_RERANKER_PINNED_REVISION
 
 
+def test_crq_reranker_identity_preserves_defaults_and_binds_context() -> None:
+    settings = AppSettings()
+    quality = settings.retrieval_quality
+    assert quality.candidate_depth is None
+    assert quality.candidate_nomination_enabled is False
+    assert quality.contextual_reranking_enabled is False
+
+    default_hash = build_reranker_config_hash(settings)
+    assert build_reranker_config_hash(
+        settings, input_construction=settings.reranker.input_construction
+    ) == default_hash
+
+    contextual_hash = build_reranker_config_hash(
+        settings,
+        input_construction="contextualized-pair-v1",
+        contextual_metadata_max_tokens=128,
+    )
+    smaller_contextual_hash = build_reranker_config_hash(
+        settings,
+        input_construction="contextualized-pair-v1",
+        contextual_metadata_max_tokens=64,
+    )
+    assert contextual_hash != default_hash
+    assert smaller_contextual_hash != contextual_hash
+
+
 def test_plain_pair_input_builder() -> None:
     builder = PlainPairInputBuilder()
     spaced = HybridCandidate.model_construct(
@@ -132,6 +164,198 @@ def test_plain_pair_input_builder() -> None:
     )
     with pytest.raises(PairInputError, match="invariant failure"):
         builder.build(query="q", candidates=[blank])
+
+
+def _candidate_for_pool(
+    rank: int,
+    *,
+    document_id: str = "doc_direct",
+    section_path: list[str] | None = None,
+    parent_chunk_id: str | None = None,
+    dense_rank: int | None = None,
+    lexical_rank: int | None = None,
+    rrf_score: float | None = None,
+) -> HybridCandidate:
+    return HybridCandidate(
+        rank=rank,
+        score=rrf_score if rrf_score is not None else 1.0 / rank,
+        chunk_id=f"chunk-{rank:03d}",
+        document_id=document_id,
+        parent_chunk_id=parent_chunk_id,
+        text=f"candidate {rank}",
+        section_path=section_path or [],
+        fusion=FusionProvenance(
+            rrf_score=rrf_score if rrf_score is not None else 1.0 / rank,
+            dense_rank=dense_rank,
+            dense_score=0.5 if dense_rank is not None else None,
+            lexical_rank=lexical_rank,
+            lexical_score=0.5 if lexical_rank is not None else None,
+        ),
+    )
+
+
+def test_crq_nomination_preserves_direct_pool_and_bounds_nominations() -> None:
+    candidates = [
+        _candidate_for_pool(rank, parent_chunk_id=f"parent-{rank}")
+        for rank in range(1, 31)
+    ]
+    candidates.extend(
+        [
+            _candidate_for_pool(
+                31,
+                document_id="doc_a",
+                section_path=["Magnetic resonance operations"],
+                parent_chunk_id="parent-a1",
+                dense_rank=2,
+                lexical_rank=2,
+                rrf_score=0.03,
+            ),
+            _candidate_for_pool(
+                32,
+                document_id="doc_a",
+                section_path=["Magnetic resonance operations"],
+                parent_chunk_id="parent-a1",
+                dense_rank=3,
+                lexical_rank=3,
+                rrf_score=0.02,
+            ),
+            _candidate_for_pool(
+                33,
+                document_id="doc_a",
+                section_path=["Magnetic resonance operations"],
+                parent_chunk_id="parent-a2",
+                dense_rank=4,
+                lexical_rank=4,
+                rrf_score=0.015,
+            ),
+        ]
+    )
+    candidates.extend(
+        _candidate_for_pool(
+            rank,
+            document_id=f"doc_{rank}",
+            section_path=[f"Section {rank}"],
+            parent_chunk_id=f"parent-{rank}",
+            dense_rank=20 + rank,
+            lexical_rank=20 + rank,
+            rrf_score=0.005,
+        )
+        for rank in range(34, 40)
+    )
+
+    selected = _candidate_pool_selection(
+        query="magnetic resonance noise",
+        candidates=tuple(candidates),
+        limit=30,
+        nomination_enabled=True,
+        source_name_by_document_id={"doc_a": "Well Logging Manual"},
+        rrf_k=60,
+    )
+
+    assert [candidate.rank for candidate in selected.candidates[:24]] == list(
+        range(1, 25)
+    )
+    assert len(selected.nominated) == 6
+    assert len({candidate.chunk_id for candidate in selected.candidates}) == 30
+    assert len({candidate.parent_chunk_id for candidate in selected.nominated}) == 6
+    assert sum(candidate.document_id == "doc_a" for candidate in selected.nominated) == 2
+    assert selected.nominated[0].rank == 31
+    assert selected.nominated[1].rank == 33
+    assert all(candidate.rank > 30 for candidate in selected.nominated)
+    assert {candidate.rank for candidate in selected.displaced} == set(range(25, 31))
+    assert selected.reasons["chunk-031"] == "section_nomination"
+
+
+def test_crq_nomination_refills_direct_candidates_and_disabled_is_direct_parity() -> None:
+    direct_candidates = tuple(
+        _candidate_for_pool(rank, parent_chunk_id=f"parent-{rank}")
+        for rank in range(1, 31)
+    )
+    candidates = direct_candidates + (
+        _candidate_for_pool(
+            31,
+            document_id="doc_new",
+            section_path=["New section"],
+            parent_chunk_id="parent-new",
+            dense_rank=8,
+            lexical_rank=9,
+            rrf_score=0.02,
+        ),
+    )
+    direct = _candidate_pool_selection(
+        query="query",
+        candidates=direct_candidates,
+        limit=30,
+        nomination_enabled=False,
+        source_name_by_document_id=None,
+        rrf_k=60,
+    )
+    nominated = _candidate_pool_selection(
+        query="query",
+        candidates=candidates,
+        limit=30,
+        nomination_enabled=True,
+        source_name_by_document_id={},
+        rrf_k=60,
+    )
+    assert direct.candidates == direct_candidates
+    assert nominated.candidates[:24] == direct_candidates[:24]
+    assert nominated.nominated == (candidates[-1],)
+    assert nominated.candidates[24] == candidates[-1]
+    assert nominated.candidates[25:] == direct_candidates[24:29]
+    assert nominated.displaced == (direct_candidates[29],)
+    assert nominated.reasons[candidates[-1].chunk_id] == "section_nomination"
+    assert all(
+        nominated.reasons[candidate.chunk_id] == "direct_refill"
+        for candidate in direct_candidates[24:29]
+    )
+
+
+class _WordTokenizer:
+    @staticmethod
+    def encode(text: str, add_special_tokens: bool = False) -> list[str]:
+        del add_special_tokens
+        return text.split()
+
+    @staticmethod
+    def decode(tokens: list[str], **_kwargs: Any) -> str:
+        return " ".join(tokens)
+
+    @staticmethod
+    def num_special_tokens_to_add(*, pair: bool) -> int:
+        return 3 if pair else 2
+
+
+def test_crq_contextual_input_preserves_original_passage_tokens_and_is_bounded() -> None:
+    candidate = _candidate_for_pool(
+        1,
+        document_id="doc_1",
+        section_path=["Resistivity", "Measurements"],
+    )
+    contextual = ContextualPairInputBuilder(
+        source_name_by_document_id={"doc_1": "Well Logging Manual"},
+        metadata_token_limit=8,
+    ).build(query="What is measured?", candidates=[candidate])[0]
+    rendered, added_tokens = _contextualized_passage(
+        _WordTokenizer(), contextual, max_length=1024
+    )
+    assert rendered.startswith(candidate.text)
+    assert added_tokens <= 8
+    assert "Well Logging Manual" in rendered
+    assert "Resistivity > Measurements" in rendered
+
+    too_long = RerankerPair(
+        chunk_id="long",
+        query_text="query",
+        passage_text=" ".join(["passage"] * 20),
+        context_text="Document title and section ancestry",
+        context_token_limit=8,
+    )
+    unchanged, no_extra_tokens = _contextualized_passage(
+        _WordTokenizer(), too_long, max_length=24
+    )
+    assert unchanged == too_long.passage_text
+    assert no_extra_tokens == 0
 
 
 def test_fake_rerank_digest_contract() -> None:

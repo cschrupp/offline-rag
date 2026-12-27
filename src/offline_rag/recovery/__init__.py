@@ -55,10 +55,13 @@ from offline_rag.recovery.replay import (
     replay_recovery_events,
 )
 from offline_rag.recovery.rewrite_config_hash import (
+    build_conditional_recovery_rewriter_config_hash,
+    build_conditional_recovery_rewriter_semantic_payload,
     build_recovery_rewriter_config_hash,
     build_recovery_rewriter_semantic_payload,
 )
 from offline_rag.recovery.rewrite_contracts import (
+    CONDITIONAL_RECOVERY_REWRITE_PROMPT_V1,
     RECOVERY_REWRITE_OUTPUT_V1,
     RECOVERY_REWRITE_PROMPT_V1,
     RECOVERY_REWRITER_ADAPTER_V1,
@@ -74,6 +77,7 @@ from offline_rag.recovery.rewrite_provider import (
 from offline_rag.recovery.trace import RecoveryRuntimeTraceV1
 
 __all__ = [
+    "CONDITIONAL_RECOVERY_REWRITE_PROMPT_V1",
     "CONTEXT_STOP_REASONS_V1",
     "MAX_ATTEMPT_NUMBER_V1",
     "MAX_RECOVERY_RETRIES_V1",
@@ -111,6 +115,8 @@ __all__ = [
     "RecoveryTerminalOutcomeV1",
     "adapt_context_to_recovery_diagnostics",
     "apply_recovery_event",
+    "build_conditional_recovery_rewriter_config_hash",
+    "build_conditional_recovery_rewriter_semantic_payload",
     "build_initial_recovery_state",
     "build_recovery_rewriter_config_hash",
     "build_recovery_rewriter_semantic_payload",

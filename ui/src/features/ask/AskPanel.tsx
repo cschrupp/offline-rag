@@ -51,6 +51,7 @@ type Props = {
   onAsk: () => void;
   onRetryQuestion?: (turn: IncompleteUserTurn) => void;
   canRetryQuestion?: (turn: IncompleteUserTurn) => boolean;
+  onInspectFailedTurn?: (turn: IncompleteUserTurn) => void;
   onConversationAction: (
     entryId: string,
     operation: ConversationActionOperation,
@@ -118,6 +119,7 @@ export function AskPanel({
   onAsk,
   onRetryQuestion,
   canRetryQuestion,
+  onInspectFailedTurn,
   onConversationAction,
   onSummarizeRecentConversation,
   canSummarizeRecentConversation,
@@ -378,9 +380,10 @@ export function AskPanel({
                   <p className="conversation-role">Seneca</p>
                   {turn.status === "pending" ? (
                     <p className="muted" role="status">
-                      Searching your selected sources… If the local generator
-                      reports the known runner connection reset, Seneca retries
-                      once using the same evidence.
+                      Searching your selected sources. When conditional recovery
+                      is enabled, an initial insufficient-support result can
+                      trigger one additional search before this turn returns a
+                      single final answer.
                     </p>
                   ) : (
                     <>
@@ -394,6 +397,14 @@ export function AskPanel({
                         onEdit={editQuestion}
                         onRetry={canRetryQuestion?.(turn) ? () => onRetryQuestion?.(turn) : undefined}
                       />
+                      {turn.failure?.traceId && onInspectFailedTurn ? (
+                        <Button
+                          variant="secondary"
+                          onClick={() => onInspectFailedTurn(turn)}
+                        >
+                          View retrieval diagnostics
+                        </Button>
+                      ) : null}
                     </>
                   )}
                 </div>

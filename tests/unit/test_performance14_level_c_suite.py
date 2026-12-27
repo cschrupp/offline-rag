@@ -33,7 +33,6 @@ from offline_rag.evaluation.performance_14.suite_14_level_c import (
     generation_config_hash_level_c,
     load_frozen_suite_artifact_level_c,
     scientific_config_payload_level_c,
-    validate_frozen_suite_level_c,
     write_frozen_suite_artifact_level_c,
 )
 from offline_rag.evaluation.performance_14.suite_14c import QUERY_IDS_14C
@@ -51,6 +50,12 @@ LOCKED_GENCFG = (
 )
 LOCKED_CTXCFG = (
     "ctxcfg_b1742f41ecc03defbcf7c4e270fe22b4aa72db4a1af2c02a70d5560cd2ac8876"
+)
+CURRENT_TBIND_CTXCFG = (
+    "ctxcfg_63ac80de1eea6eb0c11e0a92719f86232e20ba389d648702fd58506ea3e5c5b8"
+)
+CURRENT_TBIND_PERFCFG = (
+    "perfcfg_4890afca5add96cf2c3d4f13c36936db6d99afde487931e7a388404c36602399"
 )
 
 
@@ -74,31 +79,42 @@ def test_population_and_protocol_pins() -> None:
 
 
 def test_frozen_identities_are_stable() -> None:
-    art = validate_frozen_suite_level_c(repo_root=REPO_ROOT)
-    assert art.suite_identity_hash == LOCKED_PERFSUITE
-    assert art.effective_config_id == LOCKED_PERFCFG
-    assert art.generation_config_hash == LOCKED_GENCFG
-    assert art.context_config_hash == LOCKED_CTXCFG
-    assert art.execution_authorized is False
-    assert art.authoritative_results_authorized is False
-    assert art.generation_excluded is False
-    assert art.generation_enabled is True
-    assert art.generation_streaming is False
-    assert art.retrieval_recovery_enabled is False
-    assert art.generation_model == GENERATION_MODEL_LEVEL_C
-    assert art.variants == [VARIANT_HYBRID_RERANK_CONTEXT_GENERATION]
-    assert len(art.case_ids) == 5
-    assert len(art.query_ids) == 5
+    frozen_path = REPO_ROOT / FROZEN_SUITE_REL_LEVEL_C
+    historical = json.loads(frozen_path.read_text(encoding="utf-8"))
+    assert historical["suite_identity_hash"] == LOCKED_PERFSUITE
+    assert historical["effective_config_id"] == LOCKED_PERFCFG
+    assert historical["generation_config_hash"] == LOCKED_GENCFG
+    assert historical["context_config_hash"] == LOCKED_CTXCFG
+
+    current = build_frozen_suite_artifact_level_c(repo_root=REPO_ROOT)
+    assert current.effective_config_id == CURRENT_TBIND_PERFCFG
+    assert current.context_config_hash == CURRENT_TBIND_CTXCFG
+    assert current.generation_config_hash == LOCKED_GENCFG
+    assert current.suite_identity_hash == LOCKED_PERFSUITE
+    assert current.execution_authorized is False
+    assert current.authoritative_results_authorized is False
+    assert current.generation_excluded is False
+    assert current.generation_enabled is True
+    assert current.generation_streaming is False
+    assert current.retrieval_recovery_enabled is False
+    assert current.generation_model == GENERATION_MODEL_LEVEL_C
+    assert current.variants == [VARIANT_HYBRID_RERANK_CONTEXT_GENERATION]
+    assert len(current.case_ids) == 5
+    assert len(current.query_ids) == 5
 
 
-def test_on_disk_artifact_roundtrip_preserves_identity() -> None:
+def test_on_disk_historical_artifact_is_unchanged_and_fails_current_validation() -> (
+    None
+):
     path = REPO_ROOT / FROZEN_SUITE_REL_LEVEL_C
-    assert path.is_file()
-    loaded = load_frozen_suite_artifact_level_c(repo_root=REPO_ROOT)
-    rebuilt = build_frozen_suite_artifact_level_c(repo_root=REPO_ROOT)
-    assert loaded.suite_identity_hash == rebuilt.suite_identity_hash == LOCKED_PERFSUITE
-    assert loaded.effective_config_id == rebuilt.effective_config_id == LOCKED_PERFCFG
-    assert loaded.model_dump(mode="json") == rebuilt.model_dump(mode="json")
+    original_bytes = path.read_bytes()
+    historical = json.loads(original_bytes)
+    assert historical["suite_identity_hash"] == LOCKED_PERFSUITE
+    assert historical["effective_config_id"] == LOCKED_PERFCFG
+    assert historical["context_config_hash"] == LOCKED_CTXCFG
+    with pytest.raises(Performance14Error, match="effective_config_id diverges"):
+        load_frozen_suite_artifact_level_c(repo_root=REPO_ROOT)
+    assert path.read_bytes() == original_bytes
 
 
 def test_write_is_create_exclusive_and_deterministic(tmp_path: Path) -> None:
@@ -108,7 +124,7 @@ def test_write_is_create_exclusive_and_deterministic(tmp_path: Path) -> None:
     assert first == second == target
     payload = json.loads(target.read_text(encoding="utf-8"))
     assert payload["suite_identity_hash"] == LOCKED_PERFSUITE
-    assert payload["effective_config_id"] == LOCKED_PERFCFG
+    assert payload["effective_config_id"] == CURRENT_TBIND_PERFCFG
     target.write_text('{"contract":"tampered"}\n', encoding="utf-8")
     with pytest.raises(Performance14Error, match="different content"):
         write_frozen_suite_artifact_level_c(path=target, repo_root=REPO_ROOT)
@@ -139,7 +155,7 @@ def test_perfcfg_stable_under_variant_config_key_reordering() -> None:
             scientific_config_payload_level_c(reordered_plan, repo_root=REPO_ROOT)
         )
         == effective_config_id_level_c(repo_root=REPO_ROOT)
-        == LOCKED_PERFCFG
+        == CURRENT_TBIND_PERFCFG
     )
 
 
@@ -163,7 +179,7 @@ def test_perfcfg_excludes_endpoint_allowlists_and_authorization_flags() -> None:
     # without flipping the locked id (pollution changes hash).
     polluted = dict(payload)
     polluted["expected_generation_endpoint"] = EXPECTED_GENERATION_ENDPOINT_LEVEL_C
-    assert compute_config_identity_hash(polluted) != LOCKED_PERFCFG
+    assert compute_config_identity_hash(polluted) != CURRENT_TBIND_PERFCFG
 
 
 def test_membership_change_flips_perfsuite() -> None:
@@ -191,7 +207,7 @@ def test_generation_model_change_flips_gencfg_and_perfcfg() -> None:
         compute_config_identity_hash(
             scientific_config_payload_level_c(mutated_plan, repo_root=REPO_ROOT)
         )
-        != LOCKED_PERFCFG
+        != CURRENT_TBIND_PERFCFG
     )
 
 

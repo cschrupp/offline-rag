@@ -408,6 +408,28 @@ A successful lower-level check does not automatically authorize the next phase.
 
 Absence of a failure is not evidence of authorization.
 
+### Primary Evidence and Scientific Independence
+
+For every LLM-based experiment, qualification campaign, diagnostic investigation or comparative evaluation, complete prompts and verbatim responses constitute mandatory primary evidence.
+
+Metrics, classifications, validation outcomes, automated judgments and summaries are derived evidence. They must never substitute for direct inspection of the original model interactions.
+
+Preserve and make available:
+
+- Complete transmitted requests, including instructions, injected evidence, schemas and generation settings.
+- Unmodified provider responses, including failed and rejected outputs.
+- Original source passages and their provenance.
+- Human-readable prompt-response transcripts.
+- Derived measurements and assessments, clearly separated from primary observations.
+
+Independent reviewers must be able to reassess the experiment without inheriting the execution agent's assumptions, classifications or conclusions.
+
+Evaluate both the predefined hypotheses and unexpected observations. Preserve contradictory evidence and distinguish mechanical failures from substantive failures.
+
+An experimental handoff containing only aggregate metrics, discrete classifications or interpreted summaries is insufficient for independent scientific acceptance.
+
+Retain primary evidence privately where required by source confidentiality, and provide authorized reviewers with an accessible review package.
+
 ### Benchmark provenance and baseline evolution
 
 Distinguish an aspirational performance target from an empirically calibrated
@@ -419,6 +441,27 @@ justification. When a dataset or its assumptions evolve, preserve the
 historical baseline and explicitly identify the active evaluation scope.
 Never claim an unsuccessful test passed, and do not treat a superseded planning
 assumption as a permanent release blocker.
+
+### Retrieval-quality development regressions
+
+Keep known retrieval failures in a small, source-bound development regression
+set outside protected Gold Lab populations. Preserve the exact source passage
+identity and digest, immutable snapshot and source scope, query representation,
+and historical retrieval observations. Keep source-derived passage text and
+other private corpus material out of Git.
+
+For retrieval-quality changes, compare the baseline and candidate on the same
+immutable snapshot, source scope, and submitted queries while holding all
+non-treatment runtime settings fixed. Record any changed query representation
+or other treatment contract explicitly. Report the relevant retrieval stages,
+candidate admission and displacement, reranker survival, assembled evidence
+and citations, and measured latency or cost. Keep these development
+observations separate from scientific benchmark results and promotion evidence.
+
+Do not hardcode target-specific terminology, source selection, or candidate
+policies to recover a known regression target. A development regression can
+show whether that case changed; it does not establish general retrieval
+efficacy.
 
 ## 10A. Historical provenance versus current state
 

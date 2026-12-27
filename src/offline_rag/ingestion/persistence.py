@@ -68,7 +68,7 @@ def try_load_reusable_artifact(
         if expected_digest is None:
             data = path.read_bytes()
         parsed = ParsedDocument.model_validate_json(data)
-    except OSError, ValueError, TypeError, ValidationError:
+    except (OSError, ValueError, TypeError, ValidationError):
         return None
     if parsed.document.document_id != expected_document_id:
         return None

@@ -206,10 +206,21 @@ def _hold_execute(
 
     def _fake(
         handle: SnapshotQueryRuntimeHandle,
-        question: str,
         *,
+        retrieval_question: str,
+        answer_intent: str,
         control: OperationHandle | None = None,
+        document_ids: frozenset[str] | None = None,
+        provider_correlation_id: str | None = None,
+        attempt_observer: Any | None = None,
     ) -> GroundedAnswerResult:
+        del (
+            handle,
+            answer_intent,
+            document_ids,
+            provider_correlation_id,
+            attempt_observer,
+        )
         entered.set()
         while not release.is_set():
             if checkpoint_while_held and control is not None:
@@ -221,7 +232,7 @@ def _hold_execute(
         if control is not None:
             control.checkpoint("post_hold")
         if isinstance(canned, GroundedAnswerResult):
-            return canned.model_copy(update={"query": question})
+            return canned.model_copy(update={"query": retrieval_question})
         return canned
 
     monkeypatch.setattr("offline_rag.app.query._execute_snapshot_query", _fake)
@@ -416,10 +427,21 @@ def test_short_deadline_maps_to_request_timeout(
 
     def slow_execute(
         handle: SnapshotQueryRuntimeHandle,
-        question: str,
         *,
+        retrieval_question: str,
+        answer_intent: str,
         control: OperationHandle | None = None,
+        document_ids: frozenset[str] | None = None,
+        provider_correlation_id: str | None = None,
+        attempt_observer: Any | None = None,
     ) -> GroundedAnswerResult:
+        del (
+            handle,
+            answer_intent,
+            document_ids,
+            provider_correlation_id,
+            attempt_observer,
+        )
         deadline = time.monotonic() + 0.2
         while time.monotonic() < deadline:
             if control is not None:
@@ -432,7 +454,7 @@ def test_short_deadline_maps_to_request_timeout(
             dense_index_id=identity.dense_index_id,
             lexical_index_id=identity.lexical_index_id,
             context_config_hash=identity.context_config_hash,
-            query=question,
+            query=retrieval_question,
         )
 
     monkeypatch.setattr("offline_rag.app.query._execute_snapshot_query", slow_execute)
@@ -472,17 +494,28 @@ def test_generation_timeout_when_deadline_not_expired(
 
     def timeout_result(
         handle: SnapshotQueryRuntimeHandle,
-        question: str,
         *,
+        retrieval_question: str,
+        answer_intent: str,
         control: OperationHandle | None = None,
+        document_ids: frozenset[str] | None = None,
+        provider_correlation_id: str | None = None,
+        attempt_observer: Any | None = None,
     ) -> GroundedAnswerResult:
+        del (
+            handle,
+            answer_intent,
+            document_ids,
+            provider_correlation_id,
+            attempt_observer,
+        )
         if control is not None:
             control.checkpoint("pre_gen")
         return _canned(
             status="generation_failed",
             answer_text=None,
             generation_failure_reason="timeout",
-            query=question,
+            query=retrieval_question,
         )
 
     monkeypatch.setattr(
@@ -1446,10 +1479,28 @@ def test_product_query_passes_control_checkpoint_into_orchestrator(
 
     def answering(
         self: SnapshotQueryRuntimeHandle,
-        question: str,
         *,
+        retrieval_question: str,
+        answer_intent: str,
         checkpoint: Any = None,
+        remaining_seconds: Any = None,
+        provider_submission_started: Any = None,
+        recovery_provider_submission_started: Any = None,
+        provider_correlation_id: str | None = None,
+        attempt_observer: Any = None,
+        document_ids: frozenset[str] | None = None,
     ) -> GroundedAnswerResult:
+        del (
+            self,
+            retrieval_question,
+            answer_intent,
+            remaining_seconds,
+            provider_submission_started,
+            recovery_provider_submission_started,
+            provider_correlation_id,
+            attempt_observer,
+            document_ids,
+        )
         assert checkpoint is not None
         checkpoint("before_context")
         phases.append("before_context")

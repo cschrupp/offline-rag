@@ -19,6 +19,7 @@ import type {
   SourceNativeInspection,
   SourceListResponse,
   Workspace,
+  WorkspaceQueryDiagnostics,
   WorkspaceQueryResponse,
 } from "./types";
 import { uploadMultipart } from "./upload";
@@ -148,6 +149,17 @@ export function getWorkspace(
   signal?: AbortSignal,
 ): Promise<Workspace> {
   return apiRequest<Workspace>(`/v1/workspaces/${workspaceId}`, { signal });
+}
+
+export function getWorkspaceQueryDiagnostics(
+  workspaceId: string,
+  traceId: string,
+  signal?: AbortSignal,
+): Promise<WorkspaceQueryDiagnostics> {
+  return apiRequest<WorkspaceQueryDiagnostics>(
+    `/v1/workspaces/${encodeURIComponent(workspaceId)}/diagnostics/${encodeURIComponent(traceId)}`,
+    { signal },
+  );
 }
 
 export function createWorkspace(params: {
@@ -282,6 +294,21 @@ export function removeSource(params: {
     `/v1/workspaces/${params.workspaceId}/sources/${params.sourceId}`,
     {
       method: "DELETE",
+      idempotencyKey: params.idempotencyKey,
+      ifMatch: params.revision,
+    },
+  );
+}
+
+export function republishWorkspaceContext(params: {
+  workspaceId: string;
+  revision: number;
+  idempotencyKey: string;
+}): Promise<Operation> {
+  return apiRequest<Operation>(
+    `/v1/workspaces/${params.workspaceId}/context-republication`,
+    {
+      method: "POST",
       idempotencyKey: params.idempotencyKey,
       ifMatch: params.revision,
     },

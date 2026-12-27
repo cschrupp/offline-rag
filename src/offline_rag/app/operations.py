@@ -43,6 +43,8 @@ class OperationHandle:
     cancel_event: threading.Event = field(default_factory=threading.Event)
     cancel_reason: CancelReason = CancelReason.NONE
     ingest_lifecycle: IngestLifecycle | None = None
+    provider_correlation_id: str | None = field(default=None, init=False)
+    provider_invocation_count: int = field(default=0, init=False)
     _lock: threading.RLock = field(default_factory=threading.RLock, repr=False)
     _terminal_claimed: bool = field(default=False, init=False, repr=False)
     _released: bool = field(default=False, repr=False)
@@ -61,6 +63,22 @@ class OperationHandle:
     def _has_request_deadline(self) -> bool:
         """True only for synchronous ingest / query request envelopes."""
         return self.kind is OperationKind.INGEST
+
+    def bind_provider_correlation(self, correlation_id: str) -> None:
+        """Bind one query trace identity to provider activity for this operation."""
+        if self.kind is not OperationKind.QUERY or not correlation_id:
+            raise RuntimeError("provider correlation is only valid for a query")
+        with self._lock:
+            if self.provider_correlation_id not in {None, correlation_id}:
+                raise RuntimeError("query provider correlation is already bound")
+            self.provider_correlation_id = correlation_id
+
+    def mark_provider_invocation_started(self) -> None:
+        """Record an adapter invocation before control passes to provider code."""
+        if self.kind is not OperationKind.QUERY:
+            raise RuntimeError("provider invocation is only tracked for a query")
+        with self._lock:
+            self.provider_invocation_count += 1
 
     def signal_cancel(self, reason: CancelReason) -> None:
         """Request cooperative cancellation. Idempotent; first reason wins."""

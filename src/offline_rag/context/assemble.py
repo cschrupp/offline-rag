@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import time
+from collections.abc import Callable, Mapping
 from typing import Any
 
 from offline_rag.chunking.pipeline import make_token_counter
@@ -13,6 +14,7 @@ from offline_rag.context.config_hash import (
     build_context_semantic_payload,
 )
 from offline_rag.context.expand import ContextExpander
+from offline_rag.context.render import render_plain_evidence
 from offline_rag.context.status import (
     context_status_for_corpus,
     describe_context_status,
@@ -22,9 +24,12 @@ from offline_rag.context.store import (
     load_structure_store_for_corpus,
 )
 from offline_rag.domain.indexing import (
+    HybridCandidate,
     HybridRerankContextResult,
     HybridRerankRetrievalResult,
 )
+from offline_rag.hybrid.complementary import COMPLEMENTARY_EVIDENCE_CONTRACT
+from offline_rag.hybrid.retrieve import RetrievalObservationFn
 from offline_rag.ingestion.discovery import validate_corpus_name
 from offline_rag.rerank.retrieve import (
     HybridRerankRetrievalError,
@@ -103,6 +108,12 @@ class HybridRerankContextAssembler:
         chunk_set_id: str | None = None,
         corpus_id: str | None = None,
         document_ids: frozenset[str] | None = None,
+        source_name_by_document_id: Mapping[str, str] | None = None,
+        search_query: str | None = None,
+        original_pool: tuple[HybridCandidate, ...] = (),
+        capture_pool: Callable[[tuple[HybridCandidate, ...]], None] | None = None,
+        capture_retrieval: RetrievalObservationFn | None = None,
+        checkpoint: Callable[[str], None] | None = None,
     ) -> HybridRerankContextResult:
         if not query or not query.strip():
             raise HybridRerankContextError("query must be non-empty")
@@ -113,6 +124,22 @@ class HybridRerankContextAssembler:
         ctx = self.settings.context
         if not ctx.enabled:
             raise HybridRerankContextError("context.enabled is false")
+
+        enabled = self.settings.retrieval_quality.complementary_evidence_enabled
+        if enabled and ctx.strategy != "child-only":
+            raise HybridRerankContextError(
+                "complementary evidence requires child-only context"
+            )
+
+        complements: tuple[HybridCandidate, ...] = ()
+        local_sources: list[str] = []
+        acquisition_ms = 0
+
+        def capture_complements(
+            candidates: tuple[HybridCandidate, ...], sources: list[str], elapsed_ms: int
+        ) -> None:
+            nonlocal complements, local_sources, acquisition_ms
+            complements, local_sources, acquisition_ms = candidates, sources, elapsed_ms
 
         counter = self._counter()
         total_t0 = time.perf_counter()
@@ -130,6 +157,28 @@ class HybridRerankContextAssembler:
                 chunk_set_id=chunk_set_id,
                 corpus_id=corpus_id,
                 document_ids=document_ids,
+                source_name_by_document_id=source_name_by_document_id,
+                **({"capture_complements": capture_complements} if enabled else {}),
+                **(
+                    {
+                        "search_query": search_query,
+                        "original_pool": original_pool,
+                        "capture_pool": capture_pool,
+                        **(
+                            {"capture_retrieval": capture_retrieval}
+                            if capture_retrieval is not None
+                            else {}
+                        ),
+                        "checkpoint": checkpoint,
+                    }
+                    if (
+                        search_query is not None
+                        or capture_pool is not None
+                        or capture_retrieval is not None
+                        or (enabled and checkpoint is not None)
+                    )
+                    else {}
+                ),
             )
         except HybridRerankRetrievalError as exc:
             raise HybridRerankContextError(str(exc)) from exc
@@ -140,12 +189,36 @@ class HybridRerankContextAssembler:
         expander = ContextExpander(store=store, counter=counter, context=ctx)
         # Context-expansion boundary: preserve context_assembly stage for raw
         # expander faults while keeping the original exception as cause.
+        if enabled and checkpoint is not None:
+            checkpoint("before_complementary_context_expansion")
         try:
-            expanded = expander.expand(list(upstream.candidates))
+            if enabled:
+                if store.chunk_set_id != chunk_set_id or store.corpus_id != corpus_id:
+                    raise HybridRerankContextError(
+                        "complementary context store binding mismatch"
+                    )
+                for candidate in complements:
+                    child = store.get_child(candidate.chunk_id)
+                    if (
+                        child.document_id != candidate.document_id
+                        or child.parent_chunk_id != candidate.parent_chunk_id
+                        or child.text != candidate.text
+                        or child.section_path != candidate.section_path
+                    ):
+                        raise HybridRerankContextError(
+                            "source-local candidate disagrees with bound child"
+                        )
+                expanded = expander.expand(
+                    list(upstream.candidates), complements=list(complements)
+                )
+            else:
+                expanded = expander.expand(list(upstream.candidates))
         except HybridRerankContextError:
             raise
         except Exception as exc:
             raise ContextExpansionFailed(upstream, hybrid_ms) from exc
+        if checkpoint is not None:
+            checkpoint("after_context_expansion")
         if document_ids is not None:
             for unit in expanded.evidence_units:
                 if str(unit.document_id) not in document_ids:
@@ -200,7 +273,72 @@ class HybridRerankContextAssembler:
                 }
                 for candidate in upstream.candidates
             ],
+            "all_reranked_candidate_scores": upstream.metadata.get(
+                "all_reranked_candidate_scores", []
+            ),
+            "candidate_depth": upstream.metadata.get("candidate_depth"),
+            "dense_depth": upstream.metadata.get("dense_depth"),
+            "lexical_depth": upstream.metadata.get("lexical_depth"),
+            "nomination_enabled": upstream.metadata.get("nomination_enabled", False),
+            "nominated_candidates": upstream.metadata.get(
+                "nominated_candidates", []
+            ),
+            "displaced_candidates": upstream.metadata.get(
+                "displaced_candidates", []
+            ),
+            "candidate_selection_reasons": upstream.metadata.get(
+                "candidate_selection_reasons", {}
+            ),
+            "contextual_metadata_token_counts": upstream.metadata.get(
+                "contextual_metadata_token_counts", {}
+            ),
+            "contextual_input_contract": upstream.metadata.get(
+                "contextual_input_contract"
+            ),
         }
+
+        if enabled:
+            direct_ids = {candidate.chunk_id for candidate in upstream.candidates}
+            direct_units = [
+                unit
+                for unit in expanded.evidence_units
+                if unit.source_chunk_id in direct_ids
+            ]
+            emitted = {unit.source_chunk_id for unit in expanded.evidence_units}
+            nonfits = set(expanded.excluded_complement_ids)
+            nominations = []
+            for candidate in complements:
+                chunk_id = candidate.chunk_id
+                if chunk_id in direct_ids:
+                    outcome = "direct_overlap"
+                elif chunk_id in emitted:
+                    outcome = "assembled"
+                elif chunk_id in nonfits:
+                    outcome = "nonfit"
+                else:
+                    outcome = "direct_budget_stop"
+                nominations.append(
+                    {
+                        "chunk_id": chunk_id,
+                        "document_id": candidate.document_id,
+                        "local_rank": candidate.rank,
+                        "dense_rank": candidate.fusion.dense_rank,
+                        "lexical_rank": candidate.fusion.lexical_rank,
+                        "outcome": outcome,
+                    }
+                )
+            metadata["complementary_evidence"] = {
+                "policy": COMPLEMENTARY_EVIDENCE_CONTRACT,
+                "source_document_ids": local_sources,
+                "nominations": nominations,
+                "direct_chunk_ids": [unit.source_chunk_id for unit in direct_units],
+                "direct_tokens": counter.count(render_plain_evidence(direct_units))
+                if direct_units
+                else 0,
+                "total_tokens": expanded.context_token_count,
+                "token_limit": ctx.max_context_tokens,
+                "acquisition_ms": acquisition_ms,
+            }
 
         if execution := upstream.metadata.get("reranker_execution"):
             metadata["reranker_execution"] = execution

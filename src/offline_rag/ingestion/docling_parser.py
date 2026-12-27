@@ -423,7 +423,7 @@ class DoclingPdfParser:
             if getattr(item, "prov", None):
                 try:
                     page_no = int(item.prov[0].page_no)
-                except AttributeError, IndexError, TypeError, ValueError:
+                except (AttributeError, IndexError, TypeError, ValueError):
                     page_no = None
 
             locator = (
@@ -471,7 +471,7 @@ class DoclingPdfParser:
             elif isinstance(item, TableItem) or label == DocItemLabel.TABLE:
                 try:
                     body = item.export_to_markdown(doc=docling_doc)
-                except AttributeError, TypeError, ValueError, RuntimeError:
+                except (AttributeError, TypeError, ValueError, RuntimeError):
                     if capture_native_structure:
                         table_markdown_fallback_count += 1
                     body = getattr(item, "text", None) or " "

@@ -201,6 +201,8 @@ function operationKindLabel(kind: string): string {
       return "Add sources";
     case "source_replace":
       return "Replace source";
+    case "workspace_context_republish":
+      return "Update workspace context";
     case "source_remove":
       return "Remove source";
     case "gold_lab_baseline_bootstrap":

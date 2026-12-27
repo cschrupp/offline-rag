@@ -120,6 +120,102 @@ def test_local_reset_retries_once_with_same_request_and_remaining_timeout() -> N
     assert generator.retry_timeouts == [37.5]
 
 
+def test_provider_submission_budget_charges_local_retry_before_dispatch() -> None:
+    from offline_rag.evaluation.conditional_recovery_execution import (
+        ConditionalRecoverySubmissionBudget,
+    )
+    from offline_rag.generation.attempt_observation import (
+        ProviderSubmissionBudgetExceeded,
+    )
+
+    generator = _ResetThenSuccess()
+    budget = ConditionalRecoverySubmissionBudget(max_submissions=1)
+
+    with pytest.raises(ProviderSubmissionBudgetExceeded):
+        _generate_with_local_reset_recovery(
+            generator,  # type: ignore[arg-type]
+            _request(),
+            timeout_seconds=240,
+            checkpoint=lambda _where: None,
+            remaining_seconds=lambda: 37.5,
+            on_attempt_start=lambda _attempt: budget.generation_submission_started(),
+        )
+
+    counts = budget.snapshot()
+    assert counts.generation == 1
+    assert counts.rewriter == 0
+    assert counts.denied == 1
+    assert generator.requests and len(generator.requests) == 1
+    assert generator.retry_timeouts == []
+
+
+def test_provider_submission_budget_counts_http_posts_and_blocks_reset_retry() -> None:
+    from offline_rag.evaluation.conditional_recovery_execution import (
+        ConditionalRecoverySubmissionBudget,
+    )
+    from offline_rag.generation.attempt_observation import (
+        ProviderSubmissionBudgetExceeded,
+    )
+
+    settings = load_settings(
+        yaml_paths=[], environ={"OFFLINE_RAG_STRICT_OFFLINE": "false"}
+    )
+    generation = settings.generation.model_copy(
+        update={
+            "enabled": True,
+            "base_url": "http://127.0.0.1:11434/v1",
+            "model": "test-model",
+            "approved_endpoints": ["http://127.0.0.1:11434/v1"],
+            "approved_models": ["test-model"],
+        }
+    )
+    settings = settings.model_copy(update={"generation": generation})
+    posted_requests = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        posted_requests.append(request)
+        if len(posted_requests) == 1:
+            return httpx.Response(
+                500,
+                json={
+                    "error": (
+                        "wsarecv: An existing connection was forcibly closed by "
+                        "the remote host"
+                    )
+                },
+                request=request,
+            )
+        return httpx.Response(
+            200,
+            json={"choices": [{"message": {"content": "ok"}, "finish_reason": "stop"}]},
+            request=request,
+        )
+
+    client = httpx.Client(transport=httpx.MockTransport(respond))
+    generator = OpenAICompatibleGenerator(settings, client=client)
+    budget = ConditionalRecoverySubmissionBudget(max_submissions=1)
+
+    try:
+        with pytest.raises(ProviderSubmissionBudgetExceeded):
+            _generate_with_local_reset_recovery(
+                generator,
+                _request(),
+                timeout_seconds=240,
+                checkpoint=lambda _where: None,
+                remaining_seconds=lambda: 100,
+                on_attempt_start=lambda _attempt: (
+                    budget.generation_submission_started()
+                ),
+            )
+    finally:
+        client.close()
+
+    counts = budget.snapshot()
+    assert len(posted_requests) == 1
+    assert counts.generation == 1
+    assert counts.denied == 1
+
+
 def test_local_reset_retry_failure_records_both_provider_outcomes() -> None:
     class AlwaysReset(_ResetThenSuccess):
         def generate_with_timeout(

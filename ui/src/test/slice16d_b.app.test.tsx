@@ -657,7 +657,8 @@ describe("Slice 16D-B Ask & Evidence workspace", () => {
 
   it("renders answered, abstention, and conflict retry guidance", async () => {
     const user = userEvent.setup();
-    let mode: "answered" | "insufficient" | "abstain" | "conflict" = "answered";
+    let mode: "answered" | "insufficient" | "abstain" | "conflict" | "stale" = "answered";
+    let upgraded = false;
     const mock = installFetchMock(async (call) => {
       if (call.url === "/v1/capabilities") return jsonResponse(capabilities());
       if (call.url === "/health/ready") return jsonResponse({ status: "ready" });
@@ -666,21 +667,37 @@ describe("Slice 16D-B Ask & Evidence workspace", () => {
           workspace({
             workspace_id: "ws_1",
             title: "Ask Desk",
-            revision: 5,
+            revision: upgraded ? 6 : 5,
             source_count: 1,
             status: "active",
-            current_snapshot_id: "snap_1",
+            current_snapshot_id: upgraded ? "snap_2" : "snap_1",
           }),
         );
       }
       if (call.url === "/v1/workspaces/ws_1/sources") {
         return jsonResponse({
           workspace_id: "ws_1",
-          revision: 5,
+          revision: upgraded ? 6 : 5,
           sources: [source({ source_id: "src_1", display_name: "Alpha.pdf" })],
         });
       }
+      if (call.url === "/v1/workspaces/ws_1/context-republication") {
+        expect(call.method).toBe("POST");
+        upgraded = true;
+        return jsonResponse({
+          operation_id: "op_upgrade",
+          workspace_id: "ws_1",
+          kind: "workspace_context_republish",
+          status: "succeeded",
+        }, { status: 202 });
+      }
       if (call.url === "/v1/workspaces/ws_1/conversation/turn" && call.method === "POST") {
+        if (mode === "stale") {
+          return jsonResponse({
+            error: { code: "corpus_not_ready", message: "Context needs updating" },
+            details: { reason: "context_config_stale" },
+          }, { status: 409 });
+        }
         if (mode === "conflict") {
           return errorResponse(
             "workspace_conflict",
@@ -755,6 +772,15 @@ describe("Slice 16D-B Ask & Evidence workspace", () => {
     expect(
       await screen.findByText(/workspace changed while this question was running/i),
     ).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Update workspace context" })).toBeNull();
+    mode = "stale";
+    await user.clear(screen.getByLabelText("Ask a follow-up"));
+    await user.type(screen.getByLabelText("Ask a follow-up"), "Stale?");
+    await user.click(screen.getByRole("button", { name: "Send" }));
+    const upgrade = await screen.findByRole("button", { name: "Update workspace context" });
+    await user.click(upgrade);
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Update workspace context" })).toBeNull());
+    expect(upgraded).toBe(true);
     mock.restore();
   });
 

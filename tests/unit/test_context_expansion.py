@@ -462,3 +462,35 @@ def test_empty_anchors() -> None:
     assert result.context_token_count == 0
     assert result.diagnostics is not None
     assert result.diagnostics.stop_reason == "no_anchors"
+
+
+def test_child_complements_skip_nonfits_without_displacing_direct_prefix():
+    children = {
+        chunk.chunk_id: chunk
+        for chunk in [
+            _chunk("direct", "one two three"),
+            _chunk("long", "one two three four"),
+            _chunk("short", "four five"),
+        ]
+    }
+    expander = ContextExpander(
+        store=ChunkStructureStore(
+            children=children, parents={}, chunk_set_id="chunkset", corpus_id="corpus"
+        ),
+        counter=FakeTokenCounter(),
+        context=ContextSettings(strategy="child-only", max_context_tokens=5),
+    )
+    direct = [_anchor("direct", 1, children["direct"].text)]
+    supplements = [
+        _anchor(key, rank, children[key].text)
+        for rank, key in enumerate(("direct", "long", "short"), 1)
+    ]
+    baseline = expander.expand(direct)
+    combined = expander.expand(direct, complements=supplements)
+    assert combined.evidence_units[:1] == baseline.evidence_units
+    assert [unit.source_chunk_id for unit in combined.evidence_units] == [
+        "direct",
+        "short",
+    ]
+    assert combined.excluded_complement_ids == ["long"]
+    assert combined.context_token_count == 5

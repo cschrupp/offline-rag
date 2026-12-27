@@ -16,6 +16,7 @@ import {
   getWorkspace,
   listSources,
   removeSource,
+  republishWorkspaceContext,
   renameSource,
   replaceSource,
 } from "../api/client";
@@ -130,6 +131,7 @@ import {
   rememberActiveOperation,
 } from "../features/operations/activeOperations";
 import { WorkspaceMetadataForm } from "../features/workspaces/WorkspaceMetadataForm";
+import { WorkspaceDiagnosticsPanel } from "../features/workspaces/WorkspaceDiagnosticsPanel";
 import {
   activeSourceBytes,
   formatBytes,
@@ -214,6 +216,7 @@ export function WorkspacePage() {
   const addIntent = useRef(IntentHandle.newIntent());
   const renameIntent = useRef(IntentHandle.newIntent());
   const replaceIntent = useRef(IntentHandle.newIntent());
+  const contextIntent = useRef(IntentHandle.newIntent());
   const removeIntent = useRef(IntentHandle.newIntent());
 
   const workspaceQuery = useQuery({
@@ -288,6 +291,11 @@ export function WorkspacePage() {
   const [selectionSyncKey, setSelectionSyncKey] = useState("");
   const [question, setQuestion] = useState("");
   const [showKnowledge, setShowKnowledge] = useState(false);
+  const [contextUpgrade, setContextUpgrade] = useState<{
+    workspaceId: string;
+    revision: number;
+  } | null>(null);
+  const [contextUpgradeError, setContextUpgradeError] = useState<string | null>(null);
   const [askError, setAskError] = useState<string | null>(null);
   const [conversationActionError, setConversationActionError] =
     useState<string | null>(null);
@@ -311,6 +319,11 @@ export function WorkspacePage() {
   );
   const [sourcesDrawerOpen, setSourcesDrawerOpen] = useState(false);
   const [evidenceDrawerOpen, setEvidenceDrawerOpen] = useState(false);
+  const [diagnosticsDrawerOpen, setDiagnosticsDrawerOpen] = useState(false);
+  const [diagnosticsOverride, setDiagnosticsOverride] = useState<{
+    traceId: string;
+    question: string;
+  } | null>(null);
   const [sourcesRailExpanded, setSourcesRailExpanded] = useState(
     () => loadDesktopRailState().sourcesExpanded,
   );
@@ -541,6 +554,10 @@ export function WorkspacePage() {
     });
     void queryClient.invalidateQueries({ queryKey: queryKeys.workspaces });
     if (status === "succeeded") {
+      if (operation.kind === "workspace_context_republish") {
+        setContextUpgrade(null);
+        setAskError(null);
+      }
       forgetActiveOperation(operation.operation_id);
       setPendingPhase("idle");
       return;
@@ -594,6 +611,26 @@ export function WorkspacePage() {
       queueMicrotask(() => settleTerminalOperation(operation));
     }
   }
+
+  const contextUpgradeMutation = useMutation({
+    mutationFn: (revision: number) =>
+      republishWorkspaceContext({
+        workspaceId,
+        revision,
+        idempotencyKey: contextIntent.current.prepare(
+          JSON.stringify([workspaceId, revision]),
+        ),
+      }),
+    retry: false,
+    onSuccess: (operation) => {
+      contextIntent.current.reset();
+      beginOperation(operation, "Update workspace context");
+    },
+    onError: (error) => {
+      handleConflict(error);
+      setContextUpgradeError(userFacingErrorMessage(error));
+    },
+  });
 
   function handleConflict(error: unknown): boolean {
     if (isApiError(error) && error.code === "workspace_conflict") {
@@ -936,6 +973,14 @@ export function WorkspacePage() {
       }
     },
     onError: (error, submit) => {
+      setContextUpgrade(
+        isApiError(error) &&
+        error.details?.reason === "context_config_stale" &&
+        workspace
+          ? { workspaceId, revision: workspace.revision }
+          : null,
+      );
+      setContextUpgradeError(null);
       const message = userFacingErrorMessage(error);
       // A2-D10: submitted user turn remains immutable display content.
       setIncompleteTurns((prev) =>
@@ -1250,6 +1295,10 @@ export function WorkspacePage() {
     history.find((entry) => entry.entryId === activeEntryId) ??
     history[0] ??
     null;
+  const diagnosticsTraceId =
+    diagnosticsOverride?.traceId ?? activeEntry?.response.query_trace_id ?? null;
+  const diagnosticsQuestion =
+    diagnosticsOverride?.question ?? activeEntry?.question ?? null;
 
   const askDisabled =
     ((!askSourcesReady || selectedSourceIds.length === 0) &&
@@ -1559,6 +1608,15 @@ export function WorkspacePage() {
           </p>
         </div>
         <div className="row workspace-header-actions">
+          {!trainingMode ? (
+            <Button
+              type="button"
+              variant="secondary"
+              onClick={() => setDiagnosticsDrawerOpen(true)}
+            >
+              Diagnostics
+            </Button>
+          ) : null}
           {trainingMode ? (
             <Button
               type="button"
@@ -1701,6 +1759,26 @@ export function WorkspacePage() {
         </aside>
         <div className="knowledge-ask">
           <div className="rail-shell">
+            {contextUpgrade?.workspaceId === workspaceId &&
+            contextUpgrade.revision === workspace?.revision ? (
+              <section aria-label="Workspace context update">
+                <p>
+                  Update this workspace to use the current context configuration.
+                  This preserves existing documents, indexes, embeddings, and historical records.
+                </p>
+                <button
+                  type="button"
+                  disabled={pendingPhase !== "idle" || contextUpgradeMutation.isPending}
+                  onClick={() => {
+                    setContextUpgradeError(null);
+                    contextUpgradeMutation.mutate(contextUpgrade.revision);
+                  }}
+                >
+                  Update workspace context
+                </button>
+                {contextUpgradeError ? <p role="alert">{contextUpgradeError}</p> : null}
+              </section>
+            ) : null}
             <AskPanel
               question={question}
               onQuestionChange={setQuestion}
@@ -1749,6 +1827,7 @@ export function WorkspacePage() {
                 openCitation(citation, entry);
               }}
               onSelectHistory={(entry) => {
+                setDiagnosticsOverride(null);
                 setActiveEntryId(entry.entryId);
                 const first = entry.response.citations[0] ?? null;
                 setSelectedCitation(first);
@@ -1777,6 +1856,14 @@ export function WorkspacePage() {
                 } else {
                   setPreviewTarget(null);
                 }
+              }}
+              onInspectFailedTurn={(turn) => {
+                if (!turn.failure?.traceId) return;
+                setDiagnosticsOverride({
+                  traceId: turn.failure.traceId,
+                  question: turn.question,
+                });
+                setDiagnosticsDrawerOpen(true);
               }}
               currentSnapshotId={workspace.current_snapshot_id}
               settingsHint={settingsHint}
@@ -1865,6 +1952,24 @@ export function WorkspacePage() {
           {workspaceSidePanel}
         </ResponsiveDrawer>
       ) : null}
+
+      <ResponsiveDrawer
+        open={diagnosticsDrawerOpen}
+        title="Workspace diagnostics"
+        side="end"
+        className="drawer-panel-diagnostics"
+        onClose={() => setDiagnosticsDrawerOpen(false)}
+      >
+        <WorkspaceDiagnosticsPanel
+          workspaceId={workspaceId}
+          workspaceRevision={workspace.revision}
+          currentSnapshotId={workspace.current_snapshot_id}
+          currentSources={sources}
+          selectedSourceIds={selectedSourceIds}
+          traceId={diagnosticsTraceId}
+          question={diagnosticsQuestion}
+        />
+      </ResponsiveDrawer>
 
       <ModalDialog
         open={editWorkspaceOpen}

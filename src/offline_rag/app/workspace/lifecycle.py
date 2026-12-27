@@ -81,7 +81,9 @@ from offline_rag.app.workspace.published_empty import published_empty_parses
 from offline_rag.app.workspace.store import WorkspaceStore
 from offline_rag.app.workspace.sync_journal import SyncMutationCoordinator
 from offline_rag.app.workspace.vault import RawSourceVault
+from offline_rag.chunking.tokenize import TiktokenTokenCounter
 from offline_rag.config.models import AppSettings
+from offline_rag.context.config_hash import build_context_config_hash
 from offline_rag.core.ids import content_hash_from_path
 from offline_rag.core.progress import report_progress
 from offline_rag.domain.ingestion import IngestionReport
@@ -306,6 +308,263 @@ class WorkspaceLifecycleService:
                     public_from_result=self._workspace_public_from_result,
                 )
 
+    def context_republication_payload(self) -> dict[str, str]:
+        """Bind admission and execution to the same target context contract."""
+        counter = TiktokenTokenCounter(
+            encoding=self.settings.chunking.tokenizer.encoding,
+            artifacts_path=self.settings.paths.tokenizer_artifacts,
+        )
+        target_context_config_hash = build_context_config_hash(
+            self.settings, token_counter=counter
+        )
+        return {"target_context_config_hash": target_context_config_hash}
+
+    def republish_context_binding(
+        self,
+        workspace_id: str,
+        *,
+        expected_revision: WorkspaceRevision,
+        idempotency_key: str,
+        control: OperationHandle | None = None,
+        target_context_config_hash: str | None = None,
+    ) -> ManagedOperationRecord:
+        """Republish one workspace snapshot for its current context contract.
+
+        This downstream-only transition reuses the current corpus, chunks and
+        retrieval indexes. It does not run source ingestion or rebuild any
+        retrieval artifact. The normal publication registry still validates all
+        artifact bindings and the workspace publication journal keeps the
+        snapshot pointer and workspace record crash-consistent.
+        """
+        self.runtime.require_ready()
+        if target_context_config_hash is None:
+            target_context_config_hash = self.context_republication_payload()[
+                "target_context_config_hash"
+            ]
+        payload = {"target_context_config_hash": target_context_config_hash}
+
+        lease = WorkspaceMutationLease(self.settings, workspace_id)
+        lease.acquire(blocking=control is not None)
+        with lease:
+            operation = self.operations.begin(
+                workspace_id=workspace_id,
+                idempotency_key=idempotency_key,
+                kind=ManagedOperationKind.WORKSPACE_CONTEXT_REPUBLISH,
+                request_payload=payload,
+                expected_revision=expected_revision,
+                lease=lease,
+            )
+            if operation.status in {
+                ManagedOperationStatus.SUCCEEDED,
+                ManagedOperationStatus.FAILED,
+                ManagedOperationStatus.INTERRUPTED,
+            }:
+                return operation
+
+            try:
+                if control is not None:
+                    control.checkpoint("pre_context_republication")
+                if operation.status is not ManagedOperationStatus.PENDING:
+                    self.publication.recover(workspace_id, lease=lease)
+                    operation = self.operations.get(
+                        workspace_id, operation.operation_id
+                    )
+                    if operation.status in {
+                        ManagedOperationStatus.SUCCEEDED,
+                        ManagedOperationStatus.FAILED,
+                        ManagedOperationStatus.INTERRUPTED,
+                    }:
+                        return operation
+
+                self.operations.update_status(
+                    workspace_id,
+                    operation.operation_id,
+                    ManagedOperationStatus.PREPARING,
+                    progress_stage=OperationProgressStage.PREPARING,
+                    lease=lease,
+                )
+                record = self.store.get(workspace_id)
+                if record.revision != expected_revision:
+                    raise _conflict(workspace_id, "revision_conflict")
+                if (
+                    record.status is not WorkspaceStatus.ACTIVE
+                    or record.current_snapshot_id is None
+                ):
+                    raise AppError(
+                        ErrorCode.WORKSPACE_NOT_READY,
+                        details=SafeErrorDetails(
+                            workspace_id=workspace_id,
+                            reason="workspace_no_current_publication",
+                        ),
+                    )
+                if record.inspection_companion_id is not None:
+                    raise AppError(
+                        ErrorCode.CORPUS_NOT_READY,
+                        details=SafeErrorDetails(
+                            workspace_id=workspace_id,
+                            reason="context_republish_companion_rebinding_required",
+                        ),
+                    )
+
+                corpus_name = record.backing_corpus_name
+                if (
+                    self.runtime.publication.published_snapshot_id(corpus_name)
+                    != record.current_snapshot_id
+                ):
+                    raise _conflict(workspace_id, "publication_pointer_mismatch")
+
+                prior_snapshot = self.runtime.publication.resolve_snapshot(
+                    corpus_name,
+                    record.current_snapshot_id,
+                    require_current_config_match=False,
+                )
+                candidate_identity = (
+                    self.runtime.publication.prepare_context_republication_identity(
+                        prior_snapshot.identity
+                    )
+                )
+                prior_artifact_bindings = prior_snapshot.identity.model_dump(
+                    mode="json"
+                )
+                candidate_artifact_bindings = candidate_identity.model_dump(mode="json")
+                prior_artifact_bindings.pop("context_config_hash")
+                candidate_artifact_bindings.pop("context_config_hash")
+                if prior_artifact_bindings != candidate_artifact_bindings:
+                    raise AppError(
+                        ErrorCode.CORPUS_NOT_READY,
+                        details=SafeErrorDetails(
+                            workspace_id=workspace_id,
+                            reason="context_republish_artifact_identity_mismatch",
+                        ),
+                    )
+                if candidate_identity.context_config_hash != target_context_config_hash:
+                    raise AppError(
+                        ErrorCode.WORKSPACE_STATE_UNAVAILABLE,
+                        details=SafeErrorDetails(
+                            workspace_id=workspace_id,
+                            reason="context_config_identity_changed_during_republish",
+                        ),
+                    )
+
+                if control is not None:
+                    control.checkpoint("pre_context_publication")
+                candidate_snapshot_id = compute_snapshot_id(candidate_identity)
+                if candidate_snapshot_id == record.current_snapshot_id:
+                    self.operations.update_status(
+                        workspace_id,
+                        operation.operation_id,
+                        ManagedOperationStatus.RUNNING,
+                        progress_stage=OperationProgressStage.FINALIZING,
+                        lease=lease,
+                    )
+                    result = ManagedOperationResult(
+                        workspace_revision=record.revision,
+                        workspace_status=record.status,
+                        snapshot_id=record.current_snapshot_id,
+                        source_ids=[
+                            source.source_id
+                            for source in record.sources
+                            if source.active
+                        ],
+                    )
+                    return self.operations.update_status(
+                        workspace_id,
+                        operation.operation_id,
+                        ManagedOperationStatus.SUCCEEDED,
+                        progress_stage=OperationProgressStage.READY,
+                        result=result,
+                        result_summary="context_republish; snapshot already matches",
+                        lease=lease,
+                    )
+
+                self.operations.update_status(
+                    workspace_id,
+                    operation.operation_id,
+                    ManagedOperationStatus.RUNNING,
+                    progress_stage=OperationProgressStage.PUBLISHING,
+                    lease=lease,
+                )
+                self.publication.begin(
+                    workspace_id,
+                    operation_id=operation.operation_id,
+                    mutation_kind=PublicationMutationKind.CONTEXT_REPUBLISH,
+                    expected_revision=record.revision,
+                    desired_sources=record.sources,
+                    lineage_delta=LineageDelta(),
+                    lease=lease,
+                )
+                with CorpusMutationLease(self.settings, corpus_name):
+                    published_snapshot_id = self.runtime.publication.publish(
+                        corpus_name, candidate_identity
+                    )
+                    if published_snapshot_id != candidate_snapshot_id:
+                        raise AppError(
+                            ErrorCode.WORKSPACE_STATE_UNAVAILABLE,
+                            details=SafeErrorDetails(
+                                workspace_id=workspace_id,
+                                reason="context_snapshot_identity_mismatch",
+                            ),
+                        )
+                    self.publication.mark_publication_observed(
+                        workspace_id, published_snapshot_id, lease=lease
+                    )
+                    committed = record.model_copy(
+                        update={
+                            "revision": advance_revision(record.revision),
+                            "current_snapshot_id": published_snapshot_id,
+                            "updated_at": utc_now(),
+                        }
+                    )
+                    self.publication.commit_workspace(
+                        workspace_id, committed, lease=lease
+                    )
+                    self.publication.mark_committed(workspace_id, lease=lease)
+
+                result = ManagedOperationResult(
+                    workspace_revision=committed.revision,
+                    workspace_status=committed.status,
+                    snapshot_id=committed.current_snapshot_id,
+                    source_ids=[
+                        source.source_id
+                        for source in committed.sources
+                        if source.active
+                    ],
+                )
+                succeeded = self.operations.update_status(
+                    workspace_id,
+                    operation.operation_id,
+                    ManagedOperationStatus.SUCCEEDED,
+                    progress_stage=OperationProgressStage.READY,
+                    result=result,
+                    result_summary="context_republish; immutable retrieval artifacts reused",
+                    lease=lease,
+                )
+                self.publication.drop_journal(workspace_id, lease=lease)
+                return succeeded
+            except AppError as exc:
+                self._fail_operation(
+                    workspace_id,
+                    operation.operation_id,
+                    exc,
+                    lease=lease,
+                )
+                raise
+            except Exception as exc:
+                wrapped = AppError(
+                    ErrorCode.INTERNAL_ERROR,
+                    details=SafeErrorDetails(
+                        workspace_id=workspace_id,
+                        reason="context_republication_failed",
+                    ),
+                )
+                self._fail_operation(
+                    workspace_id,
+                    operation.operation_id,
+                    wrapped,
+                    lease=lease,
+                )
+                raise wrapped from exc
+
     def tombstone_workspace(
         self,
         workspace_id: str,
@@ -528,7 +787,7 @@ class WorkspaceLifecycleService:
         from offline_rag.app.workspace.models import canonical_operation_fingerprint
 
         lease = WorkspaceMutationLease(self.settings, workspace_id)
-        lease.acquire(blocking=True)
+        lease.acquire(blocking=kind is not ManagedOperationKind.WORKSPACE_CONTEXT_REPUBLISH)
         try:
             fingerprint = canonical_operation_fingerprint(
                 kind=kind,
@@ -571,6 +830,17 @@ class WorkspaceLifecycleService:
                     uploaded_raw_bytes=uploaded_raw_bytes,
                     lease=lease,
                 )
+
+            for active_operation in self.operations.list_for_workspace(workspace_id):
+                if active_operation.status in {
+                    ManagedOperationStatus.PENDING,
+                    ManagedOperationStatus.PREPARING,
+                    ManagedOperationStatus.RUNNING,
+                } and ManagedOperationKind.WORKSPACE_CONTEXT_REPUBLISH in {
+                    active_operation.kind,
+                    kind,
+                }:
+                    raise _conflict(workspace_id, "workspace_mutation_in_progress")
 
             # NEW key: cheap preconditions before capacity / reservation.
             record = self.store.get(workspace_id)
@@ -1397,7 +1667,7 @@ class WorkspaceLifecycleService:
                             corpus_name=record.backing_corpus_name,
                             ingestion_report=ingestion_report,
                         )
-                    except OSError, ValueError, TypeError, RuntimeError:
+                    except (OSError, ValueError, TypeError, RuntimeError):
                         # Native inspection is supplementary. Preserve the
                         # ordinary publication and expose its unavailable state.
                         inspection_preparation = InspectionCompanionPreparation(
@@ -1829,6 +2099,7 @@ class WorkspaceLifecycleService:
             ManagedOperationKind.SOURCE_ADD,
             ManagedOperationKind.SOURCE_REPLACE,
             ManagedOperationKind.SOURCE_REMOVE,
+            ManagedOperationKind.WORKSPACE_CONTEXT_REPUBLISH,
         }:
             raise AppError(
                 ErrorCode.WORKSPACE_STATE_UNAVAILABLE,
@@ -1841,7 +2112,10 @@ class WorkspaceLifecycleService:
         docs, requested, post = self._admission_worklist_seed(
             kind=kind, payload=payload, record=record
         )
-        if requested < 1 and kind is not ManagedOperationKind.SOURCE_REMOVE:
+        if requested < 1 and kind in {
+            ManagedOperationKind.SOURCE_ADD,
+            ManagedOperationKind.SOURCE_REPLACE,
+        }:
             raise AppError(
                 ErrorCode.WORKSPACE_STATE_UNAVAILABLE,
                 details=SafeErrorDetails(

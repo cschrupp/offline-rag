@@ -36,7 +36,10 @@ from offline_rag.generation.prompt import (
     build_prompt_grounded_answer_v2,
 )
 from offline_rag.generation.prompt_evidence import PromptEvidence
-from offline_rag.generation.schema_v2 import parse_grounded_answer_v2
+from offline_rag.generation.schema_v2 import (
+    ANSWERED_RESPONSE_CANONICALIZATION,
+    parse_grounded_answer_v2,
+)
 
 
 def _unit(ev_id: str, text: str) -> EvidenceUnit:
@@ -111,6 +114,8 @@ def test_v2_parse_one_block_one_handle() -> None:
     out = parse_grounded_answer_v2(raw, allowed_handles={"E1", "E2"})
     assert out.ok and out.output is not None
     assert out.output.blocks[0].evidence_handles == ["E1"]
+    assert out.canonicalization_applied is False
+    assert out.canonicalization_operation is None
 
 
 def test_v2_parse_multiple_blocks_and_repeated_handle_across_blocks() -> None:
@@ -138,12 +143,50 @@ def test_v2_parse_model_abstention_reasons(reason: str) -> None:
     out = parse_grounded_answer_v2(raw, allowed_handles={"E1"})
     assert out.ok and out.output is not None
     assert out.output.abstention_reason == reason
+    assert out.canonicalization_applied is False
+    assert out.canonicalization_operation is None
+
+
+def test_v2_canonicalizes_only_missing_nullable_reason_on_answer() -> None:
+    raw = json.dumps(
+        {
+            "abstain": False,
+            "blocks": [{"text": "Supported claim", "evidence_handles": ["E1"]}],
+        }
+    )
+
+    outcome = parse_grounded_answer_v2(raw, allowed_handles={"E1"})
+
+    assert outcome.ok and outcome.output is not None
+    assert outcome.output.abstain is False
+    assert outcome.output.abstention_reason is None
+    assert outcome.canonicalization_applied is True
+    assert outcome.canonicalization_operation == ANSWERED_RESPONSE_CANONICALIZATION
+    assert "abstention_reason" not in raw
+
+
+def test_v2_canonicalization_still_runs_complete_block_and_handle_validation() -> None:
+    raw = json.dumps(
+        {
+            "abstain": False,
+            "blocks": [{"text": "Supported claim", "evidence_handles": ["E2"]}],
+        }
+    )
+
+    outcome = parse_grounded_answer_v2(raw, allowed_handles={"E1"})
+
+    assert not outcome.ok
+    assert outcome.failure_reason == "citation_invalid"
+    assert outcome.failure_detail == "evidence_handle_not_in_prompt"
+    assert outcome.canonicalization_applied is True
+    assert outcome.canonicalization_operation == ANSWERED_RESPONSE_CANONICALIZATION
 
 
 @pytest.mark.parametrize(
     "raw",
     [
         "",
+        "{not valid json",
         "```json\n{}\n```",
         json.dumps({"abstain": False, "blocks": [], "abstention_reason": None, "x": 1}),
         json.dumps(
@@ -154,6 +197,11 @@ def test_v2_parse_model_abstention_reasons(reason: str) -> None:
             }
         ),
         json.dumps({"abstain": False, "blocks": [], "abstention_reason": None}),
+        json.dumps({"abstain": False}),
+        json.dumps({"abstain": True, "blocks": []}),
+        json.dumps({"abstain": 0, "blocks": []}),
+        json.dumps({"abstain": 0, "blocks": [], "abstention_reason": None}),
+        json.dumps({"abstain": False, "blocks": [], "unexpected": None}),
         json.dumps(
             {
                 "abstain": False,
@@ -379,7 +427,6 @@ def test_product_v2_answered_path_and_empty_evidence(tmp_path, monkeypatch) -> N
             {"text": "A", "evidence_handles": ["E2", "E1"]},
             {"text": "B", "evidence_handles": ["E1", "E3"]},
         ],
-        "abstention_reason": None,
     }
     generator = FakeGenerator(default_response=json.dumps(model_out))
     assembler = MagicMock()
@@ -424,6 +471,49 @@ def test_product_v2_answered_path_and_empty_evidence(tmp_path, monkeypatch) -> N
     assert result.generation_config_hash == build_product_v2_generation_config_hash(
         settings
     )
+    trace = result.diagnostics["trace_diagnostics"]
+    assert trace["response_canonicalization_applied"] is True
+    assert (
+        trace["response_canonicalization_operation"]
+        == ANSWERED_RESPONSE_CANONICALIZATION
+    )
+
+    from offline_rag.app.query import _internal_trace_diagnostics
+
+    internal_trace = _internal_trace_diagnostics(result)
+    assert internal_trace is not None
+    assert internal_trace.response_canonicalization_applied is True
+    assert (
+        internal_trace.response_canonicalization_operation
+        == ANSWERED_RESPONSE_CANONICALIZATION
+    )
+
+    invalid_generator = FakeGenerator(
+        default_response=json.dumps(
+            {
+                "abstain": False,
+                "blocks": [{"text": "Unsupported", "evidence_handles": ["E4"]}],
+            }
+        )
+    )
+    invalid_orch = GroundedAnswerOrchestrator(
+        settings, context_assembler=assembler, generator=invalid_generator
+    )
+    invalid = invalid_orch.answer(
+        query="What?",
+        corpus_name="default",
+        check_ready=False,
+        product_v2=True,
+        allow_recovery=False,
+    )
+    assert invalid.status == "citation_invalid"
+    invalid_trace = invalid.diagnostics["trace_diagnostics"]
+    assert invalid_trace["response_canonicalization_applied"] is True
+    assert (
+        invalid_trace["response_canonicalization_operation"]
+        == ANSWERED_RESPONSE_CANONICALIZATION
+    )
+    assert invalid_trace["validation_failure_detail"] == "evidence_handle_not_in_prompt"
 
     # Empty evidence → no_evidence, generator not invoked
     assembler.assemble.return_value = _context([])

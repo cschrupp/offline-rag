@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
+import json
 import os
+import sys
 from pathlib import Path
 from typing import Any
 from unittest.mock import MagicMock
 
 import pytest
 
+import offline_rag.evaluation.performance_14.preflight_14_level_c as preflight_mod
 from offline_rag.config.models import AppSettings
 from offline_rag.evaluation.performance_14.contracts import Performance14Error
 from offline_rag.evaluation.performance_14.preflight_14_level_c import (
@@ -34,9 +37,12 @@ from offline_rag.evaluation.performance_14.suite_14_level_c import (
     EXPECTED_GENERATION_ENDPOINT_LEVEL_C,
     GENERATION_MODEL_LEVEL_C,
     INSTRUMENTATION_AUTHORITY_LEVEL_C,
+    PerformanceFrozenSuite14LevelCV1,
+    build_frozen_suite_artifact_level_c,
     effective_config_id_level_c,
     generation_config_hash_level_c,
     load_frozen_suite_artifact_level_c,
+    validate_frozen_suite_level_c,
 )
 from offline_rag.evaluation.performance_14.suite_14c import QUERY_IDS_14C
 from offline_rag.generation.protocol import GeneratorProbeResult
@@ -46,6 +52,48 @@ SECRET_API_KEY = "test-secret-api-key-do-not-leak-9f3c2a1b"
 SECRET_AUTHORING = "test-authoring-secret-api-key-aaaa1111"
 SECRET_RECOVERY = "test-recovery-secret-api-key-bbbb2222"
 SECRET_JUDGE = "test-judge-secret-api-key-cccc3333"
+
+CURRENT_TBIND_CTXCFG_LEVEL_C = (
+    "ctxcfg_63ac80de1eea6eb0c11e0a92719f86232e20ba389d648702fd58506ea3e5c5b8"
+)
+CURRENT_TBIND_PERFCFG_LEVEL_C = (
+    "perfcfg_4890afca5add96cf2c3d4f13c36936db6d99afde487931e7a388404c36602399"
+)
+HISTORICAL_TBIND_CTXCFG_LEVEL_C = (
+    "ctxcfg_b1742f41ecc03defbcf7c4e270fe22b4aa72db4a1af2c02a70d5560cd2ac8876"
+)
+HISTORICAL_TBIND_PERFCFG_LEVEL_C = (
+    "perfcfg_a26a0fb336905dfa681c6cfe96721cf1fd446da64004336156f0336420025a25"
+)
+
+
+@pytest.fixture(autouse=True)
+def _use_versioned_current_tbind_identity_for_preflight_tests(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Use a newly derived test identity, never the frozen historical artifact."""
+    artifact = build_frozen_suite_artifact_level_c(repo_root=REPO_ROOT)
+    assert artifact.context_config_hash == CURRENT_TBIND_CTXCFG_LEVEL_C
+    assert artifact.effective_config_id == CURRENT_TBIND_PERFCFG_LEVEL_C
+
+    for name, value in (
+        ("LOCKED_PERFSUITE_LEVEL_C", artifact.suite_identity_hash),
+        ("LOCKED_PERFCFG_LEVEL_C", artifact.effective_config_id),
+        ("LOCKED_GENCFG_LEVEL_C", artifact.generation_config_hash),
+        ("LOCKED_CTXCFG_LEVEL_C", artifact.context_config_hash),
+    ):
+        monkeypatch.setattr(preflight_mod, name, value)
+        monkeypatch.setattr(sys.modules[__name__], name, value)
+
+    def current_artifact(*, repo_root: Path | None = None, **_kwargs: Any):
+        return build_frozen_suite_artifact_level_c(repo_root=repo_root or REPO_ROOT)
+
+    monkeypatch.setattr(
+        preflight_mod, "load_frozen_suite_artifact_level_c", current_artifact
+    )
+    monkeypatch.setattr(
+        sys.modules[__name__], "load_frozen_suite_artifact_level_c", current_artifact
+    )
 
 
 def _llm_env(**overrides: str) -> dict[str, str]:
@@ -87,16 +135,31 @@ def _frozen():
 # ---------------------------------------------------------------------------
 
 
-def test_scientific_identities_unchanged() -> None:
+def test_current_tbind_evaluation_uses_versioned_identities() -> None:
     frozen = _frozen()
     assert frozen.suite_identity_hash == LOCKED_PERFSUITE_LEVEL_C
     assert frozen.effective_config_id == LOCKED_PERFCFG_LEVEL_C
     assert frozen.generation_config_hash == LOCKED_GENCFG_LEVEL_C
     assert frozen.context_config_hash == LOCKED_CTXCFG_LEVEL_C
+    assert frozen.effective_config_id == CURRENT_TBIND_PERFCFG_LEVEL_C
+    assert frozen.context_config_hash == CURRENT_TBIND_CTXCFG_LEVEL_C
     assert generation_config_hash_level_c() == LOCKED_GENCFG_LEVEL_C
-    assert effective_config_id_level_c(repo_root=REPO_ROOT) == LOCKED_PERFCFG_LEVEL_C
+    assert effective_config_id_level_c(repo_root=REPO_ROOT) == (
+        CURRENT_TBIND_PERFCFG_LEVEL_C
+    )
     assert frozen.level_c_instrumentation_authority == INSTRUMENTATION_AUTHORITY_LEVEL_C
     assert FREEZE_AUTHORITY_LEVEL_C.startswith("f3ff6de")
+
+
+def test_historical_frozen_artifact_is_preserved_and_rejects_current_config() -> None:
+    path = REPO_ROOT / "eval/fixtures/performance_14/suites/14_level_c_e2e_warm_v1.json"
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    assert raw["effective_config_id"] == HISTORICAL_TBIND_PERFCFG_LEVEL_C
+    assert raw["context_config_hash"] == HISTORICAL_TBIND_CTXCFG_LEVEL_C
+
+    historical = PerformanceFrozenSuite14LevelCV1.model_validate(raw)
+    with pytest.raises(Performance14Error, match="effective_config_id diverges"):
+        validate_frozen_suite_level_c(historical, repo_root=REPO_ROOT)
 
 
 def test_accepted_frozen_suite_static_identity_checks() -> None:

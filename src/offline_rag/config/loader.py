@@ -527,6 +527,7 @@ def experiment_config_from_settings(settings: AppSettings) -> ExperimentConfig |
             "dense": canonical["dense"],
             "lexical": canonical["lexical"],
             "fusion": canonical["fusion"],
+            "retrieval_quality": canonical["retrieval_quality"],
             "reranker": canonical["reranker"],
             "context": canonical["context"],
             "retrieval_recovery": canonical["retrieval_recovery"],

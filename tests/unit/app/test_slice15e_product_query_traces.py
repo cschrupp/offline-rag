@@ -34,32 +34,62 @@ from offline_rag.app.traces import (
     allocate_trace_id,
 )
 from offline_rag.chunking import TiktokenTokenCounter
+from offline_rag.chunking.persistence import (
+    chunk_artifact_relpath,
+    write_chunk_artifact,
+    write_chunk_set_manifest,
+)
+from offline_rag.chunking.pipeline import build_chunk_config_hash
 from offline_rag.config import load_settings
 from offline_rag.config.models import AppSettings
 from offline_rag.context.config_hash import build_context_config_hash
+from offline_rag.core.ids import (
+    STRUCTURE_AWARE_CHUNKER_VERSION,
+    chunk_artifact_id,
+    chunk_set_id_from_entries,
+    content_hash_from_bytes,
+    corpus_id_from_entries,
+    parsed_artifact_id,
+)
 from offline_rag.dense.config_hash import (
     build_embedding_config_hash,
     build_index_config_hash,
 )
 from offline_rag.dense.embedder import FakeEmbedder
 from offline_rag.dense.retrieve import DenseRetriever
-from offline_rag.domain.chunking import ChunkSetDocumentEntry, ChunkSetManifest
+from offline_rag.domain.blocks import ContentBlock, ContentType, ParsedDocument
+from offline_rag.domain.chunking import (
+    ChunkSetDocumentEntry,
+    ChunkSetManifest,
+    DocumentChunkArtifact,
+)
 from offline_rag.domain.corpus import CorpusDocumentEntry, CorpusManifest
+from offline_rag.domain.documents import Chunk, ChunkKind, Document
 from offline_rag.domain.generation import GroundedAnswerResult, ResolvedCitation
 from offline_rag.domain.indexing import (
+    ContextAssemblyDiagnostics,
     DenseIndexManifest,
     DenseRetrievalResult,
+    EvidenceUnit,
+    HybridRerankContextResult,
     LexicalIndexManifest,
     LexicalRetrievalResult,
 )
 from offline_rag.generation.config_hash import build_generation_config_hash
+from offline_rag.generation.fake import FakeGenerator
 from offline_rag.generation.orchestrate import (
     GroundedAnswerError,
     GroundedAnswerOrchestrator,
 )
+from offline_rag.generation.schema_v2 import ANSWERED_RESPONSE_CANONICALIZATION
 from offline_rag.hybrid.config_hash import build_fusion_config_hash
 from offline_rag.hybrid.retrieve import HybridRetriever
 from offline_rag.ingestion.docling_artifacts import write_provisioning_manifest
+from offline_rag.ingestion.persistence import (
+    processed_artifact_relpath,
+    write_corpus_manifest,
+    write_parsed_document,
+)
 from offline_rag.lexical.config_hash import build_lexical_config_hash
 from offline_rag.rerank.config_hash import build_reranker_config_hash
 from offline_rag.rerank.fake import FakeReranker
@@ -205,48 +235,158 @@ def _write_scientific_stack(
     from offline_rag.app.snapshot import CanonicalSnapshotManifest
 
     hashes = _config_hashes(settings)
-    now = datetime.now(tz=UTC)
-    corpus_manifest_name = f"{corpus_id}.json"
-    chunk_manifest_name = f"{chunk_set_id}.json"
+    now = datetime(2025, 1, 1, tzinfo=UTC)
+    raw_source = b"offline rag"
+    source_content_hash = content_hash_from_bytes(raw_source)
+    parse_config_hash = f"cfg_parse_test_{corpus_id}_{chunk_set_id}"
+    parsed_id = parsed_artifact_id(document_id, parse_config_hash)
+    parsed = ParsedDocument(
+        document=Document(
+            document_id=document_id,
+            source_uri=f"fixture://{source_name}",
+            title=source_name,
+            mime_type="application/pdf",
+            content_hash=source_content_hash,
+            ingested_at=now,
+            parser_version="v1",
+        ),
+        blocks=[
+            ContentBlock(
+                id="block_1",
+                document_id=document_id,
+                order=0,
+                content_type=ContentType.TEXT,
+                text=raw_source.decode("utf-8"),
+                page_number=1,
+            )
+        ],
+        parser_name="docling_pdf",
+        parser_version="v1",
+        parsed_artifact_id=parsed_id,
+        parse_config_hash=parse_config_hash,
+    )
+    settings.paths.processed.mkdir(parents=True, exist_ok=True)
+    _parsed_path, processed_hash = write_parsed_document(
+        settings.paths.processed, parsed
+    )
+
+    chunk_config_hash = build_chunk_config_hash(settings.chunking)
+    chunk_artifact_identity = chunk_artifact_id(parsed_id, chunk_config_hash)
+    parent = Chunk(
+        chunk_id="parent_1",
+        document_id=document_id,
+        kind=ChunkKind.PARENT,
+        text=raw_source.decode("utf-8"),
+        order=0,
+        token_count=2,
+        content_hash=source_content_hash,
+        source_block_ids=["block_1"],
+    )
+    child = Chunk(
+        chunk_id="chunk_1",
+        document_id=document_id,
+        kind=ChunkKind.CHILD,
+        parent_chunk_id=parent.chunk_id,
+        text=raw_source.decode("utf-8"),
+        order=0,
+        token_count=2,
+        content_hash=source_content_hash,
+        source_block_ids=["block_1"],
+    )
+    chunk_artifact = DocumentChunkArtifact(
+        chunk_artifact_id=chunk_artifact_identity,
+        parsed_artifact_id=parsed_id,
+        document_id=document_id,
+        chunk_config_hash=chunk_config_hash,
+        chunker_version=STRUCTURE_AWARE_CHUNKER_VERSION,
+        tokenizer_name="tiktoken",
+        tokenizer_encoding=settings.chunking.tokenizer.encoding,
+        parents=[parent],
+        children=[child],
+        parent_count=1,
+        child_count=1,
+    )
+    settings.paths.chunks.mkdir(parents=True, exist_ok=True)
+    _chunk_artifact_path, chunk_artifact_hash = write_chunk_artifact(
+        settings.paths.chunks, chunk_artifact
+    )
+
+    corpus_document = CorpusDocumentEntry(
+        document_id=document_id,
+        source_path="/secret/absolute/path/spec.pdf",
+        source_name=source_name,
+        source_content_hash=source_content_hash,
+        source_size_bytes=len(raw_source),
+        source_media_type="application/pdf",
+        parser_name="docling_pdf",
+        parser_version="v1",
+        block_count=1,
+        processed_artifact=processed_artifact_relpath(parsed_id),
+        processed_artifact_hash=processed_hash,
+        parsed_artifact_id=parsed_id,
+        parse_config_hash=parse_config_hash,
+    )
+    actual_corpus_id = corpus_id_from_entries(
+        schema_version="offline-rag-corpus-manifest-v1",
+        parse_cfg_hash=parse_config_hash,
+        document_identities=[
+            {
+                "document_id": document_id,
+                "source_content_hash": source_content_hash,
+                "processed_artifact_hash": processed_hash,
+                "parsed_artifact_id": parsed_id,
+            }
+        ],
+    )
+    corpus = CorpusManifest(
+        corpus_id=actual_corpus_id,
+        corpus_hash=actual_corpus_id,
+        created_at=now,
+        config_hash=parse_config_hash,
+        documents=[corpus_document],
+    )
+    chunk_document = ChunkSetDocumentEntry(
+        document_id=document_id,
+        parsed_artifact_id=parsed_id,
+        chunk_artifact_id=chunk_artifact_identity,
+        chunk_artifact=chunk_artifact_relpath(chunk_artifact_identity),
+        chunk_artifact_hash=chunk_artifact_hash,
+        parent_count=1,
+        child_count=1,
+    )
+    actual_chunk_set_id = chunk_set_id_from_entries(
+        corpus_id=actual_corpus_id,
+        chunk_cfg_hash=chunk_config_hash,
+        chunker_version=STRUCTURE_AWARE_CHUNKER_VERSION,
+        document_entries=[
+            {
+                "document_id": document_id,
+                "parsed_artifact_id": parsed_id,
+                "chunk_artifact_id": chunk_artifact_identity,
+            }
+        ],
+    )
+    corpus_manifest_name = f"{actual_corpus_id}.json"
+    chunk_manifest_name = f"{actual_chunk_set_id}.json"
+    chunk = ChunkSetManifest(
+        chunk_set_id=actual_chunk_set_id,
+        corpus_id=actual_corpus_id,
+        chunk_config_hash=chunk_config_hash,
+        chunker_version=STRUCTURE_AWARE_CHUNKER_VERSION,
+        tokenizer_name="tiktoken",
+        tokenizer_encoding=settings.chunking.tokenizer.encoding,
+        created_at=now,
+        documents=[chunk_document],
+        total_parent_count=1,
+        total_child_count=1,
+    )
     dense_manifest_name = f"{dense_index_id}.json"
     lexical_manifest_name = f"{lexical_index_id}.json"
 
-    corpus = CorpusManifest(
-        corpus_id=corpus_id,
-        corpus_hash="corphash_1",
-        created_at=now,
-        config_hash="cfg_corpus",
-        documents=[
-            CorpusDocumentEntry(
-                document_id=document_id,
-                source_path="/secret/absolute/path/spec.pdf",
-                source_name=source_name,
-                source_content_hash="ch_1",
-                source_size_bytes=12,
-                source_media_type="application/pdf",
-                parser_name="docling_pdf",
-                parser_version="v1",
-                block_count=1,
-                processed_artifact="processed/x.json",
-                processed_artifact_hash="pah_1",
-                parsed_artifact_id="parsed_1",
-                parse_config_hash="cfg_parse",
-            )
-        ],
-    )
-    chunk = ChunkSetManifest(
-        chunk_set_id=chunk_set_id,
-        corpus_id=corpus_id,
-        chunk_config_hash="cfg_chunk",
-        chunker_version="v1",
-        tokenizer_name="tiktoken",
-        tokenizer_encoding="cl100k_base",
-        created_at=now,
-    )
     dense = DenseIndexManifest(
         index_id=dense_index_id,
-        corpus_id=corpus_id,
-        chunk_set_id=chunk_set_id,
+        corpus_id=actual_corpus_id,
+        chunk_set_id=actual_chunk_set_id,
         embedding_config_hash=hashes["embedding_config_hash"],
         index_config_hash=hashes["index_config_hash"],
         index_contract_version="dense-index-v1",
@@ -266,8 +406,8 @@ def _write_scientific_stack(
     )
     lexical = LexicalIndexManifest(
         lexical_index_id=lexical_index_id,
-        corpus_id=corpus_id,
-        chunk_set_id=chunk_set_id,
+        corpus_id=actual_corpus_id,
+        chunk_set_id=actual_chunk_set_id,
         lexical_config_hash=hashes["lexical_config_hash"],
         text_strategy="plain",
         text_contract="plain-v1",
@@ -294,12 +434,8 @@ def _write_scientific_stack(
     settings.paths.index_manifests.mkdir(parents=True, exist_ok=True)
     settings.paths.lexical_index_manifests.mkdir(parents=True, exist_ok=True)
     settings.paths.lexical_indexes.mkdir(parents=True, exist_ok=True)
-    (settings.paths.manifests / corpus_manifest_name).write_text(
-        corpus.model_dump_json(), encoding="utf-8"
-    )
-    (settings.paths.chunk_manifests / chunk_manifest_name).write_text(
-        chunk.model_dump_json(), encoding="utf-8"
-    )
+    write_corpus_manifest(settings.paths.manifests, corpus)
+    write_chunk_set_manifest(settings.paths.chunk_manifests, chunk)
     (settings.paths.index_manifests / dense_manifest_name).write_text(
         dense.model_dump_json(), encoding="utf-8"
     )
@@ -318,19 +454,19 @@ def _write_scientific_stack(
         lexical_index_id,
         [
             LexicalDocumentInput(
-                chunk_id="chunk_1",
+                chunk_id=child.chunk_id,
                 terms=["offline", "rag"],
                 document_id=document_id,
             )
         ],
-        chunk_set_id=chunk_set_id,
+        chunk_set_id=actual_chunk_set_id,
         lexical_config_hash=hashes["lexical_config_hash"],
     )
 
     return CanonicalSnapshotManifest(
-        corpus_id=corpus_id,
+        corpus_id=actual_corpus_id,
         corpus_manifest=corpus_manifest_name,
-        chunk_set_id=chunk_set_id,
+        chunk_set_id=actual_chunk_set_id,
         chunk_manifest=chunk_manifest_name,
         dense_index_id=dense_index_id,
         dense_index_manifest=dense_manifest_name,
@@ -453,8 +589,16 @@ def _patch_execute(
         answer_intent: str,
         control: object | None = None,
         document_ids: object | None = None,
+        provider_correlation_id: str | None = None,
+        attempt_observer: object | None = None,
     ) -> GroundedAnswerResult:
-        del control, document_ids, answer_intent
+        del (
+            control,
+            document_ids,
+            answer_intent,
+            provider_correlation_id,
+            attempt_observer,
+        )
         captured["question"] = retrieval_question
         captured["binding"] = handle.binding
         captured["handle"] = handle
@@ -601,7 +745,7 @@ def test_snapshot_pin_mid_flight_and_resolve_once(
     settings = _settings(tmp_path)
     runtime = _runtime(settings)
     runtime.start()
-    sid_n, _identity_n = _publish_ready(
+    sid_n, identity_n = _publish_ready(
         runtime,
         dense_index_id="denseindex_n",
         lexical_index_id="lexical_n",
@@ -614,7 +758,7 @@ def test_snapshot_pin_mid_flight_and_resolve_once(
     assert binding_n.snapshot_id == sid_n
     assert binding_n.dense_index_id == "denseindex_n"
     assert binding_n.lexical_index_id == "lexical_n"
-    assert binding_n.chunk_manifest_name == "chunkset_n.json"
+    assert binding_n.chunk_manifest_name == identity_n.chunk_manifest
     assert binding_n.source_name_by_document_id() == {"doc_001": "spec.pdf"}
 
     seen: dict[str, Any] = {"dense": None, "lexical": None, "published_n1": False}
@@ -688,11 +832,11 @@ def test_snapshot_pin_mid_flight_and_resolve_once(
     assert seen["dense"] == {
         "index_id": "denseindex_n",
         "collection_name": "col_n",
-        "chunk_set_id": "chunkset_n",
+        "chunk_set_id": binding_n.chunk_set_id,
     }
     assert seen["lexical"] == {
         "index_id": "lexical_n",
-        "chunk_set_id": "chunkset_n",
+        "chunk_set_id": binding_n.chunk_set_id,
     }
     assert result.dense_index_id == "denseindex_n"
     assert result.lexical_index_id == "lexical_n"
@@ -718,8 +862,16 @@ def test_snapshot_pin_mid_flight_and_resolve_once(
         answer_intent: str,
         control: object | None = None,
         document_ids: object | None = None,
+        provider_correlation_id: str | None = None,
+        attempt_observer: object | None = None,
     ) -> GroundedAnswerResult:
-        del control, document_ids, answer_intent
+        del (
+            control,
+            document_ids,
+            answer_intent,
+            provider_correlation_id,
+            attempt_observer,
+        )
         binding = handle.binding
         product_seen["dense_index_id"] = binding.dense_index_id
         product_seen["lexical_index_id"] = binding.lexical_index_id
@@ -1298,8 +1450,16 @@ def test_health_responsive_during_blocking_query(
         answer_intent: str,
         control: object | None = None,
         document_ids: object | None = None,
+        provider_correlation_id: str | None = None,
+        attempt_observer: object | None = None,
     ) -> GroundedAnswerResult:
-        del control, document_ids, answer_intent
+        del (
+            control,
+            document_ids,
+            answer_intent,
+            provider_correlation_id,
+            attempt_observer,
+        )
         entered.set()
         assert block.wait(timeout=10)
         return _canned(
@@ -1419,8 +1579,16 @@ def test_same_snapshot_query_runtime_cache_reuse(
         answer_intent: str,
         control: object | None = None,
         document_ids: object | None = None,
+        provider_correlation_id: str | None = None,
+        attempt_observer: object | None = None,
     ) -> GroundedAnswerResult:
-        del control, document_ids, answer_intent
+        del (
+            control,
+            document_ids,
+            answer_intent,
+            provider_correlation_id,
+            attempt_observer,
+        )
         lexical_ids.append(id(handle.lexical))
         return _canned(
             citations=[_citation()],
@@ -1466,8 +1634,16 @@ def test_cache_n_to_n1_keeps_inflight_n_and_binds_new_entry(
         answer_intent: str,
         control: object | None = None,
         document_ids: object | None = None,
+        provider_correlation_id: str | None = None,
+        attempt_observer: object | None = None,
     ) -> GroundedAnswerResult:
-        del control, document_ids, answer_intent
+        del (
+            control,
+            document_ids,
+            answer_intent,
+            provider_correlation_id,
+            attempt_observer,
+        )
         if retrieval_question == "inflight-n":
             seen["n_lexical"] = handle.lexical
             seen["n_snapshot"] = handle.binding.snapshot_id
@@ -1561,8 +1737,16 @@ def test_query_runtime_cache_closes_owned_resources_on_shutdown(
         answer_intent: str,
         control: object | None = None,
         document_ids: object | None = None,
+        provider_correlation_id: str | None = None,
+        attempt_observer: object | None = None,
     ) -> GroundedAnswerResult:
-        del control, document_ids, answer_intent
+        del (
+            control,
+            document_ids,
+            answer_intent,
+            provider_correlation_id,
+            attempt_observer,
+        )
         lexical = handle.lexical
         orig_close = lexical.close
 
@@ -1623,6 +1807,117 @@ def test_answered_with_zero_citations_is_citation_invalid(
         assert "evidence_unit_ids" not in stored["execution"]
         assert "evidence_count" not in stored["execution"]
         assert stored["execution"]["citation_count"] == 0
+    runtime.shutdown()
+
+
+def test_query_api_publishes_canonicalized_product_answer_and_trace(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from unittest.mock import MagicMock
+
+    settings = _settings(tmp_path)
+    runtime = _runtime(settings)
+    runtime.start()
+    sid, _identity = _publish_ready(runtime)
+    snapshot = runtime.publication.resolve("engineering")
+    binding = build_snapshot_query_binding(settings, snapshot)
+
+    unit = EvidenceUnit(
+        evidence_unit_id="eu_product",
+        source_chunk_id="chunk_1",
+        kind="child",
+        text="Synthetic product evidence.",
+        token_count=3,
+        primary_anchor_chunk_id="chunk_1",
+        contributing_anchor_chunk_ids=["chunk_1"],
+        document_id="doc_001",
+        section_path=["Test"],
+        page_start=1,
+        page_end=1,
+    )
+    context = HybridRerankContextResult(
+        query="what pressure?",
+        evidence_units=[unit],
+        assembled_text=unit.text,
+        context_token_count=3,
+        max_context_tokens=6000,
+        context_config_hash=binding.context_config_hash,
+        dense_index_id=binding.dense_index_id,
+        lexical_index_id=binding.lexical_index_id,
+        fusion_config_hash=binding.fusion_config_hash,
+        reranker_config_hash=binding.reranker_config_hash,
+        diagnostics=ContextAssemblyDiagnostics(
+            requested_anchor_k=5,
+            actual_anchor_count=1,
+            evidence_unit_count=1,
+            context_token_count=3,
+            stop_reason="completed",
+        ),
+        metadata={"corpus_id": binding.corpus_id, "chunk_set_id": binding.chunk_set_id},
+    )
+    assembler = MagicMock()
+    assembler.assemble.return_value = context
+    generator = FakeGenerator(
+        default_response=json.dumps(
+            {
+                "abstain": False,
+                "blocks": [
+                    {"text": "Synthetic product answer.", "evidence_handles": ["E1"]}
+                ],
+            }
+        )
+    )
+    orchestrator = GroundedAnswerOrchestrator(
+        settings,
+        context_assembler=assembler,
+        generator=generator,
+    )
+
+    class _BoundHandle:
+        def __init__(self) -> None:
+            self.binding = binding
+
+        def answer(self, *, retrieval_question: str, answer_intent: str, **kwargs):
+            del answer_intent, kwargs
+            return orchestrator.answer(
+                query=retrieval_question,
+                corpus_name=binding.corpus_name,
+                check_ready=False,
+                source_name_by_document_id=binding.source_name_by_document_id(),
+                allow_recovery=False,
+                dense_index_id=binding.dense_index_id,
+                dense_collection_name=binding.dense_collection_name,
+                lexical_index_id=binding.lexical_index_id,
+                chunk_set_id=binding.chunk_set_id,
+                corpus_id=binding.corpus_id,
+                product_v2=True,
+            )
+
+    handle = _BoundHandle()
+    monkeypatch.setattr(runtime.query_runtimes, "acquire", lambda _binding: handle)
+    monkeypatch.setattr(runtime.query_runtimes, "release", lambda _handle: None)
+    app = create_app(runtime=runtime)
+    with TestClient(app, raise_server_exceptions=False) as client:
+        response = client.post(
+            "/v1/query",
+            json={"corpus": "engineering", "question": "what pressure?"},
+        )
+
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["snapshot_id"] == sid
+    assert body["status"] == "answered"
+    assert body["answer"] == "Synthetic product answer."
+    assert body["citations"][0]["evidence_unit_id"] == "eu_product"
+    assert body["answer_blocks"][0]["citation_refs"] == ["c1"]
+    trace = ProductTraceStore(settings).get(body["trace_id"])
+    assert trace is not None
+    assert trace.internal_diagnostics is not None
+    assert trace.internal_diagnostics.response_canonicalization_applied is True
+    assert (
+        trace.internal_diagnostics.response_canonicalization_operation
+        == ANSWERED_RESPONSE_CANONICALIZATION
+    )
     runtime.shutdown()
 
 

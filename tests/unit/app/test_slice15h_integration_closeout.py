@@ -47,6 +47,8 @@ SUCCESS_KEYS = {
     "status",
     "answer",
     "citations",
+    "answer_blocks",
+    "abstention_reason",
 }
 ALLOWED_OPENAPI_PATHS = {
     "/health",
@@ -59,6 +61,7 @@ ALLOWED_OPENAPI_PATHS = {
     "/v1/trace/{trace_id}",
     "/v1/workspaces/{workspace_id}/sources/{source_id}/inspection",
     "/v1/workspaces/{workspace_id}/sources/{source_id}/inspection-companion",
+    "/v1/workspaces/{workspace_id}/context-republication",
 }
 FORBIDDEN_OPENAPI_PATHS = {
     "/eval",
@@ -232,6 +235,12 @@ def _canned_answered(
         status="answered",
         answer_text=answer,
         citations=[_citation_for(document_id)],
+        answer_blocks=[
+            {
+                "text": answer,
+                "evidence_unit_ids": ["eu_15h"],
+            }
+        ],
         generator_invoked=True,
         attempt_count=1,
         generation_config_hash="gencfg_15h",
@@ -252,8 +261,24 @@ def _patch_execute_for_snapshot(
     document_id: str,
     answer: str = "Pump pressure is 42 psi.",
 ) -> None:
-    def _fake(handle: Any, question: str, *, control: object | None = None) -> GroundedAnswerResult:
-        del question, control
+    def _fake(
+        handle: Any,
+        *,
+        retrieval_question: str,
+        answer_intent: str,
+        control: object | None = None,
+        document_ids: frozenset[str] | None = None,
+        provider_correlation_id: str | None = None,
+        attempt_observer: Any | None = None,
+    ) -> GroundedAnswerResult:
+        del (
+            retrieval_question,
+            answer_intent,
+            control,
+            document_ids,
+            provider_correlation_id,
+            attempt_observer,
+        )
         binding = handle.binding
         assert binding.corpus_name == corpus
         return _canned_answered(
@@ -766,8 +791,23 @@ def test_query_overload_fail_fast(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
         gate = threading.Event()
         entered = threading.Event()
 
-        def _blocking(handle: Any, question: str, *, control: object | None = None):
-            del question, control
+        def _blocking(
+            handle: Any,
+            *,
+            retrieval_question: str,
+            answer_intent: str,
+            control: object | None = None,
+            document_ids: frozenset[str] | None = None,
+            provider_correlation_id: str | None = None,
+            attempt_observer: Any | None = None,
+        ):
+            del (
+                retrieval_question,
+                answer_intent,
+                document_ids,
+                provider_correlation_id,
+                attempt_observer,
+            )
             entered.set()
             gate.wait(timeout=10)
             binding = handle.binding
