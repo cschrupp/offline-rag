@@ -95,7 +95,13 @@ def _runtime(settings: AppSettings) -> ApplicationRuntime:
         _ = request
         # Deterministic abstention keeps HTTP query on the contract without
         # requiring citation-valid grounded JSON from digest embeddings.
-        return json.dumps({"abstain": True, "answer": None, "citation_ids": []})
+        return json.dumps(
+            {
+                "abstain": True,
+                "blocks": [],
+                "abstention_reason": "model_declined",
+            }
+        )
 
     generator = FakeGenerator(response_fn=_response_fn)
 

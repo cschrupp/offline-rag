@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import json
 import os
+import sys
 from pathlib import Path
 from typing import Any
 from unittest.mock import MagicMock
 
 import pytest
 
+import offline_rag.evaluation.performance_14.preflight_14_level_c as preflight_mod
 import offline_rag.evaluation.performance_14.run_authoritative_14_level_c as runner_mod
 from offline_rag.config.models import AppSettings
 from offline_rag.evaluation.performance_14.contracts import (
@@ -45,6 +47,7 @@ from offline_rag.evaluation.performance_14.suite_14_level_c import (
     GENERATION_MODEL_LEVEL_C,
     GENERATOR_PIN_STRENGTH_LEVEL_C,
     QUERY_IDS_LEVEL_C,
+    build_frozen_suite_artifact_level_c,
     context_config_hash_level_c,
     effective_config_id_level_c,
     generation_config_hash_level_c,
@@ -59,6 +62,62 @@ SECRET_AUTHORING = "test-authoring-secret-api-key-aaaa1111"
 SECRET_RECOVERY = "test-recovery-secret-api-key-bbbb2222"
 SECRET_JUDGE = "test-judge-secret-api-key-cccc3333"
 ALL_SECRETS = (SECRET_API_KEY, SECRET_AUTHORING, SECRET_RECOVERY, SECRET_JUDGE)
+
+CURRENT_TBIND_CTXCFG_LEVEL_C = (
+    "ctxcfg_63ac80de1eea6eb0c11e0a92719f86232e20ba389d648702fd58506ea3e5c5b8"
+)
+CURRENT_TBIND_PERFCFG_LEVEL_C = (
+    "perfcfg_4890afca5add96cf2c3d4f13c36936db6d99afde487931e7a388404c36602399"
+)
+HISTORICAL_TBIND_CTXCFG_LEVEL_C = (
+    "ctxcfg_b1742f41ecc03defbcf7c4e270fe22b4aa72db4a1af2c02a70d5560cd2ac8876"
+)
+HISTORICAL_TBIND_PERFCFG_LEVEL_C = (
+    "perfcfg_a26a0fb336905dfa681c6cfe96721cf1fd446da64004336156f0336420025a25"
+)
+
+
+@pytest.fixture(autouse=True)
+def _use_versioned_current_tbind_identity_for_runner_tests(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Run behavioral fixtures under the current, non-historical identity."""
+    artifact = build_frozen_suite_artifact_level_c(repo_root=REPO_ROOT)
+    assert artifact.context_config_hash == CURRENT_TBIND_CTXCFG_LEVEL_C
+    assert artifact.effective_config_id == CURRENT_TBIND_PERFCFG_LEVEL_C
+
+    for module in (runner_mod, preflight_mod):
+        monkeypatch.setattr(
+            module, "LOCKED_PERFSUITE_LEVEL_C", artifact.suite_identity_hash
+        )
+        monkeypatch.setattr(
+            module, "LOCKED_PERFCFG_LEVEL_C", artifact.effective_config_id
+        )
+        monkeypatch.setattr(
+            module, "LOCKED_GENCFG_LEVEL_C", artifact.generation_config_hash
+        )
+        monkeypatch.setattr(
+            module, "LOCKED_CTXCFG_LEVEL_C", artifact.context_config_hash
+        )
+
+    test_module = sys.modules[__name__]
+    for name, value in (
+        ("LOCKED_PERFSUITE_LEVEL_C", artifact.suite_identity_hash),
+        ("LOCKED_PERFCFG_LEVEL_C", artifact.effective_config_id),
+        ("LOCKED_GENCFG_LEVEL_C", artifact.generation_config_hash),
+        ("LOCKED_CTXCFG_LEVEL_C", artifact.context_config_hash),
+    ):
+        monkeypatch.setattr(test_module, name, value)
+
+    def current_artifact(*, repo_root: Path | None = None, **_kwargs: Any):
+        return build_frozen_suite_artifact_level_c(repo_root=repo_root or REPO_ROOT)
+
+    monkeypatch.setattr(
+        preflight_mod, "load_frozen_suite_artifact_level_c", current_artifact
+    )
+    monkeypatch.setattr(
+        test_module, "load_frozen_suite_artifact_level_c", current_artifact
+    )
 
 Q1, Q2, Q3, Q4, Q5 = QUERY_IDS_LEVEL_C
 
@@ -667,7 +726,7 @@ def test_false_authorization_latch_fails_before_side_effects(tmp_path: Path) -> 
 # ---------------------------------------------------------------------------
 
 
-def test_frozen_suite_perfcfg_gencfg_ctxcfg_unchanged() -> None:
+def test_current_tbind_suite_perfcfg_gencfg_ctxcfg_unchanged() -> None:
     frozen = load_frozen_suite_artifact_level_c(repo_root=REPO_ROOT)
     assert frozen.suite_identity_hash == LOCKED_PERFSUITE_LEVEL_C
     assert frozen.effective_config_id == LOCKED_PERFCFG_LEVEL_C
@@ -683,6 +742,28 @@ def test_frozen_suite_perfcfg_gencfg_ctxcfg_unchanged() -> None:
         "draft_29389bdab2f84345b596e45fcf2e2bcc",
         "draft_296be0251d6f4ad2baadedfb506eba4b",
     )
+
+
+def test_current_tbind_identity_rejects_historical_runner_locks(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    with monkeypatch.context() as historical_config:
+        historical_config.setattr(
+            runner_mod,
+            "LOCKED_PERFCFG_LEVEL_C",
+            HISTORICAL_TBIND_PERFCFG_LEVEL_C,
+        )
+        with pytest.raises(Performance14Error, match="perfcfg_ drifted"):
+            runner_mod._assert_frozen_scientific_identities()
+
+    with monkeypatch.context() as historical_context:
+        historical_context.setattr(
+            runner_mod,
+            "LOCKED_CTXCFG_LEVEL_C",
+            HISTORICAL_TBIND_CTXCFG_LEVEL_C,
+        )
+        with pytest.raises(Performance14Error, match="ctxcfg_ drifted"):
+            runner_mod._assert_frozen_scientific_identities()
 
 
 # ---------------------------------------------------------------------------

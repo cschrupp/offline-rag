@@ -119,7 +119,11 @@ def _runtime(settings: AppSettings) -> ApplicationRuntime:
     reranker = _RecordingReranker()
     generator = FakeGenerator(
         default_response=json.dumps(
-            {"abstain": True, "answer": None, "citation_ids": []}
+            {
+                "abstain": True,
+                "blocks": [],
+                "abstention_reason": "model_declined",
+            }
         )
     )
 
@@ -252,6 +256,20 @@ def test_context_republication_reuses_snapshot_artifacts_and_keeps_binding_stric
             original_record.backing_corpus_name, original_record.current_snapshot_id
         )
         original_identity = original_snapshot.identity
+        historical_query = client.post(
+            f"/v1/workspaces/{wid}/query",
+            json={"question": "What does the manual say about valve torque?"},
+        )
+        assert historical_query.status_code == 200, historical_query.text
+        historical_trace_id = historical_query.json()["trace_id"]
+        historical_trace_response = client.get(f"/v1/trace/{historical_trace_id}")
+        assert historical_trace_response.status_code == 200
+        historical_trace = historical_trace_response.json()
+        assert historical_trace["snapshot_id"] == original_snapshot.snapshot_id
+        historical_trace_path = (
+            runtime.settings.paths.traces / f"{historical_trace_id}.json"
+        )
+        historical_trace_bytes = historical_trace_path.read_bytes()
         original_snapshot_path = snapshot_manifest_path(
             runtime.settings.paths.corpora,
             original_record.backing_corpus_name,
@@ -401,6 +419,17 @@ def test_context_republication_reuses_snapshot_artifacts_and_keeps_binding_stric
             assert prepared.snapshot.snapshot_id == snapshot_id
             assert set(prepared.source_scope.document_ids) == prepared.document_scope
 
+            query_result = run_workspace_query(
+                runtime,
+                workspace_id=wid,
+                question="What does the manual say about valve torque?",
+                source_ids=[
+                    source.source_id for source in after.sources if source.active
+                ],
+            )
+            assert query_result.snapshot_id == snapshot_id
+            assert query_result.status == "model_abstain"
+
             # The original historical snapshot remains byte-for-byte intact.
             assert (
                 snapshot_manifest_path(
@@ -455,6 +484,9 @@ def test_context_republication_reuses_snapshot_artifacts_and_keeps_binding_stric
                     == "context_config_stale"
                 )
 
+    # Context republication on isolated workspace copies must not rewrite or
+    # remove the original pre-TBIND trace artifact.
+    assert historical_trace_path.read_bytes() == historical_trace_bytes
     assert len(snapshot_ids) == 3
     assert context_hashes_by_arm["B"] != context_hashes_by_arm["C"]
     assert original_snapshot_path.read_bytes() == original_manifest_bytes
@@ -1323,11 +1355,24 @@ def test_f7_failure_recovery_holds_corpus_lease(tmp_path: Path) -> None:
         release = threading.Event()
         original = NonEmptyPublicationCoordinator.recover
 
-        def gated(self, workspace_id, *, lease=None, corpus_lease=None):
+        def gated(
+            self,
+            workspace_id,
+            *,
+            lease=None,
+            corpus_lease=None,
+            terminalize_abandoned=True,
+        ):
             entered.set()
             assert corpus_lease is not None and corpus_lease.held
             assert release.wait(timeout=10)
-            return original(self, workspace_id, lease=lease, corpus_lease=corpus_lease)
+            return original(
+                self,
+                workspace_id,
+                lease=lease,
+                corpus_lease=corpus_lease,
+                terminalize_abandoned=terminalize_abandoned,
+            )
 
         NonEmptyPublicationCoordinator.recover = gated  # type: ignore[method-assign]
         original_commit = NonEmptyPublicationCoordinator.commit_workspace
@@ -1711,7 +1756,13 @@ def test_f12_pipeline_supersession_isolation(tmp_path: Path) -> None:
 
         def _capture(request: GeneratorRequest) -> str:
             generator_requests.append(request)
-            return json.dumps({"abstain": True, "answer": None, "citation_ids": []})
+            return json.dumps(
+                {
+                    "abstain": True,
+                    "blocks": [],
+                    "abstention_reason": "model_declined",
+                }
+            )
 
         embedder = FakeEmbedder(dimension=8, normalize=True)
         reranker = _RecordingReranker()
