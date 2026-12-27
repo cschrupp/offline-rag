@@ -694,6 +694,7 @@ async def republish_workspace_context(
             expected_revision=expected,
             idempotency_key=key,
             control=handle,
+            target_context_config_hash=payload["target_context_config_hash"],
         )
 
     return await _launch_scientific_mutation(

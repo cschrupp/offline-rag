@@ -326,6 +326,7 @@ class WorkspaceLifecycleService:
         expected_revision: WorkspaceRevision,
         idempotency_key: str,
         control: OperationHandle | None = None,
+        target_context_config_hash: str | None = None,
     ) -> ManagedOperationRecord:
         """Republish one workspace snapshot for its current context contract.
 
@@ -336,8 +337,11 @@ class WorkspaceLifecycleService:
         snapshot pointer and workspace record crash-consistent.
         """
         self.runtime.require_ready()
-        payload = self.context_republication_payload()
-        target_context_config_hash = payload["target_context_config_hash"]
+        if target_context_config_hash is None:
+            target_context_config_hash = self.context_republication_payload()[
+                "target_context_config_hash"
+            ]
+        payload = {"target_context_config_hash": target_context_config_hash}
 
         with WorkspaceMutationLease(self.settings, workspace_id) as lease:
             operation = self.operations.begin(
