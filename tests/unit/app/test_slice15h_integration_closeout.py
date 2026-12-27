@@ -61,6 +61,7 @@ ALLOWED_OPENAPI_PATHS = {
     "/v1/trace/{trace_id}",
     "/v1/workspaces/{workspace_id}/sources/{source_id}/inspection",
     "/v1/workspaces/{workspace_id}/sources/{source_id}/inspection-companion",
+    "/v1/workspaces/{workspace_id}/context-republication",
 }
 FORBIDDEN_OPENAPI_PATHS = {
     "/eval",

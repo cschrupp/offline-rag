@@ -300,6 +300,21 @@ export function removeSource(params: {
   );
 }
 
+export function republishWorkspaceContext(params: {
+  workspaceId: string;
+  revision: number;
+  idempotencyKey: string;
+}): Promise<Operation> {
+  return apiRequest<Operation>(
+    `/v1/workspaces/${params.workspaceId}/context-republication`,
+    {
+      method: "POST",
+      idempotencyKey: params.idempotencyKey,
+      ifMatch: params.revision,
+    },
+  );
+}
+
 export function getOperation(
   operationId: string,
   signal?: AbortSignal,

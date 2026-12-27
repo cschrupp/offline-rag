@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import shutil
 import threading
 import time
@@ -105,7 +106,7 @@ def _settings(tmp_path: Path, **api_overrides: object) -> AppSettings:
     return settings
 
 
-def _runtime(settings: AppSettings) -> ApplicationRuntime:
+def _runtime(settings: AppSettings, *, answered: bool = False) -> ApplicationRuntime:
     presented: list[str] = []
 
     class _RecordingReranker(FakeReranker):
@@ -117,7 +118,21 @@ def _runtime(settings: AppSettings) -> ApplicationRuntime:
     settings._test_presented = presented  # type: ignore[attr-defined]
     embedder = FakeEmbedder(dimension=8, normalize=True)
     reranker = _RecordingReranker()
+    def cited_answer(request):
+        prompt = "\n".join(message.content for message in request.messages)
+        handle = re.search(r"\[EVIDENCE (E[1-9][0-9]*)\]", prompt)
+        assert handle is not None
+        return json.dumps({
+            "abstain": False,
+            "abstention_reason": None,
+            "blocks": [{
+                "text": "The manual discusses valve torque.",
+                "evidence_handles": [handle[1]],
+            }],
+        })
+
     generator = FakeGenerator(
+        response_fn=cited_answer if answered else None,
         default_response=json.dumps(
             {
                 "abstain": True,
@@ -142,9 +157,9 @@ def _runtime(settings: AppSettings) -> ApplicationRuntime:
 
 
 @contextmanager
-def _client(tmp_path: Path, **api: object) -> Iterator[tuple[TestClient, ApplicationRuntime]]:
+def _client(tmp_path: Path, *, answered: bool = False, **api: object) -> Iterator[tuple[TestClient, ApplicationRuntime]]:
     settings = _settings(tmp_path, **api)
-    runtime = _runtime(settings)
+    runtime = _runtime(settings, answered=answered)
     app = create_app(runtime=runtime)
     with TestClient(app) as client:
         yield client, runtime
@@ -240,7 +255,7 @@ def test_context_republication_reuses_snapshot_artifacts_and_keeps_binding_stric
 ) -> None:
     import offline_rag.app.workspace.lifecycle as lifecycle_module
 
-    with _client(tmp_path / "historical") as (client, runtime):
+    with _client(tmp_path / "historical", answered=True) as (client, runtime):
         wid = _create(client, "context-republish")["workspace_id"]
         added = client.post(
             f"/v1/workspaces/{wid}/sources",
@@ -257,11 +272,13 @@ def test_context_republication_reuses_snapshot_artifacts_and_keeps_binding_stric
         )
         original_identity = original_snapshot.identity
         historical_query = client.post(
-            f"/v1/workspaces/{wid}/query",
+            f"/v1/workspaces/{wid}/conversation/turn",
             json={"question": "What does the manual say about valve torque?"},
         )
         assert historical_query.status_code == 200, historical_query.text
-        historical_trace_id = historical_query.json()["trace_id"]
+        historical_answer = historical_query.json()
+        assert historical_answer["citations"][0]["source_id"] == original_record.sources[0].source_id
+        historical_trace_id = historical_answer["query_trace_id"]
         historical_trace_response = client.get(f"/v1/trace/{historical_trace_id}")
         assert historical_trace_response.status_code == 200
         historical_trace = historical_trace_response.json()
@@ -270,6 +287,11 @@ def test_context_republication_reuses_snapshot_artifacts_and_keeps_binding_stric
             runtime.settings.paths.traces / f"{historical_trace_id}.json"
         )
         historical_trace_bytes = historical_trace_path.read_bytes()
+        conversation_path = (
+            runtime.settings.paths.traces / "conversation"
+            / f"{historical_answer['conversation_trace_id']}.json"
+        )
+        conversation_bytes = conversation_path.read_bytes()
         original_snapshot_path = snapshot_manifest_path(
             runtime.settings.paths.corpora,
             original_record.backing_corpus_name,
@@ -357,33 +379,39 @@ def test_context_republication_reuses_snapshot_artifacts_and_keeps_binding_stric
         settings.retrieval_quality.complementary_evidence_enabled = complementary
         runtime = _runtime(settings)
 
-        with TestClient(create_app(runtime=runtime)):
-            lifecycle = WorkspaceLifecycleService(runtime)
+        with TestClient(create_app(runtime=runtime)) as arm_client:
             current = WorkspaceStore(settings).get(wid)
             assert current.current_snapshot_id == stale_snapshot_id
             assert [source.model_dump(mode="json") for source in current.sources] == (
                 source_projection
             )
 
-            idempotency_key = f"context-arm-{arm}"
-            operation = lifecycle.republish_context_binding(
-                wid,
-                expected_revision=current.revision,
-                idempotency_key=idempotency_key,
+            stale = arm_client.post(
+                f"/v1/workspaces/{wid}/conversation/turn",
+                json={"question": "What does the manual say about valve torque?"},
             )
-            assert operation.status is ManagedOperationStatus.SUCCEEDED
-            assert operation.result is not None
-            snapshot_id = operation.result.snapshot_id
+            assert stale.status_code == 409, stale.text
+            assert stale.json()["details"]["reason"] == "context_config_stale"
+
+            url = f"/v1/workspaces/{wid}/context-republication"
+            headers = {
+                "Idempotency-Key": f"context-arm-{arm}",
+                "If-Match": f'"{current.revision}"',
+            }
+            admitted = arm_client.post(url, headers=headers)
+            assert admitted.status_code == 202, admitted.text
+            operation_id = admitted.json()["operation_id"]
+            assert admitted.headers["Location"] == f"/v1/operations/{operation_id}"
+            operation = _wait(arm_client, operation_id)
+            assert operation["status"] == "succeeded", operation
+            snapshot_id = operation["result"]["snapshot_id"]
             assert snapshot_id is not None
             snapshot_ids.add(snapshot_id)
-            replay = lifecycle.republish_context_binding(
-                wid,
-                expected_revision=current.revision,
-                idempotency_key=idempotency_key,
-            )
-            assert replay.operation_id == operation.operation_id
-            assert replay.result is not None
-            assert replay.result.snapshot_id == snapshot_id
+
+            replay = arm_client.post(url, headers=headers)
+            assert replay.status_code == 202, replay.text
+            assert replay.json()["operation_id"] == operation_id
+            assert replay.json()["result"]["snapshot_id"] == snapshot_id
 
             after = WorkspaceStore(settings).get(wid)
             assert after.current_snapshot_id == snapshot_id
@@ -419,16 +447,13 @@ def test_context_republication_reuses_snapshot_artifacts_and_keeps_binding_stric
             assert prepared.snapshot.snapshot_id == snapshot_id
             assert set(prepared.source_scope.document_ids) == prepared.document_scope
 
-            query_result = run_workspace_query(
-                runtime,
-                workspace_id=wid,
-                question="What does the manual say about valve torque?",
-                source_ids=[
-                    source.source_id for source in after.sources if source.active
-                ],
+            resumed = arm_client.post(
+                f"/v1/workspaces/{wid}/conversation/turn",
+                json={"question": "What does the manual say about valve torque?"},
             )
-            assert query_result.snapshot_id == snapshot_id
-            assert query_result.status == "model_abstain"
+            assert resumed.status_code == 200, resumed.text
+            assert resumed.json()["snapshot_id"] == snapshot_id
+            assert resumed.json()["status"] == "model_abstain"
 
             # The original historical snapshot remains byte-for-byte intact.
             assert (
@@ -487,6 +512,7 @@ def test_context_republication_reuses_snapshot_artifacts_and_keeps_binding_stric
     # Context republication on isolated workspace copies must not rewrite or
     # remove the original pre-TBIND trace artifact.
     assert historical_trace_path.read_bytes() == historical_trace_bytes
+    assert conversation_path.read_bytes() == conversation_bytes
     assert len(snapshot_ids) == 3
     assert context_hashes_by_arm["B"] != context_hashes_by_arm["C"]
     assert original_snapshot_path.read_bytes() == original_manifest_bytes

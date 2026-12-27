@@ -217,9 +217,23 @@ def prepare_conversation_turn(
     # 9. Bind immutable snapshot (scientific publication identity).
     if control is not None:
         control.checkpoint("pre_resolve")
-    snapshot = runtime.publication.resolve_snapshot(
-        record.backing_corpus_name, admitted_snapshot_id
-    )
+    try:
+        snapshot = runtime.publication.resolve_snapshot(
+            record.backing_corpus_name, admitted_snapshot_id
+        )
+    except AppError as exc:
+        if (
+            (exc.details or {}).get("reason") == "context_config_stale"
+            and record.inspection_companion_id is not None
+        ):
+            raise AppError(
+                ErrorCode.CORPUS_NOT_READY,
+                details=SafeErrorDetails(
+                    workspace_id=workspace_id,
+                    reason="context_republish_companion_rebinding_required",
+                ),
+            ) from exc
+        raise
     source_inventory = _capture_workspace_source_inventory(
         runtime,
         record=record,

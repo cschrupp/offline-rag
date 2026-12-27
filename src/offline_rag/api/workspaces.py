@@ -674,6 +674,40 @@ async def add_sources(
     )
 
 
+@router.post("/v1/workspaces/{workspace_id}/context-republication")
+async def republish_workspace_context(
+    request: Request,
+    workspace_id: str,
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+    if_match: str | None = Header(default=None, alias="If-Match"),
+) -> JSONResponse:
+    runtime = _runtime(request)
+    runtime.require_ready()
+    key = _require_idempotency_key(idempotency_key)
+    expected = parse_if_match(if_match)
+    lifecycle = _lifecycle(request)
+    payload = lifecycle.context_republication_payload()
+
+    def worker(handle: OperationHandle) -> None:
+        lifecycle.republish_context_binding(
+            workspace_id,
+            expected_revision=expected,
+            idempotency_key=key,
+            control=handle,
+        )
+
+    return await _launch_scientific_mutation(
+        runtime=runtime,
+        lifecycle=lifecycle,
+        workspace_id=workspace_id,
+        idempotency_key=key,
+        kind=ManagedOperationKind.WORKSPACE_CONTEXT_REPUBLISH,
+        expected_revision=expected,
+        payload=payload,
+        worker_fn=worker,
+    )
+
+
 @router.get("/v1/workspaces/{workspace_id}/sources/{source_id}")
 def get_source(request: Request, workspace_id: str, source_id: str) -> JSONResponse:
     runtime = _runtime(request)

@@ -16,6 +16,7 @@ import {
   getWorkspace,
   listSources,
   removeSource,
+  republishWorkspaceContext,
   renameSource,
   replaceSource,
 } from "../api/client";
@@ -215,6 +216,7 @@ export function WorkspacePage() {
   const addIntent = useRef(IntentHandle.newIntent());
   const renameIntent = useRef(IntentHandle.newIntent());
   const replaceIntent = useRef(IntentHandle.newIntent());
+  const contextIntent = useRef(IntentHandle.newIntent());
   const removeIntent = useRef(IntentHandle.newIntent());
 
   const workspaceQuery = useQuery({
@@ -289,6 +291,11 @@ export function WorkspacePage() {
   const [selectionSyncKey, setSelectionSyncKey] = useState("");
   const [question, setQuestion] = useState("");
   const [showKnowledge, setShowKnowledge] = useState(false);
+  const [contextUpgrade, setContextUpgrade] = useState<{
+    workspaceId: string;
+    revision: number;
+  } | null>(null);
+  const [contextUpgradeError, setContextUpgradeError] = useState<string | null>(null);
   const [askError, setAskError] = useState<string | null>(null);
   const [conversationActionError, setConversationActionError] =
     useState<string | null>(null);
@@ -547,6 +554,10 @@ export function WorkspacePage() {
     });
     void queryClient.invalidateQueries({ queryKey: queryKeys.workspaces });
     if (status === "succeeded") {
+      if (operation.kind === "workspace_context_republish") {
+        setContextUpgrade(null);
+        setAskError(null);
+      }
       forgetActiveOperation(operation.operation_id);
       setPendingPhase("idle");
       return;
@@ -600,6 +611,26 @@ export function WorkspacePage() {
       queueMicrotask(() => settleTerminalOperation(operation));
     }
   }
+
+  const contextUpgradeMutation = useMutation({
+    mutationFn: (revision: number) =>
+      republishWorkspaceContext({
+        workspaceId,
+        revision,
+        idempotencyKey: contextIntent.current.prepare(
+          JSON.stringify([workspaceId, revision]),
+        ),
+      }),
+    retry: false,
+    onSuccess: (operation) => {
+      contextIntent.current.reset();
+      beginOperation(operation, "Update workspace context");
+    },
+    onError: (error) => {
+      handleConflict(error);
+      setContextUpgradeError(userFacingErrorMessage(error));
+    },
+  });
 
   function handleConflict(error: unknown): boolean {
     if (isApiError(error) && error.code === "workspace_conflict") {
@@ -942,6 +973,14 @@ export function WorkspacePage() {
       }
     },
     onError: (error, submit) => {
+      setContextUpgrade(
+        isApiError(error) &&
+        error.details?.reason === "context_config_stale" &&
+        workspace
+          ? { workspaceId, revision: workspace.revision }
+          : null,
+      );
+      setContextUpgradeError(null);
       const message = userFacingErrorMessage(error);
       // A2-D10: submitted user turn remains immutable display content.
       setIncompleteTurns((prev) =>
@@ -1720,6 +1759,26 @@ export function WorkspacePage() {
         </aside>
         <div className="knowledge-ask">
           <div className="rail-shell">
+            {contextUpgrade?.workspaceId === workspaceId &&
+            contextUpgrade.revision === workspace?.revision ? (
+              <section aria-label="Workspace context update">
+                <p>
+                  Update this workspace to use the current context configuration.
+                  This preserves existing documents, indexes, embeddings, and historical records.
+                </p>
+                <button
+                  type="button"
+                  disabled={pendingPhase !== "idle" || contextUpgradeMutation.isPending}
+                  onClick={() => {
+                    setContextUpgradeError(null);
+                    contextUpgradeMutation.mutate(contextUpgrade.revision);
+                  }}
+                >
+                  Update workspace context
+                </button>
+                {contextUpgradeError ? <p role="alert">{contextUpgradeError}</p> : null}
+              </section>
+            ) : null}
             <AskPanel
               question={question}
               onQuestionChange={setQuestion}

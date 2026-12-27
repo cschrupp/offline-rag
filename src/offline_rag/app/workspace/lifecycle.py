@@ -308,12 +308,24 @@ class WorkspaceLifecycleService:
                     public_from_result=self._workspace_public_from_result,
                 )
 
+    def context_republication_payload(self) -> dict[str, str]:
+        """Bind admission and execution to the same target context contract."""
+        counter = TiktokenTokenCounter(
+            encoding=self.settings.chunking.tokenizer.encoding,
+            artifacts_path=self.settings.paths.tokenizer_artifacts,
+        )
+        target_context_config_hash = build_context_config_hash(
+            self.settings, token_counter=counter
+        )
+        return {"target_context_config_hash": target_context_config_hash}
+
     def republish_context_binding(
         self,
         workspace_id: str,
         *,
         expected_revision: WorkspaceRevision,
         idempotency_key: str,
+        control: OperationHandle | None = None,
     ) -> ManagedOperationRecord:
         """Republish one workspace snapshot for its current context contract.
 
@@ -324,14 +336,8 @@ class WorkspaceLifecycleService:
         snapshot pointer and workspace record crash-consistent.
         """
         self.runtime.require_ready()
-        counter = TiktokenTokenCounter(
-            encoding=self.settings.chunking.tokenizer.encoding,
-            artifacts_path=self.settings.paths.tokenizer_artifacts,
-        )
-        target_context_config_hash = build_context_config_hash(
-            self.settings, token_counter=counter
-        )
-        payload = {"target_context_config_hash": target_context_config_hash}
+        payload = self.context_republication_payload()
+        target_context_config_hash = payload["target_context_config_hash"]
 
         with WorkspaceMutationLease(self.settings, workspace_id) as lease:
             operation = self.operations.begin(
@@ -350,6 +356,8 @@ class WorkspaceLifecycleService:
                 return operation
 
             try:
+                if control is not None:
+                    control.checkpoint("pre_context_republication")
                 if operation.status is not ManagedOperationStatus.PENDING:
                     self.publication.recover(workspace_id, lease=lease)
                     operation = self.operations.get(
@@ -432,6 +440,8 @@ class WorkspaceLifecycleService:
                         ),
                     )
 
+                if control is not None:
+                    control.checkpoint("pre_context_publication")
                 candidate_snapshot_id = compute_snapshot_id(candidate_identity)
                 if candidate_snapshot_id == record.current_snapshot_id:
                     self.operations.update_status(
@@ -2072,6 +2082,7 @@ class WorkspaceLifecycleService:
             ManagedOperationKind.SOURCE_ADD,
             ManagedOperationKind.SOURCE_REPLACE,
             ManagedOperationKind.SOURCE_REMOVE,
+            ManagedOperationKind.WORKSPACE_CONTEXT_REPUBLISH,
         }:
             raise AppError(
                 ErrorCode.WORKSPACE_STATE_UNAVAILABLE,
@@ -2084,7 +2095,10 @@ class WorkspaceLifecycleService:
         docs, requested, post = self._admission_worklist_seed(
             kind=kind, payload=payload, record=record
         )
-        if requested < 1 and kind is not ManagedOperationKind.SOURCE_REMOVE:
+        if requested < 1 and kind in {
+            ManagedOperationKind.SOURCE_ADD,
+            ManagedOperationKind.SOURCE_REPLACE,
+        }:
             raise AppError(
                 ErrorCode.WORKSPACE_STATE_UNAVAILABLE,
                 details=SafeErrorDetails(

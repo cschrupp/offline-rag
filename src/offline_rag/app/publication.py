@@ -174,11 +174,11 @@ class ProductPublicationRegistry:
                 details=SafeErrorDetails(reason="lexical_config_mismatch"),
             )
 
-        if require_current_config_match:
-            self._assert_current_config_matches(identity)
-
         self._assert_dense_backing_complete(dense_m)
         self._assert_lexical_backing_complete(lexical_m)
+
+        if require_current_config_match:
+            self._assert_current_config_matches(identity)
 
     def _assert_dense_backing_complete(self, dense_m: Any) -> None:
         """Require complete dense publication semantics (manifest + Qdrant)."""
