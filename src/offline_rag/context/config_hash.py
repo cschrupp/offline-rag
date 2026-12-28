@@ -17,6 +17,7 @@ from offline_rag.context.contracts import (
 )
 from offline_rag.core.ids import context_config_hash
 from offline_rag.hybrid.complementary import COMPLEMENTARY_EVIDENCE_CONTRACT
+from offline_rag.hybrid.terminology import TERMINOLOGY_ACQUISITION_CONTRACT
 
 
 def resolved_token_counter_identity(counter: TokenCounter) -> dict[str, str]:
@@ -43,11 +44,6 @@ def build_context_semantic_payload(
         "render_contract": RENDER_CONTRACT,
         "token_counter": resolved_token_counter_identity(token_counter),
     }
-    if (
-        isinstance(settings, AppSettings)
-        and settings.retrieval_quality.complementary_evidence_enabled
-    ):
-        payload["complementary_evidence_contract"] = COMPLEMENTARY_EVIDENCE_CONTRACT
     if ctx.strategy == "parent":
         payload["clip_contract"] = CLIP_CONTRACT
         payload["table_parent_binding_contract"] = TABLE_PARENT_BINDING_CONTRACT
@@ -60,6 +56,13 @@ def build_context_semantic_payload(
         payload["neighbor_contract"] = NEIGHBOR_CONTRACT
         payload["neighbor_window"] = int(ctx.neighbor_window)
         payload["containment_contract"] = CONTAINMENT_CONTRACT
+    if isinstance(settings, AppSettings):
+        if settings.retrieval_quality.complementary_evidence_enabled:
+            payload["complementary_evidence_contract"] = COMPLEMENTARY_EVIDENCE_CONTRACT
+        if settings.retrieval_quality.terminology_evidence_enabled:
+            payload["terminology_acquisition_contract"] = (
+                TERMINOLOGY_ACQUISITION_CONTRACT
+            )
     return payload
 
 

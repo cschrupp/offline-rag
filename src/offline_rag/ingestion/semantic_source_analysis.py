@@ -206,6 +206,41 @@ class MnemonicDictionaryCandidate:
 
 _PARENTHETICAL = re.compile(r"\(([^()]*)\)")
 _IDENTIFIER_PUNCTUATION = frozenset("&/.-")
+_LITERAL_IDENTIFIER = re.compile(
+    r"(?<!\w)(?P<label>[A-Za-z][A-Za-z0-9]*(?:[&/.-][A-Za-z0-9]+)*)(?!\w)"
+)
+_COMMON_SHORT_WORDS = frozenset(
+    {
+        "AN",
+        "AS",
+        "AT",
+        "BE",
+        "BY",
+        "DO",
+        "IF",
+        "IN",
+        "IS",
+        "IT",
+        "NO",
+        "OF",
+        "ON",
+        "OR",
+        "TO",
+        "UP",
+    }
+)
+
+
+def is_literal_identifier_candidate(spelling: str) -> bool:
+    """Return whether a spelling has a conservative identifier shape."""
+    return (
+        (len(spelling) >= 2 and spelling.upper() == spelling)
+        or any(character.isdigit() for character in spelling)
+        or any(character in _IDENTIFIER_PUNCTUATION for character in spelling)
+        or any(character.isupper() for character in spelling[1:])
+    )
+
+
 _DICTIONARY_IDENTIFIER_HEADERS = frozenset(
     {
         "abbreviation",
@@ -907,6 +942,58 @@ def extract_explicit_abbreviation_candidates(
     return tuple(results)
 
 
+def extract_literal_identifier_occurrences(
+    parsed: ParsedDocument,
+) -> tuple[TermOccurrenceV1, ...]:
+    """Extract conservative identifier-shaped literal occurrences.
+
+    The result is an occurrence inventory only. It does not classify an
+    identifier, infer an expansion, or establish a technical meaning. Candidate
+    spellings must be all-uppercase, contain a digit, contain internal
+    capitalization, or contain identifier punctuation. Common two-letter
+    uppercase words are excluded to reduce obvious prose noise.
+    """
+    occurrences: list[TermOccurrenceV1] = []
+    seen: set[tuple[str, int, int, str]] = set()
+    for block in parsed.blocks:
+        for match in _LITERAL_IDENTIFIER.finditer(block.text):
+            spelling = match.group("label")
+            if not is_literal_identifier_candidate(spelling):
+                continue
+            if spelling.upper() in _COMMON_SHORT_WORDS and len(spelling) <= 2:
+                continue
+            start, end = match.span("label")
+            key = (block.id, start, end, spelling)
+            if key in seen:
+                continue
+            seen.add(key)
+            occurrences.append(
+                TermOccurrenceV1(
+                    occurrence_id=_canonical_id(
+                        "termocc",
+                        {
+                            "block_id": block.id,
+                            "start": start,
+                            "end": end,
+                            "spelling": spelling,
+                        },
+                    ),
+                    observed_spelling=spelling,
+                    normalized_lookup_label=" ".join(spelling.casefold().split()),
+                    concept_id=None,
+                    sense_id=None,
+                    identifier_kind=IdentifierKind.UNCLASSIFIED_CANDIDATE,
+                    locator=EvidenceLocatorV1(
+                        block_id=block.id,
+                        page_number=block.page_number,
+                        char_start=start,
+                        char_end=end,
+                    ),
+                )
+            )
+    return tuple(occurrences)
+
+
 def group_abbreviation_candidates(
     candidates: tuple[ExplicitAbbreviationCandidate, ...],
 ) -> tuple[ContextualAbbreviationGroup, ...]:
@@ -1333,9 +1420,11 @@ __all__ = [
     "TableContinuationCandidate",
     "analyze_native_document_structure",
     "extract_explicit_abbreviation_candidates",
+    "extract_literal_identifier_occurrences",
     "extract_mnemonic_dictionary_candidates",
     "find_exact_text_matches",
     "find_identifier_occurrences",
     "find_literal_occurrences",
     "group_abbreviation_candidates",
+    "is_literal_identifier_candidate",
 ]

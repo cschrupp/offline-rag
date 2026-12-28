@@ -41,12 +41,14 @@ from offline_rag.app.traces import (
     ProductTraceWorkspaceSource,
     allocate_trace_id,
 )
+from offline_rag.app.workspace.inspection_companion import InspectionCompanionStore
 from offline_rag.app.workspace.models import (
     SourceVersionRecord,
     WorkspaceRecord,
     WorkspaceRevision,
     WorkspaceStatus,
 )
+from offline_rag.app.workspace.source_inspection import load_source_inspection
 from offline_rag.app.workspace.store import WorkspaceStore
 from offline_rag.chunking.persistence import load_chunk_set_manifest
 from offline_rag.core.ids import canonical_config_hash
@@ -60,6 +62,11 @@ from offline_rag.generation.projection_v2 import (
     project_plain_answer,
 )
 from offline_rag.hybrid.complementary import COMPLEMENTARY_EVIDENCE_CONTRACT
+from offline_rag.hybrid.terminology import (
+    TerminologyAcquisitionError,
+    TerminologyEvidenceRecord,
+    records_from_native_projection,
+)
 
 MAX_QUESTION_CHARS = 8000
 
@@ -346,6 +353,7 @@ def _execute_snapshot_query(
     control: OperationHandle | None = None,
     provider_correlation_id: str | None = None,
     document_ids: frozenset[str] | None = None,
+    extra_terminology_records: tuple[TerminologyEvidenceRecord, ...] = (),
     attempt_observer: Any | None = None,
 ) -> GroundedAnswerResult:
     """Execute grounded query against an already-bound snapshot runtime."""
@@ -360,6 +368,7 @@ def _execute_snapshot_query(
         ),
         provider_correlation_id=provider_correlation_id,
         document_ids=document_ids,
+        extra_terminology_records=extra_terminology_records,
         attempt_observer=attempt_observer,
     )
 
@@ -811,6 +820,7 @@ def run_bound_snapshot_query(
     source_scope: ProductTraceSourceScope | None = None,
     workspace_sources: list[ProductTraceWorkspaceSource] | None = None,
     workspace_sources_omitted: int = 0,
+    extra_terminology_records: tuple[TerminologyEvidenceRecord, ...] = (),
     indexed_parent_chunk_count: int | None = None,
     indexed_child_chunk_count: int | None = None,
     claim_terminal: bool = False,
@@ -850,7 +860,13 @@ def run_bound_snapshot_query(
 
     if control is not None:
         control.checkpoint("pre_bind")
-    handle = runtime.query_runtimes.acquire(binding)
+    if runtime.settings.retrieval_quality.terminology_evidence_enabled:
+        handle = runtime.query_runtimes.acquire(
+            binding,
+            checkpoint=None if control is None else control.checkpoint,
+        )
+    else:
+        handle = runtime.query_runtimes.acquire(binding)
     try:
         if control is not None:
             control.checkpoint("pre_trace")
@@ -892,17 +908,19 @@ def run_bound_snapshot_query(
         try:
             if control is not None:
                 control.checkpoint("pre_execute")
-            result = _execute_snapshot_query(
-                handle,
-                retrieval_question=retrieval,
-                answer_intent=intent,
-                control=control,
-                provider_correlation_id=trace_id,
-                document_ids=document_ids,
-                attempt_observer=(
+            execute_kwargs: dict[str, Any] = {
+                "retrieval_question": retrieval,
+                "answer_intent": intent,
+                "control": control,
+                "provider_correlation_id": trace_id,
+                "document_ids": document_ids,
+                "attempt_observer": (
                     observe_retrieval_attempt if source_scope is not None else None
                 ),
-            )
+            }
+            if runtime.settings.retrieval_quality.terminology_evidence_enabled:
+                execute_kwargs["extra_terminology_records"] = extra_terminology_records
+            result = _execute_snapshot_query(handle, **execute_kwargs)
             if control is not None:
                 control.checkpoint("post_execute")
             stage_breadcrumb = "projection"
@@ -1384,6 +1402,12 @@ def run_workspace_query(
         snapshot=snapshot,
         selected_logical=selected_logical,
     )
+    extra_terminology_records = _workspace_native_terminology_records(
+        runtime,
+        record=record,
+        document_ids=document_scope,
+        control=control,
+    )
 
     # Torn read: a mutation committed between reading the record and binding its
     # snapshot. The binding is no longer the workspace's current state, so refuse
@@ -1409,6 +1433,7 @@ def run_workspace_query(
         source_scope=source_scope,
         workspace_sources=list(source_inventory.sources),
         workspace_sources_omitted=source_inventory.omitted,
+        extra_terminology_records=extra_terminology_records,
         indexed_parent_chunk_count=source_inventory.indexed_parent_chunk_count,
         indexed_child_chunk_count=source_inventory.indexed_child_chunk_count,
     )
@@ -1430,6 +1455,141 @@ def run_workspace_query(
         answer_blocks=outcome.answer_blocks,
         abstention_reason=outcome.abstention_reason,
     )
+
+
+def _workspace_native_terminology_records(
+    runtime: ApplicationRuntime,
+    *,
+    record: WorkspaceRecord,
+    document_ids: frozenset[str],
+    control: OperationHandle | None,
+) -> tuple[TerminologyEvidenceRecord, ...]:
+    """Load only verified, selected native dictionary rows for terminology search."""
+    if (
+        not runtime.settings.retrieval_quality.terminology_evidence_enabled
+        or record.inspection_companion_id is None
+        or record.current_snapshot_id is None
+        or not document_ids
+    ):
+        return ()
+    if control is not None:
+        control.checkpoint("pre_terminology_companion")
+    try:
+        companion, _digest = InspectionCompanionStore(runtime.settings).load(
+            record.inspection_companion_id,
+            expected_workspace_id=record.workspace_id,
+            expected_snapshot_id=record.current_snapshot_id,
+        )
+    except (OSError, ValueError, TypeError, RuntimeError) as exc:
+        raise AppError(
+            ErrorCode.SNAPSHOT_UNAVAILABLE,
+            details=SafeErrorDetails(
+                workspace_id=record.workspace_id,
+                snapshot_id=record.current_snapshot_id,
+                reason="terminology_companion_invalid",
+            ),
+        ) from exc
+
+    active_sources = {
+        source.source_id: source
+        for source in record.sources
+        if source.active and source.document_id in document_ids
+    }
+    records: list[TerminologyEvidenceRecord] = []
+    for companion_source in companion.sources:
+        if companion_source.source.document_id not in document_ids:
+            continue
+        source = active_sources.get(companion_source.workspace_source_id)
+        if source is None or source.document_id is None:
+            raise AppError(
+                ErrorCode.SNAPSHOT_UNAVAILABLE,
+                details=SafeErrorDetails(
+                    workspace_id=record.workspace_id,
+                    snapshot_id=record.current_snapshot_id,
+                    reason="terminology_source_binding_unavailable",
+                ),
+            )
+        if (
+            source.version != companion_source.source_version
+            or source.document_id != companion_source.source.document_id
+            or source.content_hash != companion_source.source.source_sha256
+            or not companion_source.native_structure_sidecar_id
+            or not companion_source.native_structure_sidecar_sha256
+        ):
+            raise AppError(
+                ErrorCode.SNAPSHOT_UNAVAILABLE,
+                details=SafeErrorDetails(
+                    workspace_id=record.workspace_id,
+                    snapshot_id=record.current_snapshot_id,
+                    reason="terminology_source_binding_mismatch",
+                ),
+            )
+        if control is not None:
+            control.checkpoint("pre_terminology_source_inspection")
+        try:
+            inspection = load_source_inspection(
+                runtime.settings,
+                publication=runtime.publication,
+                workspace_id=record.workspace_id,
+                source_id=source.source_id,
+                expected_snapshot_id=record.current_snapshot_id,
+            )
+        except (AppError, OSError, ValueError, TypeError, RuntimeError) as exc:
+            raise AppError(
+                ErrorCode.SNAPSHOT_UNAVAILABLE,
+                details=SafeErrorDetails(
+                    workspace_id=record.workspace_id,
+                    snapshot_id=record.current_snapshot_id,
+                    source_id=source.source_id,
+                    reason="terminology_source_inspection_invalid",
+                ),
+            ) from exc
+        projection = inspection.terminology
+        binding = projection.source_binding
+        if (
+            projection.native_structure_status != "available"
+            or binding.workspace_id != record.workspace_id
+            or binding.snapshot_id != record.current_snapshot_id
+            or binding.source_id != source.source_id
+            or binding.source_version != source.version
+            or binding.source.document_id != source.document_id
+            or binding.source.source_sha256 != source.content_hash
+            or binding.source.parsed_artifact_id
+            != companion_source.source.parsed_artifact_id
+            or binding.source.parsed_sha256 != companion_source.source.parsed_sha256
+            or binding.native_structure_sidecar_id
+            != companion_source.native_structure_sidecar_id
+            or binding.native_structure_sidecar_sha256
+            != companion_source.native_structure_sidecar_sha256
+        ):
+            raise AppError(
+                ErrorCode.SNAPSHOT_UNAVAILABLE,
+                details=SafeErrorDetails(
+                    workspace_id=record.workspace_id,
+                    snapshot_id=record.current_snapshot_id,
+                    source_id=source.source_id,
+                    reason="terminology_source_binding_mismatch",
+                ),
+            )
+        try:
+            records.extend(
+                records_from_native_projection(
+                    projection,
+                    source_name=source.display_name,
+                    snapshot_id=record.current_snapshot_id,
+                )
+            )
+        except TerminologyAcquisitionError:
+            raise AppError(
+                ErrorCode.SNAPSHOT_UNAVAILABLE,
+                details=SafeErrorDetails(
+                    workspace_id=record.workspace_id,
+                    snapshot_id=record.current_snapshot_id,
+                    source_id=source.source_id,
+                    reason="terminology_projection_invalid",
+                ),
+            )
+    return tuple(records)
 
 
 def get_product_trace(runtime: ApplicationRuntime, trace_id: str) -> dict[str, Any]:

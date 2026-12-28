@@ -24,6 +24,11 @@ from offline_rag.domain.indexing import HybridRerankContextResult
 from offline_rag.generation.attempt_observation import GenerationAttemptEventV1
 from offline_rag.generation.orchestrate import GroundedAnswerOrchestrator
 from offline_rag.hybrid.retrieve import HybridRetriever
+from offline_rag.hybrid.terminology import (
+    TerminologyAcquisitionError,
+    TerminologyAcquisitionIndex,
+    TerminologyEvidenceRecord,
+)
 from offline_rag.lexical.retrieve import LexicalRetriever
 from offline_rag.rerank.retrieve import HybridRerankRetriever
 
@@ -64,6 +69,7 @@ class _SnapshotQueryRuntimeEntry:
         provider_correlation_id: str | None = None,
         attempt_observer: Callable[[GenerationAttemptEventV1], None] | None = None,
         document_ids: frozenset[str] | None = None,
+        extra_terminology_records: tuple[TerminologyEvidenceRecord, ...] = (),
     ) -> GroundedAnswerResult:
         if self.closed:
             raise AppError(ErrorCode.RUNTIME_NOT_READY)
@@ -91,7 +97,9 @@ class _SnapshotQueryRuntimeEntry:
             "lexical_index_id": binding.lexical_index_id,
             "chunk_set_id": binding.chunk_set_id,
             "corpus_id": binding.corpus_id,
+            "snapshot_id": binding.snapshot_id,
             "document_ids": document_ids,
+            "extra_terminology_records": extra_terminology_records,
             "checkpoint": checkpoint,
             "remaining_seconds": remaining_seconds,
             "provider_submission_started": provider_submission_started,
@@ -162,6 +170,7 @@ class SnapshotQueryRuntimeHandle:
             lexical_index_id=binding.lexical_index_id,
             chunk_set_id=binding.chunk_set_id,
             corpus_id=binding.corpus_id,
+            snapshot_id=binding.snapshot_id,
             document_ids=document_ids,
         )
 
@@ -178,6 +187,7 @@ class SnapshotQueryRuntimeHandle:
         provider_correlation_id: str | None = None,
         attempt_observer: Callable[[GenerationAttemptEventV1], None] | None = None,
         document_ids: frozenset[str] | None = None,
+        extra_terminology_records: tuple[TerminologyEvidenceRecord, ...] = (),
     ) -> GroundedAnswerResult:
         execution = {
             "retrieval_question": retrieval_question,
@@ -190,6 +200,7 @@ class SnapshotQueryRuntimeHandle:
             ),
             "provider_correlation_id": provider_correlation_id,
             "document_ids": document_ids,
+            "extra_terminology_records": extra_terminology_records,
         }
         if attempt_observer is not None:
             execution["attempt_observer"] = attempt_observer
@@ -212,26 +223,40 @@ class QueryRuntimeCache:
     _closed: bool = field(default=False, init=False)
     build_counts: dict[tuple[str, str], int] = field(default_factory=dict, init=False)
 
-    def acquire(self, binding: SnapshotQueryBinding) -> SnapshotQueryRuntimeHandle:
+    def acquire(
+        self,
+        binding: SnapshotQueryBinding,
+        *,
+        checkpoint: CheckpointFn | None = None,
+    ) -> SnapshotQueryRuntimeHandle:
         """Return cached wiring for the snapshot, building once if needed.
 
         Structure-store / immutable backing validation occurs here and maps to
         ``snapshot_unavailable`` before product execution begins.
         """
         key = (binding.corpus_name, binding.snapshot_id)
+        if checkpoint is not None:
+            checkpoint("before_snapshot_runtime_acquire")
         with self._lock:
             if self._closed:
                 raise AppError(ErrorCode.RUNTIME_NOT_READY)
             entry = self._entries.get(key)
             if entry is None or entry.closed:
-                entry = self._build_entry(binding)
+                entry = self._build_entry(binding, checkpoint=checkpoint)
                 self._entries[key] = entry
                 self.build_counts[key] = self.build_counts.get(key, 0) + 1
             # Latest acquired snapshot for the corpus is the invalidation frontier.
             self._current_snapshot_by_corpus[binding.corpus_name] = binding.snapshot_id
             entry.ref_count += 1
             self._prune_idle_superseded(binding.corpus_name)
-            return SnapshotQueryRuntimeHandle(entry)
+            handle = SnapshotQueryRuntimeHandle(entry)
+        if checkpoint is not None:
+            try:
+                checkpoint("after_snapshot_runtime_acquire")
+            except Exception:
+                self.release(handle)
+                raise
+        return handle
 
     def release(self, handle: SnapshotQueryRuntimeHandle) -> None:
         with self._lock:
@@ -264,7 +289,12 @@ class QueryRuntimeCache:
             if entry is not None:
                 entry.close()
 
-    def _build_entry(self, binding: SnapshotQueryBinding) -> _SnapshotQueryRuntimeEntry:
+    def _build_entry(
+        self,
+        binding: SnapshotQueryBinding,
+        *,
+        checkpoint: CheckpointFn | None = None,
+    ) -> _SnapshotQueryRuntimeEntry:
         resources = self.resources_provider()
         if resources is None:
             raise AppError(ErrorCode.RUNTIME_NOT_READY)
@@ -304,10 +334,38 @@ class QueryRuntimeCache:
             hybrid=hybrid,
             reranker=resources.reranker,
         )
+        terminology_index = None
+        try:
+            if self.settings.retrieval_quality.terminology_evidence_enabled:
+                terminology_index = TerminologyAcquisitionIndex.from_snapshot(
+                    self.settings,
+                    snapshot_id=binding.snapshot_id,
+                    corpus_id=binding.corpus_id,
+                    chunk_set_id=binding.chunk_set_id,
+                    corpus_manifest=binding.corpus_manifest,
+                    store=store,
+                    checkpoint=checkpoint,
+                )
+        except (TerminologyAcquisitionError, OSError, ValueError) as exc:
+            lexical.close()
+            dense.close()
+            raise AppError(
+                ErrorCode.SNAPSHOT_UNAVAILABLE,
+                details=SafeErrorDetails(
+                    corpus=binding.corpus_name,
+                    snapshot_id=binding.snapshot_id,
+                    reason="terminology_index_unavailable",
+                ),
+            ) from exc
+        except BaseException:
+            lexical.close()
+            dense.close()
+            raise
         assembler = HybridRerankContextAssembler(
             self.settings,
             retriever=rerank,
             store=store,
+            terminology_index=terminology_index,
         )
         orchestrator = GroundedAnswerOrchestrator(
             self.settings,

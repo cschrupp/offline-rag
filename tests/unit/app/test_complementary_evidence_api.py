@@ -1,4 +1,5 @@
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from pydantic import ValidationError
@@ -8,8 +9,14 @@ from tests.unit.app.test_slice16d_b3_conversation import (
     _seed_workspace,
 )
 
+from offline_rag.app.errors import AppError, ErrorCode
+from offline_rag.app.query import _workspace_native_terminology_records
+from offline_rag.app.query_binding import build_snapshot_query_binding
+from offline_rag.app.workspace.inspection_companion import InspectionCompanionStore
+from offline_rag.app.workspace.store import WorkspaceStore
 from offline_rag.config.models import AppSettings
 from offline_rag.dense.embedder import FakeEmbedder
+from offline_rag.hybrid.terminology import TerminologyEvidenceRecord
 
 
 def test_c3_requires_child_only_and_preserves_default_identity():
@@ -21,6 +28,196 @@ def test_c3_requires_child_only_and_preserves_default_identity():
     )
     with pytest.raises(ValidationError, match="requires child-only context"):
         AppSettings(retrieval_quality={"complementary_evidence_enabled": True})
+
+
+def test_terminology_requires_bounded_child_only_context_and_is_disabled_by_default():
+    settings = AppSettings()
+    assert not settings.retrieval_quality.terminology_evidence_enabled
+    assert (
+        "terminology_evidence_enabled"
+        not in settings.to_canonical_dict()["retrieval_quality"]
+    )
+    with pytest.raises(
+        ValidationError, match="terminology evidence requires child-only context"
+    ):
+        AppSettings(retrieval_quality={"terminology_evidence_enabled": True})
+
+
+def test_terminology_uses_snapshot_bound_canonical_assembly_without_generation(
+    tmp_path: Path,
+):
+    with _conversation_client(tmp_path) as (client, runtime, captures, _generator):
+        runtime.settings.context = runtime.settings.context.model_copy(
+            update={
+                "strategy": "child-only",
+                "anchor_k": 5,
+                "max_context_tokens": 6000,
+            }
+        )
+        runtime.settings.retrieval_quality.terminology_evidence_enabled = True
+        workspace_id, alpha_id, _beta_id, alpha_doc = _seed_workspace(
+            client,
+            key="terminology-canonical-assembly",
+            alpha_text="NPHI is neutron porosity.",
+        )
+        generation_count_before = len(captures["generator_requests"])
+        record = WorkspaceStore(runtime.settings).get(workspace_id)
+        snapshot = runtime.publication.resolve_snapshot(
+            record.backing_corpus_name, record.current_snapshot_id
+        )
+        binding = build_snapshot_query_binding(runtime.settings, snapshot)
+        handle = runtime.query_runtimes.acquire(binding)
+        try:
+            result = handle.assemble_scoped_context(
+                "What does NPHI mean?",
+                document_ids=frozenset({alpha_doc}),
+            )
+        finally:
+            runtime.query_runtimes.release(handle)
+
+        assert result.metadata["terminology_evidence"]["policy"] == (
+            "terminology-complement-interleave-v1"
+        )
+        assert result.metadata["terminology_evidence"]["nominations"]
+        assert all(unit.document_id == alpha_doc for unit in result.evidence_units)
+        assert len(captures["generator_requests"]) == generation_count_before
+        assert (
+            runtime.settings.retrieval_quality.complementary_evidence_enabled is False
+        )
+        assert alpha_id
+
+
+def test_workspace_native_terminology_uses_only_verified_selected_sources(
+    tmp_path: Path, monkeypatch
+):
+    with _conversation_client(tmp_path) as (_client, runtime, _captures, _generator):
+        runtime.settings.retrieval_quality.terminology_evidence_enabled = True
+        source = SimpleNamespace(
+            source_id="source_alpha",
+            version=3,
+            document_id="doc_alpha",
+            content_hash="a" * 64,
+            active=True,
+            display_name="Alpha manual.pdf",
+        )
+        stale_source = SimpleNamespace(
+            source_id="source_stale",
+            version=2,
+            document_id="doc_alpha",
+            content_hash="a" * 64,
+            active=True,
+            display_name="Alpha manual.pdf",
+        )
+        companion_source = SimpleNamespace(
+            workspace_source_id="source_alpha",
+            source_version=3,
+            source=SimpleNamespace(
+                document_id="doc_alpha",
+                source_sha256="a" * 64,
+                parsed_artifact_id="parsed_alpha",
+                parsed_sha256="b" * 64,
+            ),
+            native_structure_sidecar_id="docstruct_" + "b" * 64,
+            native_structure_sidecar_sha256="c" * 64,
+        )
+        unselected_companion_source = SimpleNamespace(
+            **{
+                **companion_source.__dict__,
+                "workspace_source_id": "source_beta",
+                "source": SimpleNamespace(
+                    document_id="doc_beta",
+                    source_sha256="d" * 64,
+                    parsed_artifact_id="parsed_beta",
+                    parsed_sha256="e" * 64,
+                ),
+            }
+        )
+        companion = SimpleNamespace(
+            sources=[companion_source, unselected_companion_source]
+        )
+        monkeypatch.setattr(
+            InspectionCompanionStore,
+            "load",
+            lambda *_args, **_kwargs: (companion, "e" * 64),
+        )
+        inspected_sources = []
+
+        def load_inspection(_settings, *, source_id, **_kwargs):
+            inspected_sources.append(source_id)
+            return SimpleNamespace(
+                terminology=SimpleNamespace(
+                    native_structure_status="available",
+                    source_binding=SimpleNamespace(
+                        workspace_id="workspace_alpha",
+                        snapshot_id="snap_alpha",
+                        source_id=source_id,
+                        source_version=3,
+                        source=SimpleNamespace(
+                            document_id="doc_alpha",
+                            source_sha256="a" * 64,
+                            parsed_artifact_id="parsed_alpha",
+                            parsed_sha256="b" * 64,
+                        ),
+                        native_structure_sidecar_id="docstruct_" + "b" * 64,
+                        native_structure_sidecar_sha256="c" * 64,
+                    ),
+                )
+            )
+
+        expected_record = TerminologyEvidenceRecord(
+            record_id="record_alpha",
+            document_id="doc_alpha",
+            source_name="Alpha manual.pdf",
+            source_content_hash="a" * 64,
+            parsed_artifact_id="parsed_alpha",
+            source_block_id="block_alpha",
+            page_number=4,
+            section_path=("Curves",),
+            observed_identifier="NPHI",
+            search_values=("NPHI", "neutron porosity"),
+            record_kind="native_dictionary_candidate",
+            support_state="parser_observed_candidate",
+            snapshot_id="snap_alpha",
+            native_structure_sidecar_id="docstruct_" + "b" * 64,
+            native_structure_sidecar_sha256="c" * 64,
+            workspace_source_id="source_alpha",
+            source_version=3,
+        )
+        monkeypatch.setattr(
+            "offline_rag.app.query.load_source_inspection", load_inspection
+        )
+        monkeypatch.setattr(
+            "offline_rag.app.query.records_from_native_projection",
+            lambda *_args, **_kwargs: (expected_record,),
+        )
+        workspace_record = SimpleNamespace(
+            workspace_id="workspace_alpha",
+            current_snapshot_id="snap_alpha",
+            inspection_companion_id="inspcomp_" + "f" * 64,
+            sources=[source, stale_source],
+        )
+
+        result = _workspace_native_terminology_records(
+            runtime,
+            record=workspace_record,
+            document_ids=frozenset({"doc_alpha"}),
+            control=None,
+        )
+
+        assert result == (expected_record,)
+        assert inspected_sources == ["source_alpha"]
+
+        companion_source.source_version = 4
+        inspected_sources.clear()
+        with pytest.raises(AppError) as exc_info:
+            _workspace_native_terminology_records(
+                runtime,
+                record=workspace_record,
+                document_ids=frozenset({"doc_alpha"}),
+                control=None,
+            )
+        assert exc_info.value.code == ErrorCode.SNAPSHOT_UNAVAILABLE
+        assert inspected_sources == []
 
 
 @pytest.mark.parametrize("enabled", [False, True])

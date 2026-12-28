@@ -35,6 +35,7 @@ from offline_rag.generation.status import (
     describe_generation_status,
     generation_status_for_corpus,
 )
+from offline_rag.hybrid.terminology import TerminologyEvidenceRecord
 from offline_rag.ingestion.discovery import validate_corpus_name
 from offline_rag.recovery.coordinator import RecoveryCoordinator, RecoveryRuntimeError
 from offline_rag.recovery.rewrite_config_hash import (
@@ -150,7 +151,9 @@ class GroundedAnswerOrchestrator:
         lexical_index_id: str | None = None,
         chunk_set_id: str | None = None,
         corpus_id: str | None = None,
+        snapshot_id: str | None = None,
         document_ids: frozenset[str] | None = None,
+        extra_terminology_records: tuple[TerminologyEvidenceRecord, ...] = (),
         checkpoint: Callable[[str], None] | None = None,
         remaining_seconds: Callable[[], float] | None = None,
         provider_submission_started: Callable[[], None] | None = None,
@@ -173,7 +176,9 @@ class GroundedAnswerOrchestrator:
             lexical_index_id=lexical_index_id,
             chunk_set_id=chunk_set_id,
             corpus_id=corpus_id,
+            snapshot_id=snapshot_id,
             document_ids=document_ids,
+            extra_terminology_records=extra_terminology_records,
             checkpoint=checkpoint,
             remaining_seconds=remaining_seconds,
             provider_submission_started=provider_submission_started,
@@ -197,7 +202,9 @@ class GroundedAnswerOrchestrator:
         lexical_index_id: str | None = None,
         chunk_set_id: str | None = None,
         corpus_id: str | None = None,
+        snapshot_id: str | None = None,
         document_ids: frozenset[str] | None = None,
+        extra_terminology_records: tuple[TerminologyEvidenceRecord, ...] = (),
         checkpoint: Callable[[str], None] | None = None,
         remaining_seconds: Callable[[], float] | None = None,
         provider_submission_started: Callable[[], None] | None = None,
@@ -344,8 +351,10 @@ class GroundedAnswerOrchestrator:
                 "lexical_index_id": lexical_index_id,
                 "chunk_set_id": chunk_set_id,
                 "corpus_id": corpus_id,
+                "snapshot_id": snapshot_id,
                 "document_ids": document_ids,
                 "source_name_by_document_id": source_name_by_document_id,
+                "extra_terminology_records": extra_terminology_records,
             }
             if strategy is not None:
                 assemble_args.update(options)
@@ -359,7 +368,10 @@ class GroundedAnswerOrchestrator:
                 assemble_args["capture_retrieval"] = options["capture_retrieval"]
                 if callable(options.get("capture_pool")):
                     assemble_args["capture_pool"] = options["capture_pool"]
-            if self.settings.retrieval_quality.complementary_evidence_enabled:
+            if (
+                self.settings.retrieval_quality.complementary_evidence_enabled
+                or self.settings.retrieval_quality.terminology_evidence_enabled
+            ):
                 assemble_args["checkpoint"] = checkpoint
             try:
                 context = self._assembler.assemble(**assemble_args)
