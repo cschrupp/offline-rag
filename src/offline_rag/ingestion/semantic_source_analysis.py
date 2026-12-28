@@ -431,9 +431,9 @@ def find_identifier_occurrences(
         raise ValueError("unsupported identifier matching contract")
 
     matches: list[IdentifierOccurrenceMatch] = []
-    query = " ".join(identifier.split())
+    query = identifier
     if match_mode == "casefold_whitespace":
-        query = query.casefold()
+        query = " ".join(identifier.split()).casefold()
     for block in parsed.blocks:
         if match_mode == "exact":
             source = block.text

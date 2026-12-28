@@ -1057,6 +1057,23 @@ def test_identifier_search_rejects_prefixes_and_preserves_source_spans() -> None
     assert all(item.match_mode == "casefold_whitespace" for item in normalized)
 
 
+def test_exact_identifier_matching_preserves_internal_whitespace() -> None:
+    text = "(Alpha  Beta) and (Alpha Beta)"
+    parsed = _parsed([(text, ContentType.TEXT, 1, [])])
+
+    exact = find_identifier_occurrences(parsed, "Alpha  Beta")
+    normalized = find_identifier_occurrences(
+        parsed, "Alpha  Beta", match_mode="casefold_whitespace"
+    )
+
+    assert [
+        text[item.locator.char_start : item.locator.char_end] for item in exact
+    ] == ["Alpha  Beta"]
+    assert [
+        text[item.locator.char_start : item.locator.char_end] for item in normalized
+    ] == ["Alpha  Beta", "Alpha Beta"]
+
+
 def test_sidecar_write_is_content_addressed_and_immutable(tmp_path: Path) -> None:
     parsed = _parsed([("Text", ContentType.TEXT, 1, [])])
     native = {
