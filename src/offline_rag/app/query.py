@@ -38,6 +38,7 @@ from offline_rag.app.traces import (
     ProductTraceRetrievalAttempt,
     ProductTraceSourceScope,
     ProductTraceStore,
+    ProductTraceTerminologyNomination,
     ProductTraceWorkspaceSource,
     allocate_trace_id,
 )
@@ -483,6 +484,25 @@ def _generation_attempt_observation(
                     ):
                         stage_latency_ms[subkey] = subvalue
 
+    raw_terminology = context_metadata.get("terminology_evidence", {})
+    raw_terminology_nominations = (
+        raw_terminology.get("nominations", [])
+        if isinstance(raw_terminology, dict)
+        else []
+    )
+    terminology_nominations: list[ProductTraceTerminologyNomination] = []
+    if isinstance(raw_terminology_nominations, list):
+        for item in raw_terminology_nominations[:30]:
+            if not isinstance(item, dict):
+                continue
+            try:
+                terminology_nominations.append(
+                    ProductTraceTerminologyNomination.model_validate(item)
+                )
+            except (TypeError, ValueError):
+                truncated = True
+        truncated = truncated or len(raw_terminology_nominations) > 30
+
     observed_reranker_input = [
         _observed_candidate(
             candidate,
@@ -562,6 +582,7 @@ def _generation_attempt_observation(
             None if context is None else context.reranker_config_hash
         ),
         complementary_evidence=context_metadata.get("complementary_evidence"),
+        terminology_nominations=terminology_nominations,
         assembled_evidence=evidence,
         context_latency_ms=event.context_latency_ms,
         rewrite_latency_ms=event.rewrite_latency_ms,
@@ -1403,11 +1424,25 @@ def run_workspace_query(
         snapshot=snapshot,
         selected_logical=selected_logical,
     )
+    native_terminology_capacity = TERMINOLOGY_RECORD_SCAN_LIMIT
+    if runtime.settings.retrieval_quality.terminology_evidence_enabled:
+        binding = build_snapshot_query_binding(runtime.settings, snapshot)
+        query_runtime = runtime.query_runtimes.acquire(
+            binding,
+            checkpoint=None if control is None else control.checkpoint,
+        )
+        try:
+            native_terminology_capacity = (
+                TERMINOLOGY_RECORD_SCAN_LIMIT - query_runtime.terminology_record_count
+            )
+        finally:
+            runtime.query_runtimes.release(query_runtime)
     extra_terminology_records = _workspace_native_terminology_records(
         runtime,
         record=record,
         document_ids=document_scope,
         control=control,
+        native_record_capacity=native_terminology_capacity,
     )
 
     # Torn read: a mutation committed between reading the record and binding its
@@ -1464,8 +1499,14 @@ def _workspace_native_terminology_records(
     record: WorkspaceRecord,
     document_ids: frozenset[str],
     control: OperationHandle | None,
+    native_record_capacity: int = TERMINOLOGY_RECORD_SCAN_LIMIT,
 ) -> tuple[TerminologyEvidenceRecord, ...]:
     """Load only verified, selected native dictionary rows for terminology search."""
+    if (
+        native_record_capacity < 0
+        or native_record_capacity > TERMINOLOGY_RECORD_SCAN_LIMIT
+    ):
+        raise ValueError("native terminology record capacity is invalid")
     if (
         not runtime.settings.retrieval_quality.terminology_evidence_enabled
         or record.inspection_companion_id is None
@@ -1578,7 +1619,7 @@ def _workspace_native_terminology_records(
                     projection,
                     source_name=source.display_name,
                     snapshot_id=record.current_snapshot_id,
-                    max_records=TERMINOLOGY_RECORD_SCAN_LIMIT - len(records),
+                    max_records=native_record_capacity - len(records),
                 )
             )
         except TerminologyAcquisitionError:

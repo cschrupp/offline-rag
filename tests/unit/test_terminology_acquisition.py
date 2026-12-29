@@ -950,11 +950,31 @@ def test_interleave_preserves_order_deduplicates_and_records_both_paths() -> Non
     terminology = (
         _candidate("a_direct", 1, "terminology"),
         _candidate("a_term_1", 2, "terminology"),
-        _candidate("a_shared", 3, "terminology"),
+        _candidate("a_shared", 3, "terminology").model_copy(
+            update={
+                "metadata": {
+                    "acquisition_channel": "terminology",
+                    "terminology_record_id": "termrec_shared",
+                    "terminology_record_kind": "literal_identifier_occurrence",
+                    "terminology_match_kind": "exact_identifier",
+                    "terminology_support_state": "candidate_not_classified",
+                }
+            }
+        ),
     )
     c3 = (
         _candidate("b_c3_1", 1, "c3"),
-        _candidate("a_shared", 2, "c3"),
+        _candidate("a_shared", 2, "c3").model_copy(
+            update={
+                "fusion": FusionProvenance(
+                    rrf_score=0.25,
+                    dense_rank=8,
+                    dense_score=0.7,
+                    lexical_rank=5,
+                    lexical_score=2.1,
+                )
+            }
+        ),
         _candidate("b_c3_2", 3, "c3"),
     )
 
@@ -968,7 +988,99 @@ def test_interleave_preserves_order_deduplicates_and_records_both_paths() -> Non
         "a_shared",
     ]
     assert selected[2].metadata["acquisition_channels"] == ["c3", "terminology"]
+    assert selected[2].score == 2.0
+    assert selected[2].metadata["terminology_record_id"] == "termrec_shared"
+    assert selected[2].metadata["terminology_match_kind"] == "exact_identifier"
+    assert selected[2].metadata["acquisition_lineages"] == [
+        {
+            "channel": "terminology",
+            "original_channel_rank": 3,
+            "channel_position": 3,
+            "record_id": "termrec_shared",
+            "record_kind": "literal_identifier_occurrence",
+            "match_kind": "exact_identifier",
+        },
+        {
+            "channel": "c3",
+            "original_channel_rank": 2,
+            "channel_position": 2,
+            "dense_rank": 8,
+            "lexical_rank": 5,
+        },
+    ]
     assert all(item.rank == rank for rank, item in enumerate(selected, start=1))
+
+
+def test_product_attempt_trace_retains_dual_channel_terminology_lineage() -> None:
+    context = SimpleNamespace(
+        metadata={
+            "terminology_evidence": {
+                "nominations": [
+                    {
+                        "chunk_id": "a_shared",
+                        "document_id": "doc_a",
+                        "rank": 3,
+                        "record_id": "termrec_shared",
+                        "record_kind": "literal_identifier_occurrence",
+                        "match_kind": "exact_identifier",
+                        "channels": ["c3", "terminology"],
+                        "acquisition_lineages": [
+                            {
+                                "channel": "terminology",
+                                "original_channel_rank": 3,
+                                "channel_position": 3,
+                                "record_id": "termrec_shared",
+                                "record_kind": "literal_identifier_occurrence",
+                                "match_kind": "exact_identifier",
+                            },
+                            {
+                                "channel": "c3",
+                                "original_channel_rank": 2,
+                                "channel_position": 2,
+                                "dense_rank": 8,
+                                "lexical_rank": 5,
+                            },
+                        ],
+                        "outcome": "assembled",
+                    }
+                ]
+            }
+        },
+        evidence_units=[],
+        fusion_config_hash="fusion_hash",
+        reranker_config_hash="reranker_hash",
+    )
+    event = SimpleNamespace(
+        attempt_id="attempt_initial",
+        role="initial",
+        retrieval_query="NPHI meaning",
+        context=context,
+        result=None,
+        input_candidates=(),
+        fused_candidates=(),
+        dense_candidates=(),
+        lexical_candidates=(),
+        context_latency_ms=1,
+        generation_latency_ms=None,
+        rewrite_latency_ms=None,
+        failure_stage=None,
+        failure_class=None,
+    )
+
+    observation = query_module._generation_attempt_observation(event)
+
+    assert len(observation.terminology_nominations) == 1
+    nomination = observation.terminology_nominations[0]
+    assert nomination.record_id == "termrec_shared"
+    assert nomination.match_kind == "exact_identifier"
+    assert [item.channel for item in nomination.acquisition_lineages] == [
+        "terminology",
+        "c3",
+    ]
+    assert [item.original_channel_rank for item in nomination.acquisition_lineages] == [
+        3,
+        2,
+    ]
 
 
 def test_interleave_backfills_after_one_channel_exhausts_and_enforces_ceiling() -> None:

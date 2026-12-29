@@ -154,6 +154,11 @@ class SnapshotQueryRuntimeHandle:
     def settings(self) -> AppSettings:
         return self._entry.assembler.settings
 
+    @property
+    def terminology_record_count(self) -> int:
+        """Return the snapshot runtime's indexed terminology record count."""
+        return self._entry.assembler.terminology_record_count
+
     def assemble_scoped_context(
         self, query: str, *, document_ids: frozenset[str]
     ) -> HybridRerankContextResult:

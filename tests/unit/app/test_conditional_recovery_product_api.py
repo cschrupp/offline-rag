@@ -134,8 +134,8 @@ def test_conversation_api_recovers_once_on_pinned_selected_scope(
         assembler_calls: list[dict[str, Any]] = []
         original_assemble = runtime.query_runtimes._build_entry
 
-        def observe_assembler(binding):
-            entry = original_assemble(binding)
+        def observe_assembler(binding, **kwargs):
+            entry = original_assemble(binding, **kwargs)
             original = entry.assembler.assemble
 
             def assemble(**kwargs):
@@ -573,9 +573,9 @@ def test_empty_context_and_insufficient_support_share_one_recovery_slot(
         assembler_calls = 0
         original_build = runtime.query_runtimes._build_entry
 
-        def make_empty_first_context(binding):
+        def make_empty_first_context(binding, **kwargs):
             nonlocal assembler_calls
-            entry = original_build(binding)
+            entry = original_build(binding, **kwargs)
             original_assemble = entry.assembler.assemble
 
             def assemble(**kwargs):

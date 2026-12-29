@@ -80,6 +80,13 @@ class HybridRerankContextAssembler:
         if self._owned_retriever:
             self._retriever.close()
 
+    @property
+    def terminology_record_count(self) -> int:
+        """Return the number of snapshot-bound base terminology records."""
+        if self._terminology_index is None:
+            return 0
+        return len(self._terminology_index.records)
+
     def _require_ready(self, corpus_name: str) -> None:
         status = context_status_for_corpus(self.settings, corpus_name)
         if status == "READY":
@@ -418,6 +425,25 @@ class HybridRerankContextAssembler:
                     "match_kind": candidate.metadata.get("terminology_match_kind"),
                     "channels": candidate.metadata.get(
                         "acquisition_channels", ["terminology"]
+                    ),
+                    "acquisition_lineages": candidate.metadata.get(
+                        "acquisition_lineages",
+                        [
+                            {
+                                "channel": "terminology",
+                                "original_channel_rank": candidate.rank,
+                                "channel_position": candidate.rank,
+                                "record_id": candidate.metadata.get(
+                                    "terminology_record_id"
+                                ),
+                                "record_kind": candidate.metadata.get(
+                                    "terminology_record_kind"
+                                ),
+                                "match_kind": candidate.metadata.get(
+                                    "terminology_match_kind"
+                                ),
+                            }
+                        ],
                     ),
                     "outcome": (
                         "direct_overlap"

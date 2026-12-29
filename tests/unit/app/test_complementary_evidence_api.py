@@ -68,6 +68,7 @@ def test_terminology_uses_snapshot_bound_canonical_assembly_without_generation(
         binding = build_snapshot_query_binding(runtime.settings, snapshot)
         handle = runtime.query_runtimes.acquire(binding)
         try:
+            assert handle.terminology_record_count >= 1
             result = handle.assemble_scoped_context(
                 "What does NPHI mean?",
                 document_ids=frozenset({alpha_doc}),
@@ -141,6 +142,11 @@ def test_workspace_native_terminology_uses_only_verified_selected_sources(
             lambda *_args, **_kwargs: (companion, "e" * 64),
         )
         inspected_sources = []
+        requested_capacities = []
+
+        def record_projected_capacity(*_args, **kwargs):
+            requested_capacities.append(kwargs["max_records"])
+            return (expected_record,)
 
         def load_inspection(_settings, *, source_id, **_kwargs):
             inspected_sources.append(source_id)
@@ -188,7 +194,7 @@ def test_workspace_native_terminology_uses_only_verified_selected_sources(
         )
         monkeypatch.setattr(
             "offline_rag.app.query.records_from_native_projection",
-            lambda *_args, **_kwargs: (expected_record,),
+            record_projected_capacity,
         )
         workspace_record = SimpleNamespace(
             workspace_id="workspace_alpha",
@@ -202,9 +208,11 @@ def test_workspace_native_terminology_uses_only_verified_selected_sources(
             record=workspace_record,
             document_ids=frozenset({"doc_alpha"}),
             control=None,
+            native_record_capacity=7,
         )
 
         assert result == (expected_record,)
+        assert requested_capacities == [7]
         assert inspected_sources == ["source_alpha"]
 
         companion_source.source_version = 4
@@ -215,9 +223,61 @@ def test_workspace_native_terminology_uses_only_verified_selected_sources(
                 record=workspace_record,
                 document_ids=frozenset({"doc_alpha"}),
                 control=None,
+                native_record_capacity=7,
             )
         assert exc_info.value.code == ErrorCode.SNAPSHOT_UNAVAILABLE
         assert inspected_sources == []
+
+
+def test_workspace_native_capacity_subtracts_snapshot_bound_records(
+    tmp_path: Path, monkeypatch
+):
+    from offline_rag.app.query import run_workspace_query
+    from offline_rag.hybrid.terminology import TERMINOLOGY_RECORD_SCAN_LIMIT
+
+    with _conversation_client(tmp_path) as (client, runtime, _captures, _generator):
+        runtime.settings.context = runtime.settings.context.model_copy(
+            update={"strategy": "child-only", "anchor_k": 5}
+        )
+        runtime.settings.retrieval_quality.terminology_evidence_enabled = True
+        workspace_id, alpha_id, _beta_id, _alpha_doc = _seed_workspace(
+            client,
+            key="terminology-combined-workspace-capacity",
+            alpha_text="NPHI is neutron porosity.",
+        )
+        workspace_record = WorkspaceStore(runtime.settings).get(workspace_id)
+        snapshot = runtime.publication.resolve_snapshot(
+            workspace_record.backing_corpus_name,
+            workspace_record.current_snapshot_id,
+        )
+        binding = build_snapshot_query_binding(runtime.settings, snapshot)
+        handle = runtime.query_runtimes.acquire(binding)
+        try:
+            base_record_count = handle.terminology_record_count
+        finally:
+            runtime.query_runtimes.release(handle)
+        assert base_record_count > 0
+
+        capacities = []
+
+        def capture_capacity(*_args, **kwargs):
+            capacities.append(kwargs["native_record_capacity"])
+            return ()
+
+        monkeypatch.setattr(
+            "offline_rag.app.query._workspace_native_terminology_records",
+            capture_capacity,
+        )
+
+        result = run_workspace_query(
+            runtime,
+            workspace_id=workspace_id,
+            question="What does NPHI mean?",
+            source_ids=[alpha_id],
+        )
+
+        assert result.status in {"answered", "insufficient_evidence", "model_abstain"}
+        assert capacities == [TERMINOLOGY_RECORD_SCAN_LIMIT - base_record_count]
 
 
 @pytest.mark.parametrize("enabled", [False, True])

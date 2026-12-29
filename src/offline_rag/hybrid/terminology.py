@@ -884,11 +884,39 @@ def interleave_complementary_candidates(
     cursors = [0, 0]
     admitted: list[HybridCandidate] = []
     channels_by_id: dict[str, set[str]] = defaultdict(set)
+    lineages_by_id: dict[str, list[dict[str, object]]] = defaultdict(list)
     for index, channel_candidates in enumerate(by_channel):
         channel_name = "terminology" if index == 0 else "c3"
-        for candidate in channel_candidates:
+        for channel_position, candidate in enumerate(channel_candidates, start=1):
             if candidate.chunk_id not in direct_ids:
                 channels_by_id[candidate.chunk_id].add(channel_name)
+                lineage: dict[str, object] = {
+                    "channel": channel_name,
+                    "original_channel_rank": candidate.rank,
+                    "channel_position": channel_position,
+                }
+                if channel_name == "terminology":
+                    lineage.update(
+                        {
+                            "record_id": candidate.metadata.get(
+                                "terminology_record_id"
+                            ),
+                            "record_kind": candidate.metadata.get(
+                                "terminology_record_kind"
+                            ),
+                            "match_kind": candidate.metadata.get(
+                                "terminology_match_kind"
+                            ),
+                        }
+                    )
+                else:
+                    lineage.update(
+                        {
+                            "dense_rank": candidate.fusion.dense_rank,
+                            "lexical_rank": candidate.fusion.lexical_rank,
+                        }
+                    )
+                lineages_by_id[candidate.chunk_id].append(lineage)
     while len(admitted) < limit and any(
         cursors[index] < len(by_channel[index]) for index in (0, 1)
     ):
@@ -908,19 +936,40 @@ def interleave_complementary_candidates(
             admitted.append(candidate)
         if not progressed:
             break
-    return tuple(
-        candidate.model_copy(
-            update={
-                "rank": rank,
-                "metadata": {
-                    **candidate.metadata,
-                    "acquisition_channels": sorted(channels_by_id[candidate.chunk_id]),
-                    "combined_nomination_rank": rank,
-                },
-            }
-        )
-        for rank, candidate in enumerate(admitted, start=1)
+    selected_candidates: list[HybridCandidate] = []
+    terminology_metadata_fields = (
+        "terminology_record_id",
+        "terminology_record_kind",
+        "terminology_match_kind",
+        "terminology_support_state",
+        "terminology_source_content_hash",
+        "terminology_parsed_artifact_id",
+        "terminology_source_block_id",
+        "terminology_source_page",
+        "terminology_native_sidecar_id",
+        "terminology_contract",
     )
+    terminology_by_id = {
+        candidate.chunk_id: candidate
+        for candidate in terminology
+        if candidate.chunk_id not in direct_ids
+    }
+    for rank, candidate in enumerate(admitted, start=1):
+        metadata = {
+            **candidate.metadata,
+            "acquisition_channels": sorted(channels_by_id[candidate.chunk_id]),
+            "acquisition_lineages": lineages_by_id[candidate.chunk_id],
+            "combined_nomination_rank": rank,
+        }
+        terminology_candidate = terminology_by_id.get(candidate.chunk_id)
+        if terminology_candidate is not None:
+            for field in terminology_metadata_fields:
+                if field in terminology_candidate.metadata:
+                    metadata[field] = terminology_candidate.metadata[field]
+        selected_candidates.append(
+            candidate.model_copy(update={"rank": rank, "metadata": metadata})
+        )
+    return tuple(selected_candidates)
 
 
 __all__ = [
