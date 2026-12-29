@@ -198,6 +198,8 @@ def _append_record(
     values = tuple(value for value in search_values if value and value.strip())
     if not values:
         return
+    if len(records) >= TERMINOLOGY_RECORD_SCAN_LIMIT:
+        raise TerminologyAcquisitionError("terminology record ceiling exceeded")
     identity = {
         "document_id": document_id,
         "source_content_hash": source_content_hash,
@@ -355,8 +357,11 @@ def records_from_native_projection(
     *,
     source_name: str,
     snapshot_id: str,
+    max_records: int = TERMINOLOGY_RECORD_SCAN_LIMIT,
 ) -> tuple[TerminologyEvidenceRecord, ...]:
     """Project only exact native dictionary rows into lookup hypotheses."""
+    if max_records < 0 or max_records > TERMINOLOGY_RECORD_SCAN_LIMIT:
+        raise TerminologyAcquisitionError("native terminology record limit is invalid")
     binding = projection.source_binding
     if binding.snapshot_id != snapshot_id:
         raise TerminologyAcquisitionError(
@@ -402,6 +407,10 @@ def records_from_native_projection(
         ):
             continue
         for source_block_id in source_block_ids:
+            if len(output) >= max_records:
+                raise TerminologyAcquisitionError(
+                    "native terminology record ceiling exceeded"
+                )
             values: list[str] = [row.observed_identifier, row.source_description]
             if row.explicit_row_mode:
                 values.append(row.explicit_row_mode)
@@ -502,11 +511,11 @@ class TerminologyAcquisitionIndex:
         mapping_edges = 0
         for child in store.children.values():
             for source_block_id in dict.fromkeys(child.source_block_ids):
-                mapping_edges += 1
-                if mapping_edges > TERMINOLOGY_CHILD_MAPPING_LIMIT:
+                if mapping_edges >= TERMINOLOGY_CHILD_MAPPING_LIMIT:
                     raise TerminologyAcquisitionError(
                         "terminology child mapping ceiling exceeded"
                     )
+                mapping_edges += 1
                 temporary[(child.document_id, source_block_id)].append(child.chunk_id)
         self.child_mapping_edge_count = mapping_edges
         for key, child_ids in temporary.items():
@@ -636,7 +645,13 @@ class TerminologyAcquisitionIndex:
         extra_records: tuple[TerminologyEvidenceRecord, ...] = (),
         checkpoint: Callable[[str], None] | None = None,
     ) -> TerminologyLookupResult:
-        if not query.strip() or not document_ids or limit < 0:
+        if limit < 0 or limit > TERMINOLOGY_NOMINEE_LIMIT:
+            raise TerminologyAcquisitionError("terminology nominee ceiling exceeded")
+        if len(self.records) + len(extra_records) > TERMINOLOGY_RECORD_SCAN_LIMIT:
+            raise TerminologyAcquisitionError(
+                "combined terminology record ceiling exceeded"
+            )
+        if not query.strip() or not document_ids:
             return TerminologyLookupResult(
                 candidates=(),
                 record_count=len(self.records),
@@ -648,10 +663,6 @@ class TerminologyAcquisitionIndex:
                 elapsed_ms=0,
             )
         started = time.perf_counter()
-        if len(extra_records) > TERMINOLOGY_RECORD_SCAN_LIMIT:
-            raise TerminologyAcquisitionError(
-                "native terminology record ceiling exceeded"
-            )
         for record in extra_records:
             expected = self.source_identity_by_document.get(record.document_id)
             if (
@@ -785,11 +796,11 @@ class TerminologyAcquisitionIndex:
                 (record.document_id, record.source_block_id), ()
             )
             for child_id in child_ids:
-                mapped_count += 1
-                if mapped_count > TERMINOLOGY_CHILD_MAPPING_LIMIT:
+                if mapped_count >= TERMINOLOGY_CHILD_MAPPING_LIMIT:
                     raise TerminologyAcquisitionError(
                         "terminology query child mapping ceiling exceeded"
                     )
+                mapped_count += 1
                 previous = per_child.get(child_id)
                 if previous is None or score > previous[0]:
                     per_child[child_id] = (score, record, match_kind)
@@ -863,6 +874,11 @@ def interleave_complementary_candidates(
     """Apply the frozen terminology-first unique nomination allocation."""
     if limit < 0 or limit > TERMINOLOGY_NOMINEE_LIMIT:
         raise ValueError("combined complementary nominee limit is invalid")
+    if (
+        len(terminology) > TERMINOLOGY_NOMINEE_LIMIT
+        or len(c3) > TERMINOLOGY_NOMINEE_LIMIT
+    ):
+        raise ValueError("per-channel complementary nominee ceiling exceeded")
     direct_ids = {item.chunk_id for item in direct}
     by_channel = (terminology, c3)
     cursors = [0, 0]

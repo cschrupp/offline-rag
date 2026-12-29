@@ -63,6 +63,7 @@ from offline_rag.generation.projection_v2 import (
 )
 from offline_rag.hybrid.complementary import COMPLEMENTARY_EVIDENCE_CONTRACT
 from offline_rag.hybrid.terminology import (
+    TERMINOLOGY_RECORD_SCAN_LIMIT,
     TerminologyAcquisitionError,
     TerminologyEvidenceRecord,
     records_from_native_projection,
@@ -1577,6 +1578,7 @@ def _workspace_native_terminology_records(
                     projection,
                     source_name=source.display_name,
                     snapshot_id=record.current_snapshot_id,
+                    max_records=TERMINOLOGY_RECORD_SCAN_LIMIT - len(records),
                 )
             )
         except TerminologyAcquisitionError:
