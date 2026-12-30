@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import time
+from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -10,10 +11,14 @@ from offline_rag.config.models import AppSettings
 from offline_rag.core.ids import dataset_id_from_bytes, new_execution_id
 from offline_rag.dense.evaluate import EvaluationError, load_retrieval_dataset
 from offline_rag.domain.generation import (
+    GroundedAnswerResult,
     QueryEvaluationOutcomes,
     QueryEvaluationResult,
 )
-from offline_rag.generation.config_hash import build_generation_config_hash
+from offline_rag.generation.config_hash import (
+    build_generation_config_hash,
+    build_product_v2_generation_config_hash,
+)
 from offline_rag.generation.orchestrate import GroundedAnswerOrchestrator
 from offline_rag.generation.status import (
     describe_generation_status,
@@ -45,9 +50,15 @@ class QueryEvaluator:
         settings: AppSettings,
         *,
         orchestrator: GroundedAnswerOrchestrator | None = None,
+        answer: Callable[[str], GroundedAnswerResult] | None = None,
+        artifact_identity: tuple[str, str] | None = None,
     ) -> None:
         self.settings = settings
-        self.orchestrator = orchestrator or GroundedAnswerOrchestrator(settings)
+        if (orchestrator is None) == (answer is None):
+            raise ValueError("provide exactly one grounded execution dependency")
+        self.orchestrator = orchestrator
+        self.answer = answer
+        self.artifact_identity = artifact_identity
 
     def evaluate(
         self,
@@ -61,19 +72,32 @@ class QueryEvaluator:
         run_id = new_execution_id(prefix="evalquery")
         meta, cases, canonical = load_retrieval_dataset(Path(dataset_path))
         dataset_id = dataset_id_from_bytes(canonical)
-        gencfg = build_generation_config_hash(self.settings)
+        gencfg = (
+            build_generation_config_hash(self.settings)
+            if self.answer is None
+            else build_product_v2_generation_config_hash(self.settings)
+        )
 
-        status = generation_status_for_corpus(self.settings, corpus_name)
-        if status != "READY":
-            details = describe_generation_status(self.settings, corpus_name)
-            reasons = details.get("reasons") or []
-            reason_text = "; ".join(str(item) for item in reasons) if reasons else "unknown"
-            raise EvaluationError(
-                "Generation unavailable for eval query.\n"
-                f"Generation status: {details.get('status')}\n"
-                f"Context status:    {details.get('context_status')}\n"
-                f"Reasons:           {reason_text}"
-            )
+        if self.answer is None:
+            status = generation_status_for_corpus(self.settings, corpus_name)
+            if status != "READY":
+                details = describe_generation_status(self.settings, corpus_name)
+                reasons = details.get("reasons") or []
+                reason_text = "; ".join(str(item) for item in reasons) if reasons else "unknown"
+                raise EvaluationError(
+                    "Generation unavailable for eval query.\n"
+                    f"Generation status: {details.get('status')}\n"
+                    f"Context status:    {details.get('context_status')}\n"
+                    f"Reasons:           {reason_text}"
+                )
+        elif self.artifact_identity is None:
+            raise EvaluationError("bound query evaluation requires artifact identity")
+        else:
+            corpus_id, chunk_set_id = self.artifact_identity
+            if meta.chunk_set_id != chunk_set_id or (
+                meta.corpus_id and meta.corpus_id != corpus_id
+            ):
+                raise EvaluationError("dataset differs from the admitted snapshot")
 
         outcomes = QueryEvaluationOutcomes()
         case_rows: list[dict] = []
@@ -93,7 +117,11 @@ class QueryEvaluator:
         for case in cases:
             t0 = time.perf_counter()
             try:
-                result = self.orchestrator.answer(query=case.query, corpus_name=corpus_name)
+                if self.answer is not None:
+                    result = self.answer(case.query)
+                else:
+                    assert self.orchestrator is not None
+                    result = self.orchestrator.answer(query=case.query, corpus_name=corpus_name)
             except Exception as exc:
                 latency_ms = int((time.perf_counter() - t0) * 1000)
                 case_rows.append(

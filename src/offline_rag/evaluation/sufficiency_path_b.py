@@ -11,6 +11,7 @@ import json
 import statistics
 from collections import Counter
 from collections.abc import Sequence
+from contextlib import ExitStack
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -310,8 +311,7 @@ def run_path_b_measure_once(
     out_root = Path(artifacts_root)
     out_root.mkdir(parents=True, exist_ok=True)
 
-    owned_assembler = assembler is None
-    active = assembler or HybridRerankContextAssembler(settings)
+    diagnostics = ExitStack()
     snapshots: list[SufficiencyEvalContextSnapshotV1] = []
     failures: list[SufficiencyFailureRecordV1] = []
     snapshot_paths: dict[str, str] = {}
@@ -323,6 +323,14 @@ def run_path_b_measure_once(
     ]
 
     try:
+        if assembler is None:
+            from offline_rag.app.retrieval_engine import open_diagnostic_retrieval
+
+            active = diagnostics.enter_context(
+                open_diagnostic_retrieval(settings, corpus_name, "hybrid-rerank-context")
+            )
+        else:
+            active = assembler
         for binding in ordered_bindings:
             case_id = binding.case_id
             query = binding.original_query
@@ -395,8 +403,7 @@ def run_path_b_measure_once(
                     f"case_id={case_id} failed at stage={stage}: {error.message}"
                 )
     finally:
-        if owned_assembler:
-            active.close()
+        diagnostics.close()
 
     if not snapshots and observed_lineage is None:
         raise PathBMeasureOnceError(

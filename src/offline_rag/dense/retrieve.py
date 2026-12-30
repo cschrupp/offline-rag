@@ -21,11 +21,16 @@ from offline_rag.dense.persistence import (
     load_index_state,
 )
 from offline_rag.dense.qdrant_local import QdrantLocalBackend
-from offline_rag.dense.resolver import resolve_child_chunk
+from offline_rag.dense.resolver import (
+    ChunkResolutionError,
+    PinnedChildResolver,
+    resolve_child_chunk,
+)
 from offline_rag.dense.status import indexing_status_for_corpus
 from offline_rag.domain.indexing import DenseCandidate, DenseRetrievalResult
 from offline_rag.ingestion.discovery import validate_corpus_name
 from offline_rag.ingestion.persistence import corpus_state_path, load_corpus_state
+from offline_rag.retrieval.computations import current_retrieval_computations
 from offline_rag.retrieval.scope import assert_document_scope
 
 
@@ -42,13 +47,21 @@ class DenseRetriever:
         *,
         embedder: Embedder | None = None,
         backend: DenseIndexBackend | None = None,
+        child_resolver: PinnedChildResolver | None = None,
     ) -> None:
         self.settings = settings
+        self._resolve_child = child_resolver or resolve_child_chunk
         self._embedder = embedder
+        self._owned_embedder = embedder is None
         self._backend = backend
         self._owned_backend = backend is None
 
     def close(self) -> None:
+        if self._owned_embedder and self._embedder is not None:
+            close = getattr(self._embedder, "close", None)
+            if callable(close):
+                close()
+            self._embedder = None
         if self._owned_backend and self._backend is not None:
             close = getattr(self._backend, "close", None)
             if callable(close):
@@ -160,8 +173,22 @@ class DenseRetriever:
             ):
                 query_vector = request_query_vectors[effective_query]
             else:
-                embedder = self._embedder or make_embedder(self.settings)
-                query_vector = embedder.embed_query(effective_query)
+                if self._embedder is None:
+                    self._embedder = make_embedder(self.settings)
+                embedder = self._embedder
+                computations = current_retrieval_computations()
+                describe_query = getattr(embedder, "describe_query_computation", None)
+                if computations is None:
+                    query_vector = embedder.embed_query(effective_query)
+                else:
+                    inputs, profile = (
+                        describe_query(effective_query)
+                        if callable(describe_query) else (None, None)
+                    )
+                    query_vector = computations.compute(
+                        "query_embedding", embedder, inputs=inputs, profile=profile,
+                        work=lambda: embedder.embed_query(effective_query),
+                    )
                 if request_query_vectors is not None:
                     request_query_vectors[effective_query] = query_vector
             embed_ms = int((time.perf_counter() - embed_started) * 1000)
@@ -220,11 +247,14 @@ class DenseRetriever:
         chunk_artifact_id = str(payload.get("chunk_artifact_id") or "")
         if not chunk_id or not chunk_artifact_id:
             raise DenseRetrievalError("search hit missing chunk identity payload")
-        chunk = resolve_child_chunk(
-            self.settings.paths.chunks,
-            chunk_artifact_id=chunk_artifact_id,
-            chunk_id=chunk_id,
-        )
+        try:
+            chunk = self._resolve_child(
+                self.settings.paths.chunks,
+                chunk_artifact_id=chunk_artifact_id,
+                chunk_id=chunk_id,
+            )
+        except ChunkResolutionError as exc:
+            raise DenseRetrievalError(str(exc)) from exc
         expected_point = dense_point_uuid(chunk_id)
         if hit.point_id != expected_point:
             raise DenseRetrievalError(

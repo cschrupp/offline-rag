@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from offline_rag.config.models import AppSettings
 from offline_rag.evaluation.result import RetrievalEvaluationResultV1
@@ -16,6 +17,9 @@ from offline_rag.hybrid.config_hash import build_fusion_config_hash
 from offline_rag.rerank.config_hash import build_reranker_config_hash
 from offline_rag.rerank.retrieve import HybridRerankRetriever
 
+if TYPE_CHECKING:
+    from offline_rag.app.retrieval_engine import DiagnosticRetrieval
+
 
 class HybridRerankRetrievalEvaluator:
     """Run hybrid-rerank metrics against a GoldDataset (native or legacy)."""
@@ -24,10 +28,10 @@ class HybridRerankRetrievalEvaluator:
         self,
         settings: AppSettings,
         *,
-        retriever: HybridRerankRetriever | None = None,
+        retriever: HybridRerankRetriever | DiagnosticRetrieval,
     ) -> None:
         self.settings = settings
-        self.retriever = retriever or HybridRerankRetriever(settings)
+        self.retriever = retriever
 
     def evaluate(
         self,

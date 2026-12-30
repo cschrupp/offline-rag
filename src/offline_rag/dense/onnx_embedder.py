@@ -18,6 +18,7 @@ from offline_rag.core.ids import (
 from offline_rag.dense.embedding_artifacts import RepresentationInspection
 from offline_rag.dense.query_text import (
     MODEL_QUERY_PROMPT_NAME,
+    describe_model_query_input,
     require_registered_query_prompt,
 )
 from offline_rag.dense.st_onnx_runtime import (
@@ -128,6 +129,12 @@ class SentenceTransformersOnnxEmbedder:
             )
         except StOnnxRuntimeError as exc:
             raise OnnxEmbedderError(str(exc)) from exc
+
+    def effective_query_input(self, text: str) -> dict[str, str | None]:
+        return describe_model_query_input(
+            self.ensure_initialized(), text,
+            registered_query=self.query_text_contract == MODEL_QUERY_PROMPT_V1,
+        )
 
     def embed_query(self, text: str) -> list[float]:
         model = self.ensure_initialized()

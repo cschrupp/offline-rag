@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from offline_rag.config.models import AppSettings
 from offline_rag.evaluation.result import RetrievalEvaluationResultV1
@@ -19,6 +20,9 @@ from offline_rag.lexical.persistence import (
 )
 from offline_rag.lexical.retrieve import LexicalRetriever
 
+if TYPE_CHECKING:
+    from offline_rag.app.retrieval_engine import DiagnosticRetrieval
+
 LexicalEvaluationError = EvaluationError
 
 
@@ -29,10 +33,10 @@ class LexicalRetrievalEvaluator:
         self,
         settings: AppSettings,
         *,
-        retriever: LexicalRetriever | None = None,
+        retriever: LexicalRetriever | DiagnosticRetrieval,
     ) -> None:
         self.settings = settings
-        self.retriever = retriever or LexicalRetriever(settings)
+        self.retriever = retriever
 
     def evaluate(
         self,

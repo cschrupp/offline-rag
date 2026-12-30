@@ -6,6 +6,7 @@ Quality metrics score anchor child chunk_ids (never EvidenceUnit IDs).
 from __future__ import annotations
 
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from offline_rag.chunking.pipeline import make_token_counter
 from offline_rag.config.models import AppSettings
@@ -21,6 +22,9 @@ from offline_rag.evaluation.runner import (
 from offline_rag.hybrid.config_hash import build_fusion_config_hash
 from offline_rag.rerank.config_hash import build_reranker_config_hash
 
+if TYPE_CHECKING:
+    from offline_rag.app.retrieval_engine import DiagnosticRetrieval
+
 
 class HybridRerankContextEvaluator:
     """Evaluate hybrid-rerank-context via real assembly + anchor ranking metrics."""
@@ -29,10 +33,10 @@ class HybridRerankContextEvaluator:
         self,
         settings: AppSettings,
         *,
-        assembler: HybridRerankContextAssembler | None = None,
+        assembler: HybridRerankContextAssembler | DiagnosticRetrieval,
     ) -> None:
         self.settings = settings
-        self.assembler = assembler or HybridRerankContextAssembler(settings)
+        self.assembler = assembler
 
     def evaluate(
         self,

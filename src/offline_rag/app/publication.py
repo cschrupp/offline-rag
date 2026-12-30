@@ -174,13 +174,13 @@ class ProductPublicationRegistry:
                 details=SafeErrorDetails(reason="lexical_config_mismatch"),
             )
 
-        self._assert_dense_backing_complete(dense_m)
-        self._assert_lexical_backing_complete(lexical_m)
+        self.verify_dense_backing(dense_m)
+        self.verify_lexical_backing(lexical_m)
 
         if require_current_config_match:
             self._assert_current_config_matches(identity)
 
-    def _assert_dense_backing_complete(self, dense_m: Any) -> None:
+    def verify_dense_backing(self, dense_m: Any) -> None:
         """Require complete dense publication semantics (manifest + Qdrant)."""
         if (
             dense_m.expected_child_count != dense_m.indexed_child_count
@@ -221,7 +221,7 @@ class ProductPublicationRegistry:
                 details=SafeErrorDetails(reason="qdrant_count_mismatch"),
             )
 
-    def _assert_lexical_backing_complete(self, lexical_m: Any) -> None:
+    def verify_lexical_backing(self, lexical_m: Any) -> None:
         """Require complete lexical publication semantics (manifest + validate)."""
         if (
             lexical_m.expected_child_count != lexical_m.indexed_child_count

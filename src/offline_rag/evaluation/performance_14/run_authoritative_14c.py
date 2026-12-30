@@ -14,15 +14,23 @@ from __future__ import annotations
 import platform
 import sys
 import uuid
+from contextlib import ExitStack
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from offline_rag.app.retrieval_engine import (
+    DiagnosticRetrieval,
+    open_diagnostic_retrieval,
+)
 from offline_rag.core.ids import (
     BGE_RERANKER_MODEL_ID,
     QWEN3_EMBEDDING_MODEL_ID,
 )
+from offline_rag.dense.config_hash import build_dense_retrieval_config_hash
+from offline_rag.dense.embedder import make_embedder
+from offline_rag.dense.qdrant_local import QdrantLocalBackend
 from offline_rag.evaluation.gold import GoldCase, load_gold_dataset
 from offline_rag.evaluation.performance_14.aggregate import build_run_aggregate
 from offline_rag.evaluation.performance_14.artifacts import write_run_artifacts
@@ -72,14 +80,15 @@ from offline_rag.evaluation.performance_14.preflight_14c import (
 from offline_rag.evaluation.performance_14.resources import capture_resource_observation
 from offline_rag.evaluation.performance_14.statistics import derive_latency_stats
 from offline_rag.evaluation.performance_14.suite_14c import (
+    CHUNK_SET_ID_14C,
     CORPUS_ID_14C,
+    DENSE_INDEX_ID_14C,
     GOLD_RELATIVE_PATH_14C,
+    LEXICAL_INDEX_ID_14C,
     SUBSTRATE_PIN_14B,
     build_suite_plan_14c,
     effective_config_id_14c,
 )
-from offline_rag.hybrid.retrieve import HybridRetriever
-from offline_rag.rerank.retrieve import HybridRerankRetriever
 
 EXECUTION_AUTHORIZATION_STATEMENT_14C = (
     "Q25_SLICE_14C_AUTHORITATIVE_BENCHMARK_EXECUTION"
@@ -123,8 +132,8 @@ class _14CStageEngine:
     def __init__(
         self,
         *,
-        hybrid: HybridRetriever,
-        hybrid_rerank: HybridRerankRetriever,
+        hybrid: DiagnosticRetrieval,
+        hybrid_rerank: DiagnosticRetrieval,
         query_by_id: dict[str, str],
         fusion_output_top_k: int,
         rerank_output_top_k: int,
@@ -134,11 +143,6 @@ class _14CStageEngine:
         self._query_by_id = query_by_id
         self._fusion_output_top_k = fusion_output_top_k
         self._rerank_output_top_k = rerank_output_top_k
-
-    def close(self) -> None:
-        # hybrid_rerank may borrow hybrid; close wrapper first, then owned hybrid.
-        self._hybrid_rerank.close()
-        self._hybrid.close()
 
     def prepare_engines(self) -> None:
         """Load models/indexes outside timed observations (one probe each)."""
@@ -699,19 +703,53 @@ def run_authoritative_14c(
     rerank_configuration = rerank_cfg["reranker_configuration"]
     if not isinstance(rerank_configuration, dict):
         raise Performance14Error("treatment reranker_configuration must be a mapping")
-    hybrid = HybridRetriever(preflight.hybrid_settings)
-    hybrid_rerank = HybridRerankRetriever(preflight.rerank_settings, hybrid=hybrid)
-    engine = _14CStageEngine(
-        hybrid=hybrid,
-        hybrid_rerank=hybrid_rerank,
-        query_by_id=query_by_id,
-        fusion_output_top_k=int(hybrid_cfg["fusion_output_top_k"]),
-        rerank_output_top_k=int(rerank_configuration["output_k"]),
-    )
     cases: list[PerformanceBenchmarkCaseV1] = []
     run_status: RunStatusV1 = "completed"
     error: str | None = None
+    resources = ExitStack()
     try:
+        backing = preflight.hybrid_settings.paths.qdrant_storage
+        if backing != preflight.rerank_settings.paths.qdrant_storage or not backing.is_dir():
+            raise Performance14Error("benchmark variants require the same existing dense backing")
+        qdrant = QdrantLocalBackend(backing)
+        resources.callback(qdrant.close)
+        if (
+            build_dense_retrieval_config_hash(preflight.hybrid_settings)
+            != build_dense_retrieval_config_hash(preflight.rerank_settings)
+            or preflight.hybrid_settings.indexing.embedding
+            != preflight.rerank_settings.indexing.embedding
+        ):
+            raise Performance14Error("benchmark variants cannot share the same embedding adapter")
+        embedder = make_embedder(preflight.hybrid_settings)
+        close_embedder = getattr(embedder, "close", None)
+        if callable(close_embedder):
+            resources.callback(close_embedder)
+        hybrid = resources.enter_context(
+            open_diagnostic_retrieval(
+                preflight.hybrid_settings, CORPUS_NAME_14C, "hybrid", qdrant=qdrant, embedder=embedder
+            )
+        )
+        rerank = resources.enter_context(
+            open_diagnostic_retrieval(
+                preflight.rerank_settings, CORPUS_NAME_14C, "hybrid-rerank", qdrant=qdrant, embedder=embedder
+            )
+        )
+        if (
+            hybrid.binding.corpus_id,
+            hybrid.binding.chunk_set_id,
+            hybrid.binding.dense_id,
+            hybrid.binding.lexical_id,
+        ) != (CORPUS_ID_14C, CHUNK_SET_ID_14C, DENSE_INDEX_ID_14C, LEXICAL_INDEX_ID_14C):
+            raise Performance14Error("admitted artifacts differ from the frozen preflight pins")
+        if hybrid.binding != rerank.binding:
+            raise Performance14Error("benchmark variants admitted different artifacts")
+        engine = _14CStageEngine(
+            hybrid=hybrid,
+            hybrid_rerank=rerank,
+            query_by_id=query_by_id,
+            fusion_output_top_k=int(hybrid_cfg["fusion_output_top_k"]),
+            rerank_output_top_k=int(rerank_configuration["output_k"]),
+        )
         engine.prepare_engines()
         ordered = _ordered_case_specs(plan)
         for spec in ordered:
@@ -736,7 +774,7 @@ def run_authoritative_14c(
         run_status = "failed_during_execution"
         error = f"{type(exc).__name__}: {exc}"
     finally:
-        engine.close()
+        resources.close()
 
     sealed_manifest = manifest.model_copy(update={"run_status": run_status})
     # run_status is excluded from perfrun_ identity; hash stays stable.

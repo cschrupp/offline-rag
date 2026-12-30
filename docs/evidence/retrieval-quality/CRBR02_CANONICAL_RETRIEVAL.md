@@ -28,3 +28,32 @@ Use the exact singular sentinel `magnetic resonance noise in saline fluid` and t
 Reuse requires complete stage inputs. An embedding identity needs the exact model input and prompt pooling contract, verified model and tokenizer artifacts, adapter and numerical profile. A branch identity also needs search configuration, cutoff, scope and pinned index. Fusion needs the ordered branch results and fusion contract. Reranker reuse needs the exact effective query, ordered pair inputs, verified model and tokenizer artifacts and scoring execution profile. Assembly requires the ordered candidates and channel lineages, evidence and policy identities, snapshot scope and exact token budget. A configuration hash derived only from declared settings is insufficient for reusable model results. This increment adds no cross-cell cache or claim of artifact equivalence.
 
 Retain every cell's settings and identities, branch populations, source selection and local candidates, nominations and exclusions, ordered evidence and timing. Descriptive prior timing includes both warm and cold runs, including approximately 400 seconds for one cold reranker invocation. A subsequent authorization should cap the initial diagnostic at 16 retrieval-only cells and 30 wall-clock minutes, with a stop on the first material execution failure. That is a proposed cap, not a completion estimate. Historical requests and responses remain in the private discrepancy archive.
+
+## Explicit modes successor
+
+The Human resolved the earlier compatibility decision by authorizing verified partial artifact admission. The opening sections describe the first candidate and its historical review gate.
+
+Both admission paths now use `RetrievalEngine` and its lazily constructed stage graph. The published runtime supplies the complete snapshot, authenticated context store and process-owned adapters. A diagnostic operation resolves the current selectors once, verifies immutable corpus and chunk manifest identities, verifies the required index bindings and backing artifacts, and then stops reading selectors. Candidate reads validate the actual chunk artifact bytes against the pinned manifest. Dense and lexical inspection do not instantiate the other branch or expand parent context.
+
+| Mode | Prerequisites | Result |
+| --- | --- | --- |
+| Dense | Corpus and chunk manifests, dense index and verified backing, eligible child artifacts and embedding adapter | Existing dense ranking |
+| Lexical | Corpus and chunk manifests, lexical index and verified backing, eligible child artifacts and analyzer | Existing BM25 ranking |
+| Hybrid | Compatible dense and lexical bindings to the same chunk derivation | Existing fused ranking and optional copies of branch observations |
+| Hybrid rerank | Hybrid prerequisites and an approved scorer | Existing candidate reranking |
+| Hybrid rerank context | Rerank prerequisites, verified structure and appropriate tokenizer | Existing ordered evidence and rendering |
+| Grounded product query | Complete published snapshot, supported product mode and canonical request admission | Ordered evidence followed by the established generation lifecycle |
+
+C3 and terminology context experiments enter through the published snapshot handle with explicit settings. The partial diagnostic interface has no answer operation. Published answering, conditional recovery, Workspace Diagnostics and Gold Lab retain their accepted paths. Stage-level diagnostic settings and full-answer defaults are unchanged.
+
+The product path's strongest guarantees were snapshot admission, injected resources and request controls. The legacy path's useful feature was operation-specific access before publication. The shared engine retains both. It preserves the existing encoder, analyzers, RRF implementation, cross encoder, source-local acquisition and context allocator. Benchmark variants borrow one dense backing and retain shared embedding when their representations and configured profiles match. Product runtime cache hits revalidate the bound identity, settings and adapters.
+
+The retrieval CLI, retrieval evaluation CLI, grounded query evaluation CLI, Phase 4 dense diagnostic, Path B, historical Slice 12C runner and Slice 14 hybrid/rerank runner now delegate to the engine. The latter two compare admitted artifacts against their established preflight pins. The frozen Slice 14 Level C standalone live launcher and duplicate orchestrator builder were removed. Its executable historical identity remains at `b2dacc6004c6024ea954d1f03d8aa58313d2fa5f`. Its evidence readers, reporting and scripted fixture execution remain available. A new authoritative Level C campaign would need a compatible published snapshot and a newly qualified observation contract.
+
+## Reuse and readiness
+
+Opt-in computation observations carry resolved settings, exact admitted scope and artifact identities, global and source-local candidate populations, model inputs where the adapter can attest them, and complete assembly results. Ordinary traces retain their existing schemas. Observation records can contain confidential source material and belong in private custody.
+
+Embedding and scoring reuse is limited to an explicitly supplied process-local run and the same loaded adapter. The key includes the exact effective input and query encoding or ordered scorer pairs and scoring configuration, alongside the adapter's verified profile when it is available. Unknown adapter profiles produce observations without reusable identities. Fusion, index search and context assembly are observed and recomputed. No persistent cache is used. This is deliberately more conservative than treating a matching model name, settings hash or saved rank list as sufficient for reuse.
+
+The factorial settings helper produces all sixteen explicit configurations. The provider-free qualification covers those configurations with one synthetic snapshot, two deterministic encoding adapters and the shared scorer. It checks scope, evidence, channel configuration and reuse, plus invalidation for changed input, order, profile or adapter. That establishes executable treatment wiring. The retained MReX inputs were not submitted and the scientific cell outcomes remain unmeasured.

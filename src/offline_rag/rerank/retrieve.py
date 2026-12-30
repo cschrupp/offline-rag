@@ -6,7 +6,7 @@ import logging
 import sys
 import time
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from typing import Any
 
 from offline_rag.config.models import AppSettings
@@ -42,6 +42,7 @@ from offline_rag.rerank.status import (
     describe_hybrid_rerank_status,
     hybrid_rerank_status_for_corpus,
 )
+from offline_rag.retrieval.computations import current_retrieval_computations
 from offline_rag.retrieval.scope import assert_document_scope
 
 
@@ -596,11 +597,27 @@ class HybridRerankRetriever:
             score_with_observations = getattr(
                 self._reranker, "score_pairs_with_context_observations", None
             )
-            if callable(score_with_observations):
-                scores, contextual_token_counts = score_with_observations(pairs)
+            def score():
+                if callable(score_with_observations):
+                    return score_with_observations(pairs)
+                values = self._reranker.score_pairs(pairs)
+                return values, [0] * len(values)
+
+            computations = current_retrieval_computations()
+            if computations is None:
+                scores, contextual_token_counts = score()
             else:
-                scores = self._reranker.score_pairs(pairs)
-                contextual_token_counts = [0] * len(scores)
+                profile_fn = getattr(self._reranker, "computation_profile", None)
+                scores, contextual_token_counts = computations.compute(
+                    "reranker_scores",
+                    self._reranker,
+                    inputs={
+                        "inputs": [asdict(pair) for pair in pairs],
+                        "configuration": rrk_hash,
+                    },
+                    profile=profile_fn() if callable(profile_fn) else None,
+                    work=score,
+                )
         except Exception as exc:
             scorer_ms = int((time.perf_counter() - t_infer) * 1000)
             if isinstance(self._reranker, CrossEncoderReranker):

@@ -4,7 +4,11 @@ from __future__ import annotations
 
 from offline_rag.chunking.persistence import chunk_state_path, load_chunk_state
 from offline_rag.config.models import AppSettings
-from offline_rag.dense.resolver import resolve_child_chunk
+from offline_rag.dense.resolver import (
+    ChunkResolutionError,
+    PinnedChildResolver,
+    resolve_child_chunk,
+)
 from offline_rag.domain.indexing import LexicalCandidate, LexicalRetrievalResult
 from offline_rag.ingestion.discovery import validate_corpus_name
 from offline_rag.ingestion.persistence import corpus_state_path, load_corpus_state
@@ -37,8 +41,10 @@ class LexicalRetriever:
         *,
         backend: LexicalIndexBackend | None = None,
         analyzer: TechnicalLexicalAnalyzer | None = None,
+        child_resolver: PinnedChildResolver | None = None,
     ) -> None:
         self.settings = settings
+        self._resolve_child = child_resolver or resolve_child_chunk
         self._backend = backend
         self._owned_backend = backend is None
         self._analyzer = analyzer
@@ -161,11 +167,14 @@ class LexicalRetriever:
             raise LexicalRetrievalError(
                 f"search hit missing chunk_artifact_id for {hit.chunk_id}"
             )
-        chunk = resolve_child_chunk(
-            self.settings.paths.chunks,
-            chunk_artifact_id=chunk_artifact_id,
-            chunk_id=hit.chunk_id,
-        )
+        try:
+            chunk = self._resolve_child(
+                self.settings.paths.chunks,
+                chunk_artifact_id=chunk_artifact_id,
+                chunk_id=hit.chunk_id,
+            )
+        except ChunkResolutionError as exc:
+            raise LexicalRetrievalError(str(exc)) from exc
         return LexicalCandidate(
             rank=rank,
             score=float(hit.score),

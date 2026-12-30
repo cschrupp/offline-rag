@@ -11,6 +11,7 @@ from pydantic import ValidationError
 
 from offline_rag.app.errors import AppError, ErrorCode, SafeErrorDetails
 from offline_rag.app.query_binding import SnapshotQueryBinding
+from offline_rag.app.retrieval_engine import RetrievalEngine
 from offline_rag.config.models import AppSettings
 from offline_rag.context.assemble import (
     HybridRerankContextAssembler,
@@ -20,24 +21,30 @@ from offline_rag.context.store import (
     ContextStructureError,
     load_structure_store_for_chunk_manifest,
 )
-from offline_rag.dense.retrieve import DenseRetriever
 from offline_rag.domain.generation import GroundedAnswerResult
 from offline_rag.domain.indexing import HybridRerankContextResult
 from offline_rag.generation.attempt_observation import GenerationAttemptEventV1
 from offline_rag.generation.orchestrate import GroundedAnswerOrchestrator
 from offline_rag.generation.protocol import Generator
-from offline_rag.hybrid.retrieve import HybridRetriever, RetrievalObservationFn
+from offline_rag.hybrid.retrieve import RetrievalObservationFn
 from offline_rag.hybrid.terminology import (
     TerminologyAcquisitionError,
     TerminologyAcquisitionIndex,
     TerminologyEvidenceRecord,
 )
 from offline_rag.lexical.retrieve import LexicalRetriever
-from offline_rag.rerank.retrieve import HybridRerankRetriever
+from offline_rag.retrieval.computations import RetrievalComputations
 
 ResourcesProvider = Callable[[], Any]
 CheckpointFn = Callable[[str], None]
 RemainingSecondsFn = Callable[[], float]
+
+
+def _resource_identity(resources: Any) -> tuple[int, ...]:
+    return tuple(
+        id(getattr(resources, name))
+        for name in ("embedder", "reranker", "generator_client", "qdrant")
+    )
 
 
 @dataclass
@@ -45,10 +52,9 @@ class _SnapshotQueryRuntimeEntry:
     """Owned corpus-scoped wiring for one published snapshot identity."""
 
     binding: SnapshotQueryBinding
-    dense: DenseRetriever
-    lexical: LexicalRetriever
-    assembler: HybridRerankContextAssembler
+    engine: RetrievalEngine
     generator: InitVar[Generator | None]
+    resource_ids: tuple[int, ...]
     orchestrator: GroundedAnswerOrchestrator = field(init=False)
     ref_count: int = 0
     closed: bool = False
@@ -60,6 +66,10 @@ class _SnapshotQueryRuntimeEntry:
             retrieve_context=self.retrieve,
             generator=generator,
         )
+
+    @property
+    def assembler(self) -> HybridRerankContextAssembler:
+        return self.engine.assembler
 
     @property
     def key(self) -> tuple[str, str]:
@@ -101,7 +111,7 @@ class _SnapshotQueryRuntimeEntry:
         checkpoint = options.get("checkpoint")
         if checkpoint is not None:
             checkpoint("before_snapshot_retrieval")
-        result = self.assembler.assemble(query=query, **options)
+        result = self.engine.execute("hybrid-rerank-context", query=query, **options)
         if checkpoint is not None:
             checkpoint("after_snapshot_retrieval")
         return result
@@ -174,8 +184,7 @@ class _SnapshotQueryRuntimeEntry:
         close_orch = getattr(self.orchestrator, "close", None)
         if callable(close_orch):
             close_orch()
-        self.lexical.close()
-        self.dense.close()
+        self.engine.close()
 
 
 @dataclass(frozen=True, slots=True)
@@ -194,7 +203,7 @@ class SnapshotQueryRuntimeHandle:
 
     @property
     def lexical(self) -> LexicalRetriever:
-        return self._entry.lexical
+        return self._entry.engine.lexical
 
     @property
     def settings(self) -> AppSettings:
@@ -212,24 +221,18 @@ class SnapshotQueryRuntimeHandle:
         document_ids: frozenset[str],
         checkpoint: CheckpointFn | None = None,
         observe_candidates: RetrievalObservationFn | None = None,
+        computations: RetrievalComputations | None = None,
     ) -> HybridRerankContextResult:
         """Execute retrieval and assembly without generation or publication."""
         if not document_ids:
             raise HybridRerankContextError("retrieval scope must be nonempty")
 
-        def observe(dense, lexical, fused) -> None:
-            if observe_candidates is not None:
-                observe_candidates(
-                    tuple(item.model_copy(deep=True) for item in dense),
-                    tuple(item.model_copy(deep=True) for item in lexical),
-                    tuple(item.model_copy(deep=True) for item in fused),
-                )
-
         return self._entry.retrieve(
             query=query,
             document_ids=document_ids,
             checkpoint=checkpoint,
-            capture_retrieval=observe if observe_candidates is not None else None,
+            observe_candidates=observe_candidates,
+            computations=computations,
         )
 
     def answer(
@@ -299,6 +302,26 @@ class QueryRuntimeCache:
             if self._closed:
                 raise AppError(ErrorCode.RUNTIME_NOT_READY)
             entry = self._entries.get(key)
+            if entry is not None and not entry.closed:
+                if entry.binding != binding:
+                    raise AppError(
+                        ErrorCode.SNAPSHOT_UNAVAILABLE,
+                        details=SafeErrorDetails(
+                            reason="cached_snapshot_binding_mismatch"
+                        ),
+                    )
+                resources = self.resources_provider()
+                if (
+                    resources is None
+                    or _resource_identity(resources) != entry.resource_ids
+                    or entry.engine.settings != self.settings
+                ):
+                    raise AppError(
+                        ErrorCode.RUNTIME_NOT_READY,
+                        details=SafeErrorDetails(
+                            reason="cached_retrieval_configuration_mismatch"
+                        ),
+                    )
             if entry is None or entry.closed:
                 entry = self._build_entry(binding, checkpoint=checkpoint)
                 self._entries[key] = entry
@@ -391,18 +414,6 @@ class QueryRuntimeCache:
                 ),
             ) from exc
 
-        dense = DenseRetriever(
-            settings,
-            embedder=resources.embedder,
-            backend=resources.qdrant,
-        )
-        lexical = LexicalRetriever(settings)
-        hybrid = HybridRetriever(settings, dense=dense, lexical=lexical)
-        rerank = HybridRerankRetriever(
-            settings,
-            hybrid=hybrid,
-            reranker=resources.reranker,
-        )
         terminology_index = None
         try:
             if settings.retrieval_quality.terminology_evidence_enabled:
@@ -416,8 +427,6 @@ class QueryRuntimeCache:
                     checkpoint=checkpoint,
                 )
         except (TerminologyAcquisitionError, OSError, ValueError) as exc:
-            lexical.close()
-            dense.close()
             raise AppError(
                 ErrorCode.SNAPSHOT_UNAVAILABLE,
                 details=SafeErrorDetails(
@@ -426,20 +435,17 @@ class QueryRuntimeCache:
                     reason="terminology_index_unavailable",
                 ),
             ) from exc
-        except BaseException:
-            lexical.close()
-            dense.close()
-            raise
-        assembler = HybridRerankContextAssembler(
+        engine = RetrievalEngine(
             settings,
-            retriever=rerank,
+            embedder=resources.embedder,
+            qdrant=resources.qdrant,
+            reranker=resources.reranker,
             store=store,
-            terminology_index=terminology_index,
+            terminology=terminology_index,
         )
         return _SnapshotQueryRuntimeEntry(
             binding=binding,
-            dense=dense,
-            lexical=lexical,
-            assembler=assembler,
+            engine=engine,
             generator=resources.generator_client,
+            resource_ids=_resource_identity(resources),
         )

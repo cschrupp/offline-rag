@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from offline_rag.config.models import AppSettings
 from offline_rag.core.ids import dataset_id_from_bytes
@@ -11,7 +12,6 @@ from offline_rag.dense.config_hash import (
     build_embedding_config_hash,
     build_index_config_hash,
 )
-from offline_rag.dense.embedder import Embedder
 from offline_rag.dense.persistence import index_state_path, load_index_state
 from offline_rag.dense.retrieve import DenseRetriever
 from offline_rag.domain.indexing import RetrievalEvalCase, RetrievalEvalDatasetMeta
@@ -31,6 +31,9 @@ from offline_rag.evaluation.runner import (
     persist_result,
     run_retrieval_evaluation,
 )
+
+if TYPE_CHECKING:
+    from offline_rag.app.retrieval_engine import DiagnosticRetrieval
 
 # Re-export for generation eval and historical call sites.
 __all__ = [
@@ -126,11 +129,10 @@ class DenseRetrievalEvaluator:
         self,
         settings: AppSettings,
         *,
-        embedder: Embedder | None = None,
-        retriever: DenseRetriever | None = None,
+        retriever: DenseRetriever | DiagnosticRetrieval,
     ) -> None:
         self.settings = settings
-        self.retriever = retriever or DenseRetriever(settings, embedder=embedder)
+        self.retriever = retriever
 
     def evaluate(
         self,

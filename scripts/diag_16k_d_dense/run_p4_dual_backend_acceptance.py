@@ -583,6 +583,7 @@ def run_query_phase(
     queries: list[str],
     prior: PhaseResult,
 ) -> PhaseResult:
+    from offline_rag.app.retrieval_engine import open_diagnostic_retrieval
     from offline_rag.app.runtime import (
         ApplicationRuntime,
         ResourceFactories,
@@ -592,7 +593,6 @@ def run_query_phase(
     from offline_rag.dense.embedding_runtime import QualifiedEmbeddingRuntime
     from offline_rag.dense.embedding_runtime import RuntimeState as EmbRuntimeState
     from offline_rag.dense.qdrant_local import QdrantLocalBackend
-    from offline_rag.dense.retrieve import DenseRetriever
 
     settings = build_settings(work, device=device, model_root=model_root)
     started = time.perf_counter()
@@ -640,8 +640,9 @@ def run_query_phase(
     if before_inv["sorted_point_ids"] != prior.inventory["sorted_point_ids"]:
         raise P4ArchitectureBlocked("point inventory changed before query vs after index")
 
-    retriever = DenseRetriever(settings, embedder=embedder)
-    try:
+    with open_diagnostic_retrieval(
+        settings, "p4", "dense", embedder=embedder, qdrant=runtime.resources.qdrant
+    ) as retriever:
         results = []
         for q in queries:
             result = retriever.retrieve(query=q, corpus_name="p4")
@@ -658,8 +659,6 @@ def run_query_phase(
                     "index_id": result.index_id,
                 }
             )
-    finally:
-        retriever.close()
 
     if embedder.state is not EmbRuntimeState.READY:
         raise P4ArchitectureBlocked(f"embedder not READY after query: {embedder.state}")

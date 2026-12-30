@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from offline_rag.config.models import AppSettings
 from offline_rag.evaluation.result import RetrievalEvaluationResultV1
@@ -15,6 +16,9 @@ from offline_rag.evaluation.runner import (
 from offline_rag.hybrid.config_hash import build_fusion_config_hash
 from offline_rag.hybrid.retrieve import HybridRetriever
 
+if TYPE_CHECKING:
+    from offline_rag.app.retrieval_engine import DiagnosticRetrieval
+
 
 class HybridRetrievalEvaluator:
     """Run hybrid retrieval metrics against a GoldDataset (native or legacy)."""
@@ -23,10 +27,10 @@ class HybridRetrievalEvaluator:
         self,
         settings: AppSettings,
         *,
-        retriever: HybridRetriever | None = None,
+        retriever: HybridRetriever | DiagnosticRetrieval,
     ) -> None:
         self.settings = settings
-        self.retriever = retriever or HybridRetriever(settings)
+        self.retriever = retriever
 
     def evaluate(
         self,

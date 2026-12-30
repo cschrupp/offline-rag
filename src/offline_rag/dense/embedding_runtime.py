@@ -268,6 +268,25 @@ class QualifiedEmbeddingRuntime:
         if isinstance(effective, int) and effective > 0:
             self.effective_batch_size = effective
 
+    def describe_query_computation(self, text: str):
+        backend = self._ensure_ready()
+        render = getattr(backend, "effective_query_input", None)
+        installed = self.representation.installed_manifest
+        if not callable(render) or not installed:
+            return None, None
+        return {**render(text), "encoding": self.query_text_contract}, {
+            "verified_representation_manifest": installed,
+            "model": self.model_id,
+            "revision": self.model_revision,
+            "dimension": self.dimension,
+            "normalize": self.normalize,
+            "device": self.resolved_device,
+            "precision": self.resolved_precision,
+            "profile": self.profile_id,
+            "torch_cuda_build": self.torch_cuda_build,
+            "execution": self.observe_execution_facts(),
+        }
+
     def embed_query(self, text: str) -> list[float]:
         if not isinstance(text, str):
             raise TypeError("embed_query requires a string")

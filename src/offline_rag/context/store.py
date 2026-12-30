@@ -35,7 +35,7 @@ from offline_rag.core.ids import (
     corpus_id_from_entries,
 )
 from offline_rag.domain.blocks import ContentType, ParsedDocument
-from offline_rag.domain.chunking import DocumentChunkArtifact
+from offline_rag.domain.chunking import ChunkSetManifest, DocumentChunkArtifact
 from offline_rag.domain.corpus import CorpusManifest
 from offline_rag.domain.documents import Chunk, ChunkKind
 from offline_rag.ingestion.discovery import validate_corpus_name
@@ -169,14 +169,11 @@ def _index_artifact(
         children[child.chunk_id] = child
 
 
-def load_structure_store_for_chunk_manifest(
+def load_verified_structure_manifests(
     settings: AppSettings,
     chunk_manifest_name: str,
-) -> ChunkStructureStore:
-    """Load structure store for an explicit chunk-set manifest filename.
-
-    Does not read chunk ``state.json``; callers supply the immutable manifest name.
-    """
+) -> tuple[ChunkSetManifest, CorpusManifest]:
+    """Verify immutable corpus and chunk manifest identities and scope."""
     manifest_path = settings.paths.chunk_manifests / Path(chunk_manifest_name).name
     if not manifest_path.exists():
         raise ContextStructureError(
@@ -210,12 +207,29 @@ def load_structure_store_for_chunk_manifest(
     if expected_chunk_set_id != manifest.chunk_set_id:
         raise ContextStructureError("chunk-set manifest identity is invalid")
 
+    corpus_ids = {entry.document_id for entry in corpus_manifest.documents}
+    chunk_ids = {entry.document_id for entry in manifest.documents}
+    if len(chunk_ids) != len(manifest.documents):
+        raise ContextStructureError("duplicate document in chunk-set manifest")
+    if chunk_ids != corpus_ids:
+        raise ContextStructureError("chunk-set document scope differs from corpus")
+
+    return manifest, corpus_manifest
+
+
+def load_structure_store_for_chunk_manifest(
+    settings: AppSettings,
+    chunk_manifest_name: str,
+) -> ChunkStructureStore:
+    """Load structure store for an explicit chunk-set manifest filename.
+
+    Does not read chunk ``state.json``; callers supply the immutable manifest name.
+    """
+    manifest, corpus_manifest = load_verified_structure_manifests(
+        settings, chunk_manifest_name
+    )
     corpus_entries = {entry.document_id: entry for entry in corpus_manifest.documents}
     chunk_entries = {entry.document_id: entry for entry in manifest.documents}
-    if len(chunk_entries) != len(manifest.documents):
-        raise ContextStructureError("duplicate document in chunk-set manifest")
-    if set(chunk_entries) != set(corpus_entries):
-        raise ContextStructureError("chunk-set document scope differs from corpus")
 
     children: dict[str, Chunk] = {}
     parents: dict[str, Chunk] = {}

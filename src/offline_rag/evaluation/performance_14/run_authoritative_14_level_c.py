@@ -51,7 +51,6 @@ from offline_rag.evaluation.performance_14.identity import (
 from offline_rag.evaluation.performance_14.level_c import (
     LevelCTimeline,
     PassiveLevelCGenerator,
-    build_instrumented_orchestrator,
     derive_level_c_stage_stats,
     execute_level_c_attempt,
 )
@@ -69,7 +68,6 @@ from offline_rag.evaluation.performance_14.preflight_14_level_c import (
     LevelCPreflightContext,
     build_level_c_runtime_environment,
     collect_runtime_api_key_secrets,
-    load_level_c_hybrid_rerank_settings,
     load_level_c_runtime_settings,
     run_level_c_execution_preflight,
 )
@@ -97,7 +95,6 @@ from offline_rag.evaluation.performance_14.suite_14c import (
     GOLD_RELATIVE_PATH_14C,
 )
 from offline_rag.generation.openai_compatible import (
-    OpenAICompatibleGenerator,
     normalize_endpoint,
 )
 from offline_rag.generation.orchestrate import GroundedAnswerOrchestrator
@@ -302,38 +299,6 @@ def _assert_frozen_scientific_identities() -> None:
             f"Level-C ctxcfg_ drifted: expected {LOCKED_CTXCFG_LEVEL_C}, "
             f"got {ctxcfg}"
         )
-
-
-def _default_runtime_factory(
-    *,
-    repo_root: Path,
-    runtime_env: Mapping[str, str],
-) -> LevelCRuntimeBundle:
-    secret_settings = load_level_c_runtime_settings(
-        repo_root, runtime_env=runtime_env
-    )
-    rerank_settings = load_level_c_hybrid_rerank_settings(
-        repo_root, runtime_env=runtime_env
-    )
-    # One persistent hybrid+rerank stack; HybridRerankRetriever owns HybridRetriever.
-    retriever = HybridRerankRetriever(rerank_settings)
-    generator = OpenAICompatibleGenerator(secret_settings)
-    timeline = LevelCTimeline()
-    orch, gen_proxy, _executor, _ret_delegate = build_instrumented_orchestrator(
-        secret_settings,
-        timeline=timeline,
-        retriever=retriever,
-        generator=generator,
-    )
-    return LevelCRuntimeBundle(
-        settings=secret_settings,
-        retriever=retriever,
-        generator=generator,
-        query_by_id=_build_query_map(repo_root),
-        orchestrator=orch,
-        timeline=timeline,
-        generator_proxy=gen_proxy,
-    )
 
 
 def _close_runtime(
@@ -827,6 +792,11 @@ def run_authoritative_14_level_c(
             f"({EXECUTION_AUTHORIZATION_STATEMENT_LEVEL_C})"
         )
 
+    if runtime_factory is None:
+        raise Performance14Error(
+            "frozen Level-C execution was retired; use the original commit for its runner"
+        )
+
     _assert_frozen_scientific_identities()
     scientific_config_id = effective_config_id_level_c()
     suite_id = LOCKED_PERFSUITE_LEVEL_C
@@ -902,7 +872,7 @@ def run_authoritative_14_level_c(
     )
     output_dir.mkdir(parents=True, exist_ok=False)
 
-    factory = runtime_factory or _default_runtime_factory
+    factory = runtime_factory
     execute = attempt_fn or _default_attempt_fn
     bundle: LevelCRuntimeBundle | None = None
     cases: list[PerformanceBenchmarkCaseV1] = []
@@ -1000,18 +970,3 @@ def run_authoritative_14_level_c(
         run_label=run_label,
         error=error,
     )
-
-
-def main(argv: list[str] | None = None) -> int:
-    del argv  # reserved for future CLI flags
-    result = run_authoritative_14_level_c(confirm_execution_authorization=True)
-    print(
-        f"status={result.run_status} run_id={result.run_id} output={result.output_dir}"
-    )
-    if result.error:
-        print(f"error={result.error}")
-    return 0 if result.run_status == "completed" else 1
-
-
-if __name__ == "__main__":
-    raise SystemExit(main())

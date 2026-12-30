@@ -20,6 +20,7 @@ from offline_rag.hybrid.fusion import RankedBranchHit, ReciprocalRankFusion
 from offline_rag.hybrid.status import describe_hybrid_status, hybrid_status_for_corpus
 from offline_rag.ingestion.discovery import validate_corpus_name
 from offline_rag.lexical.retrieve import LexicalRetriever
+from offline_rag.retrieval.computations import current_retrieval_computations
 from offline_rag.retrieval.scope import assert_document_scope
 
 RetrievalObservationFn = Callable[
@@ -355,6 +356,26 @@ class HybridRetriever:
                 },
             },
         )
+        computations = current_retrieval_computations()
+        if computations is not None:
+            computations.record(
+                "hybrid_candidates",
+                inputs={
+                    "query": result.query,
+                    "document_ids": sorted(document_ids) if document_ids is not None else None,
+                    "dense_candidates": [item.model_dump(mode="json") for item in dense_result.candidates],
+                    "lexical_candidates": [item.model_dump(mode="json") for item in lexical_candidates],
+                    "fused_candidates": [item.model_dump(mode="json") for item in candidates],
+                },
+                profile={
+                    "dense_index_id": result.dense_index_id,
+                    "lexical_index_id": result.lexical_index_id,
+                    "fusion_config_hash": result.fusion_config_hash,
+                    "dense_depth": dense_depth,
+                    "lexical_depth": lexical_depth,
+                    "output_depth": result.top_k,
+                },
+            )
         if capture_retrieval is not None:
             capture_retrieval(
                 tuple(dense_result.candidates),

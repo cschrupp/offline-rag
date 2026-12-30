@@ -89,7 +89,7 @@ class GroundedAnswerOrchestrator:
         self,
         settings: AppSettings,
         *,
-        context_assembler: HybridRerankContextAssembler | None = None,
+        context_assembler: HybridRerankContextAssembler,
         retrieve_context: Callable[..., HybridRerankContextResult] | None = None,
         generator: Generator | None = None,
         executor: GroundedGenerationExecutor | None = None,
@@ -97,9 +97,7 @@ class GroundedAnswerOrchestrator:
         recovery_coordinator: RecoveryCoordinator | None = None,
     ) -> None:
         self.settings = settings
-        self._assembler = context_assembler or HybridRerankContextAssembler(settings)
-        self._owned_assembler = context_assembler is None
-        self._retrieve_context = retrieve_context or self._assembler.assemble
+        self._retrieve_context = retrieve_context or context_assembler.assemble
         if executor is not None:
             if generator is not None:
                 raise GroundedAnswerError("pass either generator or executor, not both")
@@ -114,15 +112,13 @@ class GroundedAnswerOrchestrator:
         self._owned_coordinator = recovery_coordinator is None
         self._coordinator = recovery_coordinator or RecoveryCoordinator(
             settings,
-            context_assembler=self._assembler,
+            context_assembler=context_assembler,
             rewriter=recovery_rewriter,
         )
 
     def close(self) -> None:
         if self._owned_coordinator:
             self._coordinator.close()
-        if self._owned_assembler:
-            self._assembler.close()
         if self._owned_executor:
             self._executor.close()
 
