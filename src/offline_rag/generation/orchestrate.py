@@ -90,6 +90,7 @@ class GroundedAnswerOrchestrator:
         settings: AppSettings,
         *,
         context_assembler: HybridRerankContextAssembler | None = None,
+        retrieve_context: Callable[..., HybridRerankContextResult] | None = None,
         generator: Generator | None = None,
         executor: GroundedGenerationExecutor | None = None,
         recovery_rewriter: RecoveryRewriter | None = None,
@@ -98,6 +99,7 @@ class GroundedAnswerOrchestrator:
         self.settings = settings
         self._assembler = context_assembler or HybridRerankContextAssembler(settings)
         self._owned_assembler = context_assembler is None
+        self._retrieve_context = retrieve_context or self._assembler.assemble
         if executor is not None:
             if generator is not None:
                 raise GroundedAnswerError("pass either generator or executor, not both")
@@ -374,7 +376,7 @@ class GroundedAnswerOrchestrator:
             ):
                 assemble_args["checkpoint"] = checkpoint
             try:
-                context = self._assembler.assemble(**assemble_args)
+                context = self._retrieve_context(**assemble_args)
             except HybridRerankContextError as exc:
                 raise GroundedAnswerError(str(exc)) from exc
             if strategy is not None and (

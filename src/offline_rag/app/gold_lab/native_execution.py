@@ -85,9 +85,7 @@ def execute_native_context_arms(
                 )
             started = perf_counter()
             try:
-                result = handle.assemble_scoped_context(
-                    query.literal_query, document_ids=docs
-                )
+                result = handle.retrieve(query.literal_query, document_ids=docs)
             except ContextExpansionFailed as exc:
                 upstream = exc.ranking
                 if (

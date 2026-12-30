@@ -69,6 +69,7 @@ from offline_rag.hybrid.terminology import (
     TerminologyEvidenceRecord,
     records_from_native_projection,
 )
+from offline_rag.rerank.retrieve import RetrievalLimits
 
 MAX_QUESTION_CHARS = 8000
 
@@ -607,16 +608,8 @@ def _effective_retrieval_configuration(
     """Capture the current effective limits, rather than UI defaults."""
     recovery = settings.retrieval_recovery
     quality = settings.retrieval_quality
-    dense_depth = int(
-        quality.candidate_depth
-        if quality.candidate_depth is not None
-        else settings.fusion.dense_top_k
-    )
-    lexical_depth = int(
-        quality.candidate_depth
-        if quality.candidate_depth is not None
-        else settings.fusion.lexical_top_k
-    )
+    limits = RetrievalLimits.resolve(settings)
+    dense_depth, lexical_depth = limits.dense, limits.lexical
     input_contract = (
         "contextualized-pair-v1"
         if quality.contextual_reranking_enabled
@@ -663,15 +656,11 @@ def _effective_retrieval_configuration(
         fusion_method=settings.fusion.method,
         fusion_contract=settings.fusion.contract_version,
         rrf_k=int(settings.fusion.rrf_k),
-        fused_candidate_limit=(
-            int(settings.reranker.input_k)
-            if quality.candidate_depth is None
-            else max(int(settings.reranker.input_k), int(quality.candidate_depth))
-        ),
+        fused_candidate_limit=limits.fused,
         reranker_model=settings.reranker.model.model_id,
         reranker_revision=settings.reranker.model.revision,
         reranker_input_contract=input_contract,
-        reranker_input_limit=int(settings.reranker.input_k),
+        reranker_input_limit=limits.reranker_input,
         reranker_output_limit=int(settings.context.anchor_k),
         reranker_sequence_limit=int(settings.reranker.max_length),
         context_anchor_limit=int(settings.context.anchor_k),
@@ -908,7 +897,7 @@ def run_bound_snapshot_query(
         identity = _identity_summary(binding, generation_config_hash=gencfg)
         observed_attempts: list[ProductTraceRetrievalAttempt] = []
         retrieval_configuration = (
-            _effective_retrieval_configuration(runtime.settings)
+            _effective_retrieval_configuration(handle.settings)
             if source_scope is not None
             else None
         )

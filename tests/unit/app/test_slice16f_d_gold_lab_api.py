@@ -905,7 +905,7 @@ def test_saved_experiment_can_resume_and_score_its_completed_seal(
                 )
 
             handle = SimpleNamespace(
-                settings=settings, binding=binding, assemble_scoped_context=assemble
+                settings=settings, binding=binding, retrieve=assemble
             )
             native = draft.model_dump()
             native["arms"][0].update(
@@ -951,7 +951,7 @@ def test_saved_experiment_can_resume_and_score_its_completed_seal(
                 )
                 raise ContextExpansionFailed(upstream, 7)
 
-            handle.assemble_scoped_context = fail
+            handle.retrieve = fail
             failed = execute_native_context_arms(native_package, {"A": handle})
             packed_failure, retrieval_failure = (
                 q.rankings["A"] for q in failed.queries

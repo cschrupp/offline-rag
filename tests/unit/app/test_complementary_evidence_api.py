@@ -69,7 +69,7 @@ def test_terminology_uses_snapshot_bound_canonical_assembly_without_generation(
         handle = runtime.query_runtimes.acquire(binding)
         try:
             assert handle.terminology_record_count >= 1
-            result = handle.assemble_scoped_context(
+            result = handle.retrieve(
                 "What does NPHI mean?",
                 document_ids=frozenset({alpha_doc}),
             )
@@ -425,3 +425,57 @@ def test_c3_corpus_query_honors_deadline_without_retrieval_observer(
         )
         assert len(captures["dense_docs"]) == 1
         assert not captures["generator_requests"]
+
+
+def test_snapshot_retrieval_observer_scope_and_checkpoint(tmp_path: Path):
+    from offline_rag.context.assemble import HybridRerankContextError
+
+    with _conversation_client(tmp_path) as (client, runtime, captures, _generator):
+        workspace_id, _, _, alpha_doc = _seed_workspace(
+            client, key="retrieval-observer"
+        )
+        record = WorkspaceStore(runtime.settings).get(workspace_id)
+        snapshot = runtime.publication.resolve_snapshot(
+            record.backing_corpus_name, record.current_snapshot_id
+        )
+        binding = build_snapshot_query_binding(runtime.settings, snapshot)
+        handle = runtime.query_runtimes.acquire(binding)
+        scope = frozenset({alpha_doc})
+        question = "What does the selected source say?"
+        branches = []
+        stages = []
+
+        def observe(dense, lexical, fused):
+            branches.append((dense, lexical, fused))
+            for candidate in fused:
+                candidate.text = "changed in observer"
+
+        def cancel(stage):
+            if stage == "before_hybrid_retrieval":
+                raise InterruptedError("requested cancellation")
+
+        generation_count = len(captures["generator_requests"])
+        try:
+            before = handle.retrieve(question, document_ids=scope)
+            original_anchors = handle.settings.context.anchor_k
+            changed = handle.settings
+            changed.context.anchor_k = original_anchors + 1
+            assert handle.settings.context.anchor_k == original_anchors
+            observed = handle.retrieve(
+                question,
+                document_ids=scope,
+                checkpoint=stages.append,
+                observe_candidates=observe,
+            )
+            assert observed.evidence_units == before.evidence_units
+            assert observed.assembled_text == before.assembled_text
+            assert branches and branches[0][2]
+            assert "before_hybrid_retrieval" in stages
+            assert stages[-1] == "after_snapshot_retrieval"
+            with pytest.raises(HybridRerankContextError, match="outside the snapshot"):
+                handle.retrieve(question, document_ids=frozenset({"foreign"}))
+            with pytest.raises(InterruptedError, match="requested cancellation"):
+                handle.retrieve(question, document_ids=scope, checkpoint=cancel)
+            assert len(captures["generator_requests"]) == generation_count
+        finally:
+            runtime.query_runtimes.release(handle)

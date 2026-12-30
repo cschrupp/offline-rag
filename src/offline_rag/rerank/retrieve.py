@@ -53,6 +53,29 @@ logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True, slots=True)
+class RetrievalLimits:
+    """Candidate limits shared by execution and diagnostics."""
+
+    dense: int
+    lexical: int
+    fused: int
+    reranker_input: int
+
+    @classmethod
+    def resolve(cls, settings: AppSettings) -> RetrievalLimits:
+        input_k = int(settings.reranker.input_k)
+        depth = settings.retrieval_quality.candidate_depth
+        if depth is None:
+            return cls(
+                int(settings.fusion.dense_top_k),
+                int(settings.fusion.lexical_top_k),
+                input_k,
+                input_k,
+            )
+        return cls(int(depth), int(depth), max(input_k, int(depth)), input_k)
+
+
+@dataclass(frozen=True, slots=True)
 class _CandidatePoolSelection:
     candidates: tuple[HybridCandidate, ...]
     nominated: tuple[HybridCandidate, ...]
@@ -330,7 +353,8 @@ class HybridRerankRetriever:
         if rrk.tie_break != CHUNK_ID_ASC_TIE_BREAK:
             raise HybridRerankRetrievalError(f"unsupported tie_break: {rrk.tie_break}")
 
-        input_k = int(rrk.input_k)
+        limits = RetrievalLimits.resolve(self.settings)
+        input_k = limits.reranker_input
         final_k = int(top_k if top_k is not None else rrk.output_k)
         if final_k < 1:
             raise HybridRerankRetrievalError("top_k must be >= 1")
@@ -348,14 +372,8 @@ class HybridRerankRetriever:
             raise HybridRerankRetrievalError(
                 "section-nomination-24-plus-6-v1 requires reranker.input_k=30"
             )
-        if quality.candidate_depth is None:
-            dense_depth = int(self.settings.fusion.dense_top_k)
-            lexical_depth = int(self.settings.fusion.lexical_top_k)
-            retrieval_output_k = input_k
-        else:
-            dense_depth = int(quality.candidate_depth)
-            lexical_depth = int(quality.candidate_depth)
-            retrieval_output_k = max(input_k, dense_depth)
+        dense_depth, lexical_depth = limits.dense, limits.lexical
+        retrieval_output_k = limits.fused
 
         contextual = bool(quality.contextual_reranking_enabled)
         if contextual:
