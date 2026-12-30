@@ -1589,7 +1589,7 @@ def test_same_snapshot_query_runtime_cache_reuse(
             provider_correlation_id,
             attempt_observer,
         )
-        lexical_ids.append(id(handle.lexical))
+        lexical_ids.append(id(handle._entry.engine.lexical))
         return _canned(
             citations=[_citation()],
             dense_index_id=identity.dense_index_id,
@@ -1645,7 +1645,7 @@ def test_cache_n_to_n1_keeps_inflight_n_and_binds_new_entry(
             attempt_observer,
         )
         if retrieval_question == "inflight-n":
-            seen["n_lexical"] = handle.lexical
+            seen["n_lexical"] = handle._entry.engine.lexical
             seen["n_snapshot"] = handle.binding.snapshot_id
             entered.set()
             assert hold.wait(timeout=10)
@@ -1657,7 +1657,7 @@ def test_cache_n_to_n1_keeps_inflight_n_and_binds_new_entry(
                 context_config_hash=handle.binding.context_config_hash,
                 query=retrieval_question,
             )
-        seen["n1_lexical"] = handle.lexical
+        seen["n1_lexical"] = handle._entry.engine.lexical
         seen["n1_snapshot"] = handle.binding.snapshot_id
         return _canned(
             citations=[_citation(document_id="doc_n1")],
@@ -1747,7 +1747,7 @@ def test_query_runtime_cache_closes_owned_resources_on_shutdown(
             provider_correlation_id,
             attempt_observer,
         )
-        lexical = handle.lexical
+        lexical = handle._entry.engine.lexical
         orig_close = lexical.close
 
         def tracking_close() -> None:

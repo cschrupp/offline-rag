@@ -25,6 +25,7 @@ from offline_rag.lexical.persistence import (
 )
 from offline_rag.lexical.pipeline import make_lexical_analyzer
 from offline_rag.lexical.status import lexical_indexing_status_for_corpus
+from offline_rag.retrieval.checkpoints import checkpoint
 from offline_rag.retrieval.scope import assert_document_scope
 
 
@@ -42,9 +43,11 @@ class LexicalRetriever:
         backend: LexicalIndexBackend | None = None,
         analyzer: TechnicalLexicalAnalyzer | None = None,
         child_resolver: PinnedChildResolver | None = None,
+        allow_legacy_posting: bool = False,
     ) -> None:
         self.settings = settings
         self._resolve_child = child_resolver or resolve_child_chunk
+        self._legacy_resolver = child_resolver if allow_legacy_posting else None
         self._backend = backend
         self._owned_backend = backend is None
         self._analyzer = analyzer
@@ -103,6 +106,7 @@ class LexicalRetriever:
         index_id: str | None = None,
         chunk_set_id: str | None = None,
         document_ids: frozenset[str] | None = None,
+        allow_empty_terms: bool = False,
     ) -> LexicalRetrievalResult:
         if not query or not query.strip():
             raise LexicalRetrievalError("query must be non-empty")
@@ -129,7 +133,7 @@ class LexicalRetriever:
 
         analyzer = self._analyzer or make_lexical_analyzer(self.settings)
         query_terms = analyzer.analyze_query_terms(query.strip())
-        if not query_terms:
+        if not query_terms and not allow_empty_terms:
             raise LexicalRetrievalError("query produced zero analyzed terms")
 
         if self._backend is None:
@@ -138,7 +142,9 @@ class LexicalRetriever:
             self._backend.open(resolved_index_id)
             self._open_index_id = resolved_index_id
 
+        checkpoint("before_lexical_search")
         hits = self._backend.search(query_terms, top_k=k, document_ids=document_ids)
+        checkpoint("after_lexical_search")
         candidates = [
             self._hit_to_candidate(hit, rank=rank) for rank, hit in enumerate(hits, start=1)
         ]
@@ -163,6 +169,13 @@ class LexicalRetriever:
 
     def _hit_to_candidate(self, hit: LexicalSearchHit, *, rank: int) -> LexicalCandidate:
         chunk_artifact_id = hit.chunk_artifact_id
+        if not chunk_artifact_id and self._legacy_resolver is not None:
+            try:
+                chunk_artifact_id = self._legacy_resolver.legacy_lexical_artifact_id(
+                    hit.chunk_id
+                )
+            except ChunkResolutionError as exc:
+                raise LexicalRetrievalError(str(exc)) from exc
         if not chunk_artifact_id:
             raise LexicalRetrievalError(
                 f"search hit missing chunk_artifact_id for {hit.chunk_id}"

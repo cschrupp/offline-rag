@@ -20,6 +20,7 @@ from offline_rag.hybrid.fusion import RankedBranchHit, ReciprocalRankFusion
 from offline_rag.hybrid.status import describe_hybrid_status, hybrid_status_for_corpus
 from offline_rag.ingestion.discovery import validate_corpus_name
 from offline_rag.lexical.retrieve import LexicalRetriever
+from offline_rag.retrieval.checkpoints import checkpoint
 from offline_rag.retrieval.computations import current_retrieval_computations
 from offline_rag.retrieval.scope import assert_document_scope
 
@@ -78,6 +79,61 @@ class HybridRetriever:
             f"  offline-rag index --corpus {corpus_name}\n"
             f"  offline-rag index lexical --corpus {corpus_name}"
         )
+
+    def fuse_branches(
+        self,
+        dense: tuple[DenseCandidate, ...],
+        lexical: tuple[LexicalCandidate, ...],
+        *,
+        limit: int,
+    ) -> list[HybridCandidate]:
+        """Fuse canonical branch outputs in their admitted order."""
+        dense_by_id = {candidate.chunk_id: candidate for candidate in dense}
+        lexical_by_id = {candidate.chunk_id: candidate for candidate in lexical}
+        fused = self._fusion.fuse(
+            dense=[RankedBranchHit(c.chunk_id, c.rank, float(c.score)) for c in dense],
+            lexical=[
+                RankedBranchHit(c.chunk_id, c.rank, float(c.score)) for c in lexical
+            ],
+        )
+        truncated = fused[:limit]
+
+        candidates: list[HybridCandidate] = []
+        for rank, hit in enumerate(truncated, start=1):
+            dense_c = dense_by_id.get(hit.chunk_id)
+            lexical_c = lexical_by_id.get(hit.chunk_id)
+            source = dense_c or lexical_c
+            if source is None:
+                raise HybridRetrievalError(
+                    f"missing canonical candidate for {hit.chunk_id}"
+                )
+            candidates.append(
+                HybridCandidate(
+                    rank=rank,
+                    score=float(hit.rrf_score),
+                    chunk_id=source.chunk_id,
+                    document_id=source.document_id,
+                    parent_chunk_id=source.parent_chunk_id,
+                    previous_chunk_id=source.previous_chunk_id,
+                    next_chunk_id=source.next_chunk_id,
+                    text=source.text,
+                    section_path=list(source.section_path),
+                    page_start=source.page_start,
+                    page_end=source.page_end,
+                    line_start=source.line_start,
+                    line_end=source.line_end,
+                    token_count=source.token_count,
+                    chunk_artifact_id=source.chunk_artifact_id,
+                    fusion=FusionProvenance(
+                        rrf_score=float(hit.rrf_score),
+                        dense_rank=hit.dense_rank,
+                        dense_score=hit.dense_score,
+                        lexical_rank=hit.lexical_rank,
+                        lexical_score=hit.lexical_score,
+                    ),
+                )
+            )
+        return candidates
 
     def retrieve(
         self,
@@ -205,15 +261,6 @@ class HybridRetriever:
             lexical_s = time.perf_counter() - t1
             lexical_ms = int(lexical_s * 1000)
             lexical_candidates = tuple(lexical_result.candidates)
-            lexical_branch_hits = [
-                RankedBranchHit(
-                    chunk_id=candidate.chunk_id,
-                    rank=candidate.rank,
-                    score=float(candidate.score),
-                )
-                for candidate in lexical_result.candidates
-            ]
-            lexical_by_id = {c.chunk_id: c for c in lexical_result.candidates}
             resolved_lexical_index_id = lexical_result.index_id
             lexical_chunk_set = str(lexical_result.metadata.get("chunk_set_id") or "")
         except Exception as exc:
@@ -222,8 +269,6 @@ class HybridRetriever:
             if "zero analyzed terms" in message:
                 lexical_s = time.perf_counter() - t1
                 lexical_ms = int(lexical_s * 1000)
-                lexical_branch_hits = []
-                lexical_by_id = {}
                 if bound:
                     resolved_lexical_index_id = str(lexical_index_id or "")
                     lexical_chunk_set = str(chunk_set_id or "")
@@ -240,15 +285,6 @@ class HybridRetriever:
             else:
                 raise HybridRetrievalError(f"lexical branch failed: {exc}") from exc
 
-        dense_by_id = {c.chunk_id: c for c in dense_result.candidates}
-        dense_branch_hits = [
-            RankedBranchHit(
-                chunk_id=candidate.chunk_id,
-                rank=candidate.rank,
-                score=float(candidate.score),
-            )
-            for candidate in dense_result.candidates
-        ]
         # Fail closed before fusion if either branch escaped scope.
         assert_document_scope(
             dense_result.candidates,
@@ -257,7 +293,7 @@ class HybridRetriever:
             stage="hybrid-dense-branch",
         )
         assert_document_scope(
-            list(lexical_by_id.values()),
+            lexical_candidates,
             document_ids,
             error_cls=HybridRetrievalError,
             stage="hybrid-lexical-branch",
@@ -274,47 +310,14 @@ class HybridRetriever:
                 f"{dense_chunk_set} != {lexical_chunk_set}"
             )
 
+        checkpoint("before_hybrid_fusion")
         t2 = time.perf_counter()
-        fused = self._fusion.fuse(dense=dense_branch_hits, lexical=lexical_branch_hits)
+        candidates = self.fuse_branches(
+            tuple(dense_result.candidates), lexical_candidates, limit=final_k
+        )
         fusion_s = time.perf_counter() - t2
         fusion_ms = int(fusion_s * 1000)
-        truncated = fused[:final_k]
-
-        candidates: list[HybridCandidate] = []
-        for rank, hit in enumerate(truncated, start=1):
-            dense_c = dense_by_id.get(hit.chunk_id)
-            lexical_c = lexical_by_id.get(hit.chunk_id)
-            source = dense_c or lexical_c
-            if source is None:
-                raise HybridRetrievalError(
-                    f"missing canonical candidate for {hit.chunk_id}"
-                )
-            candidates.append(
-                HybridCandidate(
-                    rank=rank,
-                    score=float(hit.rrf_score),
-                    chunk_id=source.chunk_id,
-                    document_id=source.document_id,
-                    parent_chunk_id=source.parent_chunk_id,
-                    previous_chunk_id=source.previous_chunk_id,
-                    next_chunk_id=source.next_chunk_id,
-                    text=source.text,
-                    section_path=list(source.section_path),
-                    page_start=source.page_start,
-                    page_end=source.page_end,
-                    line_start=source.line_start,
-                    line_end=source.line_end,
-                    token_count=source.token_count,
-                    chunk_artifact_id=source.chunk_artifact_id,
-                    fusion=FusionProvenance(
-                        rrf_score=float(hit.rrf_score),
-                        dense_rank=hit.dense_rank,
-                        dense_score=hit.dense_score,
-                        lexical_rank=hit.lexical_rank,
-                        lexical_score=hit.lexical_score,
-                    ),
-                )
-            )
+        checkpoint("after_hybrid_fusion")
         assert_document_scope(
             candidates,
             document_ids,
@@ -362,10 +365,18 @@ class HybridRetriever:
                 "hybrid_candidates",
                 inputs={
                     "query": result.query,
-                    "document_ids": sorted(document_ids) if document_ids is not None else None,
-                    "dense_candidates": [item.model_dump(mode="json") for item in dense_result.candidates],
-                    "lexical_candidates": [item.model_dump(mode="json") for item in lexical_candidates],
-                    "fused_candidates": [item.model_dump(mode="json") for item in candidates],
+                    "document_ids": sorted(document_ids)
+                    if document_ids is not None
+                    else None,
+                    "dense_candidates": [
+                        item.model_dump(mode="json") for item in dense_result.candidates
+                    ],
+                    "lexical_candidates": [
+                        item.model_dump(mode="json") for item in lexical_candidates
+                    ],
+                    "fused_candidates": [
+                        item.model_dump(mode="json") for item in candidates
+                    ],
                 },
                 profile={
                     "dense_index_id": result.dense_index_id,

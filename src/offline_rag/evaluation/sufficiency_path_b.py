@@ -327,7 +327,9 @@ def run_path_b_measure_once(
             from offline_rag.app.retrieval_engine import open_diagnostic_retrieval
 
             active = diagnostics.enter_context(
-                open_diagnostic_retrieval(settings, corpus_name, "hybrid-rerank-context")
+                open_diagnostic_retrieval(
+                    settings, corpus_name, "hybrid-rerank-context"
+                )
             )
         else:
             active = assembler

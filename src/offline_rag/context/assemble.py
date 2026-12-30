@@ -42,6 +42,7 @@ from offline_rag.rerank.retrieve import (
     HybridRerankRetrievalError,
     HybridRerankRetriever,
 )
+from offline_rag.retrieval.checkpoints import checkpoint as diagnostic_checkpoint
 
 
 class HybridRerankContextError(RuntimeError):
@@ -206,6 +207,7 @@ class HybridRerankContextAssembler:
             raise HybridRerankContextError(str(exc)) from exc
         hybrid_ms = int((time.perf_counter() - hybrid_t0) * 1000)
 
+        diagnostic_checkpoint("before_assembly")
         expand_t0 = time.perf_counter()
         store = self._structure(name)
         expander = ContextExpander(store=store, counter=counter, context=ctx)
@@ -290,6 +292,7 @@ class HybridRerankContextAssembler:
             raise ContextExpansionFailed(upstream, hybrid_ms) from exc
         if checkpoint is not None:
             checkpoint("after_context_expansion")
+        diagnostic_checkpoint("after_assembly")
         if document_ids is not None:
             for unit in expanded.evidence_units:
                 if str(unit.document_id) not in document_ids:

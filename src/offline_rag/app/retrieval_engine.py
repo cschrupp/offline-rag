@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass, field, replace
 from functools import cached_property
 from pathlib import Path
 from typing import Any, Literal
@@ -20,7 +20,12 @@ from offline_rag.context.store import (
     load_structure_store_for_chunk_manifest,
     load_verified_structure_manifests,
 )
-from offline_rag.core.ids import dense_collection_name, dense_index_id, lexical_index_id
+from offline_rag.core.ids import (
+    canonical_config_hash,
+    dense_collection_name,
+    dense_index_id,
+    lexical_index_id,
+)
 from offline_rag.dense.config_hash import (
     build_embedding_config_hash,
     build_index_config_hash,
@@ -32,7 +37,17 @@ from offline_rag.dense.persistence import (
 )
 from offline_rag.dense.qdrant_local import QdrantLocalBackend
 from offline_rag.dense.resolver import ChunkResolutionError, PinnedChildResolver
-from offline_rag.dense.retrieve import DenseRetriever
+from offline_rag.dense.retrieve import (
+    BACKEND_ORDER_TIE_POLICY,
+    CHUNK_ID_TIE_POLICY,
+    DenseRetriever,
+    DenseTiePolicy,
+)
+from offline_rag.domain.indexing import (
+    DenseCandidate,
+    HybridCandidate,
+    LexicalCandidate,
+)
 from offline_rag.hybrid.retrieve import HybridRetriever, RetrievalObservationFn
 from offline_rag.hybrid.terminology import TerminologyAcquisitionIndex
 from offline_rag.ingestion.discovery import validate_corpus_name
@@ -45,6 +60,8 @@ from offline_rag.lexical.persistence import (
 )
 from offline_rag.lexical.retrieve import LexicalRetriever
 from offline_rag.rerank.retrieve import HybridRerankRetriever
+from offline_rag.retrieval.checkpoints import checkpoint as stage_checkpoint
+from offline_rag.retrieval.checkpoints import retrieval_checkpoints
 from offline_rag.retrieval.computations import (
     RetrievalComputations,
     use_retrieval_computations,
@@ -72,46 +89,88 @@ class RetrievalEngine:
         store: ChunkStructureStore | None = None,
         terminology: TerminologyAcquisitionIndex | None = None,
         child_resolver: PinnedChildResolver | None = None,
+        dense_tie_policy: DenseTiePolicy = CHUNK_ID_TIE_POLICY,
     ) -> None:
-        self.settings = settings.model_copy(deep=True)
+        self._settings = settings.model_copy(deep=True)
         self._embedder = embedder
         self._qdrant = qdrant
         self._scorer = reranker
         self._store = store
         self._terminology = terminology
         self._child_resolver = child_resolver
+        self._dense_tie_policy = dense_tie_policy
         self._closed = False
+
+    @property
+    def settings(self) -> AppSettings:
+        """Expose a copy of the configuration admitted for this engine."""
+        return self._settings.model_copy(deep=True)
 
     @cached_property
     def dense(self) -> DenseRetriever:
         options = (
             {"child_resolver": self._child_resolver} if self._child_resolver else {}
         )
+        if self._dense_tie_policy != CHUNK_ID_TIE_POLICY:
+            options["tie_policy"] = self._dense_tie_policy
         return DenseRetriever(
-            self.settings, embedder=self._embedder, backend=self._qdrant, **options
+            self._settings, embedder=self._embedder, backend=self._qdrant, **options
         )
 
     @cached_property
     def lexical(self) -> LexicalRetriever:
-        return LexicalRetriever(self.settings, child_resolver=self._child_resolver)
+        return LexicalRetriever(
+            self._settings,
+            child_resolver=self._child_resolver,
+            allow_legacy_posting=self._dense_tie_policy == BACKEND_ORDER_TIE_POLICY,
+        )
 
     @cached_property
     def _hybrid(self) -> HybridRetriever:
-        return HybridRetriever(self.settings, dense=self.dense, lexical=self.lexical)
+        return HybridRetriever(self._settings, dense=self.dense, lexical=self.lexical)
 
     @cached_property
     def _rerank(self) -> HybridRerankRetriever:
         return HybridRerankRetriever(
-            self.settings, hybrid=self._hybrid, reranker=self._scorer
+            self._settings, hybrid=self._hybrid, reranker=self._scorer
         )
 
     @cached_property
     def assembler(self) -> HybridRerankContextAssembler:
         return HybridRerankContextAssembler(
-            self.settings,
+            self._settings,
             retriever=self._rerank,
             store=self._store,
             terminology_index=self._terminology,
+        )
+
+    def require_open(self) -> None:
+        if self._closed:
+            raise RetrievalAdmissionError("retrieval session is closed")
+
+    def _fuse_admitted(
+        self,
+        dense: tuple[DenseCandidate, ...],
+        lexical: tuple[LexicalCandidate, ...],
+        *,
+        limit: int,
+    ) -> list[HybridCandidate]:
+        self.require_open()
+        if (
+            self._settings.fusion.method != "rrf"
+            or self._settings.fusion.contract_version != "rrf-v1"
+        ):
+            raise RetrievalAdmissionError("unsupported retained fusion contract")
+        return self._hybrid.fuse_branches(dense, lexical, limit=limit)
+
+    def _score_admitted(
+        self, *, query: str, candidates: tuple[HybridCandidate, ...], limit: int
+    ):
+        self.require_open()
+        if not self._settings.reranker.enabled:
+            raise RetrievalAdmissionError("reranker is disabled")
+        return self._rerank.score_retained(
+            query=query, candidates=candidates, limit=limit
         )
 
     def close(self) -> None:
@@ -133,8 +192,7 @@ class RetrievalEngine:
         **options: Any,
     ):
         """Dispatch a bound operation to the shared stages."""
-        if self._closed:
-            raise RetrievalAdmissionError("retrieval session is closed")
+        self.require_open()
         if observe_candidates is not None:
             if mode in {"dense", "lexical"} or "capture_retrieval" in options:
                 raise RetrievalAdmissionError(
@@ -155,6 +213,7 @@ class RetrievalEngine:
                 inputs={"query": query, "search_query": options.get("search_query")},
                 profile={
                     "mode": mode,
+                    "dense_tie_policy": self._dense_tie_policy,
                     "artifacts": {
                         name: options[name]
                         for name in (
@@ -173,7 +232,7 @@ class RetrievalEngine:
                         if options.get("document_ids") is not None
                         else None
                     ),
-                    "settings": self.settings.model_dump(
+                    "settings": self._settings.model_dump(
                         mode="json",
                         include={
                             "dense",
@@ -184,7 +243,7 @@ class RetrievalEngine:
                             "retrieval_quality",
                         },
                     ),
-                    "tokenizer": self.settings.chunking.tokenizer.model_dump(
+                    "tokenizer": self._settings.chunking.tokenizer.model_dump(
                         mode="json"
                     ),
                 },
@@ -222,41 +281,92 @@ class DiagnosticBinding:
     lexical_id: str | None
 
 
+@dataclass(frozen=True)
+class ImmutableArtifactSelection:
+    corpus_id: str
+    chunk_set_id: str
+    dense_id: str | None = None
+    lexical_id: str | None = None
+
+
+def _artifact_filename(value: str) -> str:
+    if (
+        not value
+        or not value.isascii()
+        or not all(character.isalnum() or character in "_-" for character in value)
+    ):
+        raise RetrievalAdmissionError("invalid immutable artifact identity")
+    return f"{value}.json"
+
+
 def _pin_artifacts(
     settings: AppSettings,
     corpus_name: str,
     mode: RetrievalMode,
     registry: ProductPublicationRegistry,
+    selection: ImmutableArtifactSelection | None,
 ) -> tuple[DiagnosticBinding, PinnedChildResolver]:
     name = validate_corpus_name(corpus_name)
     root = settings.paths.corpora
-    corpus = load_corpus_state(corpus_state_path(root, name))
-    chunk = load_chunk_state(chunk_state_path(root, name))
-    manifest_name = Path(chunk.current_chunk_manifest).name
+    needs_dense = mode != "lexical"
+    needs_lexical = mode != "dense"
+    index_hash = build_index_config_hash(settings) if needs_dense else None
+    lexical_hash = build_lexical_config_hash(settings) if needs_lexical else None
+    if selection is None:
+        corpus = load_corpus_state(corpus_state_path(root, name))
+        chunk = load_chunk_state(chunk_state_path(root, name))
+        if (
+            corpus.corpus_name != name
+            or chunk.corpus_name != name
+            or chunk.source_corpus_id != corpus.current_corpus_id
+            or Path(chunk.current_chunk_manifest).name
+            != _artifact_filename(chunk.current_chunk_set_id)
+        ):
+            raise RetrievalAdmissionError("current corpus and chunk pointers disagree")
+        identity = (corpus.current_corpus_id, chunk.current_chunk_set_id)
+        dense_id = lexical_id = None
+        if needs_dense:
+            state = load_index_state(index_state_path(root, name))
+            if (
+                state.corpus_name != name
+                or (state.source_corpus_id, state.source_chunk_set_id) != identity
+                or state.index_config_hash != index_hash
+                or Path(state.current_index_manifest).name
+                != _artifact_filename(state.current_index_id)
+            ):
+                raise RetrievalAdmissionError("current dense selector is stale")
+            dense_id = state.current_index_id
+        if needs_lexical:
+            state = load_lexical_index_state(lexical_index_state_path(root, name))
+            if (
+                state.corpus_name != name
+                or (state.source_corpus_id, state.source_chunk_set_id) != identity
+                or state.lexical_config_hash != lexical_hash
+                or Path(state.current_lexical_index_manifest).name
+                != _artifact_filename(state.current_lexical_index_id)
+            ):
+                raise RetrievalAdmissionError("current lexical selector is stale")
+            lexical_id = state.current_lexical_index_id
+        selection = ImmutableArtifactSelection(*identity, dense_id, lexical_id)
+    stage_checkpoint("before_diagnostic_manifests")
+    manifest_name = _artifact_filename(selection.chunk_set_id)
     manifest, sources = load_verified_structure_manifests(settings, manifest_name)
     identity = (manifest.corpus_id, manifest.chunk_set_id)
-    if (
-        corpus.corpus_name != name
-        or chunk.corpus_name != name
-        or identity != (corpus.current_corpus_id, chunk.current_chunk_set_id)
-        or chunk.source_corpus_id != manifest.corpus_id
-        or chunk.chunk_config_hash != manifest.chunk_config_hash
+    if identity != (selection.corpus_id, selection.chunk_set_id):
+        raise RetrievalAdmissionError("selected corpus and chunk manifests disagree")
+    if needs_dense != (selection.dense_id is not None) or needs_lexical != (
+        selection.lexical_id is not None
     ):
-        raise RetrievalAdmissionError("current corpus and chunk pointers disagree")
+        raise RetrievalAdmissionError("selected indexes differ from the requested mode")
 
     dense_id = collection = lexical_id = None
-    if mode != "lexical":
-        state = load_index_state(index_state_path(root, name))
-        index_hash = build_index_config_hash(settings)
+    if selection.dense_id is not None:
         index = load_index_manifest(
-            settings.paths.index_manifests / Path(state.current_index_manifest).name
+            settings.paths.index_manifests / _artifact_filename(selection.dense_id)
         )
         if (
-            state.corpus_name != name
-            or (state.source_corpus_id, state.source_chunk_set_id) != identity
-            or (index.corpus_id, index.chunk_set_id) != identity
-            or index.index_id != state.current_index_id
-            or index.index_config_hash != state.index_config_hash
+            (index.corpus_id, index.chunk_set_id) != identity
+            or index.index_id != selection.dense_id
             or index.index_config_hash != index_hash
             or index.embedding_config_hash != build_embedding_config_hash(settings)
             or index.index_id
@@ -270,22 +380,19 @@ def _pin_artifacts(
             raise RetrievalAdmissionError(
                 "dense index is stale or its binding is invalid"
             )
+        stage_checkpoint("before_dense_backing_validation")
         registry.verify_dense_backing(index)
+        stage_checkpoint("after_dense_backing_validation")
         dense_id, collection = index.index_id, index.collection_name
 
-    if mode != "dense":
-        state = load_lexical_index_state(lexical_index_state_path(root, name))
-        lexical_hash = build_lexical_config_hash(settings)
+    if selection.lexical_id is not None:
         index = load_lexical_index_manifest(
             settings.paths.lexical_index_manifests
-            / Path(state.current_lexical_index_manifest).name
+            / _artifact_filename(selection.lexical_id)
         )
         if (
-            state.corpus_name != name
-            or (state.source_corpus_id, state.source_chunk_set_id) != identity
-            or (index.corpus_id, index.chunk_set_id) != identity
-            or index.lexical_index_id != state.current_lexical_index_id
-            or index.lexical_config_hash != state.lexical_config_hash
+            (index.corpus_id, index.chunk_set_id) != identity
+            or index.lexical_index_id != selection.lexical_id
             or index.lexical_config_hash != lexical_hash
             or index.lexical_index_id
             != lexical_index_id(
@@ -297,7 +404,9 @@ def _pin_artifacts(
             raise RetrievalAdmissionError(
                 "lexical index is stale or its binding is invalid"
             )
+        stage_checkpoint("before_lexical_backing_validation")
         registry.verify_lexical_backing(index)
+        stage_checkpoint("after_lexical_backing_validation")
         lexical_id = index.lexical_index_id
 
     binding = DiagnosticBinding(
@@ -312,6 +421,26 @@ def _pin_artifacts(
     return binding, PinnedChildResolver.from_manifest(settings.paths.chunks, manifest)
 
 
+@dataclass(frozen=True, slots=True)
+class CandidateReceipt:
+    """Immutable ordered bytes issued by one admitted diagnostic operation."""
+
+    stage: Literal["dense", "lexical", "hybrid"]
+    query: str
+    identity: str
+    _encoded: tuple[bytes, ...]
+
+    def candidates(
+        self,
+    ) -> tuple[DenseCandidate | LexicalCandidate | HybridCandidate, ...]:
+        model = {
+            "dense": DenseCandidate,
+            "lexical": LexicalCandidate,
+            "hybrid": HybridCandidate,
+        }[self.stage]
+        return tuple(model.model_validate_json(item) for item in self._encoded)
+
+
 @dataclass(frozen=True)
 class DiagnosticRetrieval:
     """An admitted partial artifact operation. It has no answer entry point."""
@@ -319,6 +448,13 @@ class DiagnosticRetrieval:
     _engine: RetrievalEngine
     mode: RetrievalMode
     binding: DiagnosticBinding
+    _issued: dict[str, CandidateReceipt] = field(
+        default_factory=dict, init=False, repr=False
+    )
+
+    @property
+    def settings(self) -> AppSettings:
+        return self._engine.settings
 
     def retrieve(
         self,
@@ -330,6 +466,7 @@ class DiagnosticRetrieval:
         checkpoint: Callable[[str], None] | None = None,
         observe_candidates: RetrievalObservationFn | None = None,
         computations: RetrievalComputations | None = None,
+        _allow_empty_terms: bool = False,
     ):
         binding = self.binding
         if corpus_name is not None and corpus_name != binding.corpus_name:
@@ -340,10 +477,19 @@ class DiagnosticRetrieval:
         scope = frozenset(names) if document_ids is None else frozenset(document_ids)
         if not scope or not scope <= names.keys():
             raise RetrievalAdmissionError("query scope differs from diagnostic binding")
+        # The historical full-corpus branch contract used unfiltered backend
+        # queries. The pinned child resolver and result checks still enforce scope.
+        backend_scope = (
+            None
+            if document_ids is None
+            and self._engine._dense_tie_policy == BACKEND_ORDER_TIE_POLICY
+            and self.mode in ("dense", "lexical")
+            else scope
+        )
         options: dict[str, Any] = {
             "corpus_name": binding.corpus_name,
             "chunk_set_id": binding.chunk_set_id,
-            "document_ids": scope,
+            "document_ids": backend_scope,
         }
         if self.mode == "dense":
             options.update(
@@ -351,6 +497,8 @@ class DiagnosticRetrieval:
             )
         elif self.mode == "lexical":
             options["index_id"] = binding.lexical_id
+            if _allow_empty_terms:
+                options["allow_empty_terms"] = True
         else:
             options.update(
                 dense_index_id=binding.dense_id,
@@ -373,16 +521,151 @@ class DiagnosticRetrieval:
             options["top_k"] = top_k
         if checkpoint is not None:
             checkpoint("before_diagnostic_retrieval")
-        result = self._engine.execute(
-            self.mode,
-            query=query,
-            observe_candidates=observe_candidates,
-            computations=computations,
-            **options,
-        )
+        with retrieval_checkpoints(checkpoint):
+            result = self._engine.execute(
+                self.mode,
+                query=query,
+                observe_candidates=observe_candidates,
+                computations=computations,
+                **options,
+            )
+        if self.mode in ("dense", "lexical") and any(
+            candidate.document_id not in scope for candidate in result.candidates
+        ):
+            raise RetrievalAdmissionError("branch result exceeds admitted source scope")
         if checkpoint is not None:
             checkpoint("after_diagnostic_retrieval")
         return result
+
+    def _issue(self, stage, query, candidates, depth) -> CandidateReceipt:
+        scope = dict(self.binding.sources)
+        ids = set()
+        if len(candidates) > depth:
+            raise RetrievalAdmissionError("candidate result exceeds admitted depth")
+        for rank, child in enumerate(candidates, 1):
+            if (
+                child.rank != rank
+                or child.chunk_id in ids
+                or child.document_id not in scope
+            ):
+                raise RetrievalAdmissionError(
+                    "candidate result violates admitted ordering or scope"
+                )
+            ids.add(child.chunk_id)
+        encoded = tuple(child.model_dump_json().encode() for child in candidates)
+        identity = canonical_config_hash(
+            {
+                "contract": "retained-retrieval-population-v1",
+                "binding": asdict(self.binding),
+                "stage": stage,
+                "query": query,
+                "depth": depth,
+                "dense_tie_policy": self._engine._dense_tie_policy,
+                "inputs": [item.decode() for item in encoded],
+                "parents": (
+                    [self._issued[key].identity for key in ("dense", "lexical")]
+                    if stage == "hybrid"
+                    else []
+                ),
+                "dense_encoding": self.settings.dense.query_text.contract_version,
+                "fusion": self.settings.fusion.model_dump(mode="json")
+                if stage == "hybrid"
+                else None,
+            }
+        )
+        receipt = CandidateReceipt(stage, query, identity, encoded)
+        self._issued[stage] = receipt
+        return receipt
+
+    def retain_branch(
+        self,
+        stage: Literal["dense", "lexical"],
+        *,
+        query: str,
+        depth: int,
+        checkpoint: Callable[[str], None] | None = None,
+    ) -> CandidateReceipt:
+        """Acquire a canonical branch for the current retained-pool operation."""
+        if self.mode != "hybrid-rerank" or stage not in ("dense", "lexical"):
+            raise RetrievalAdmissionError(
+                "retained branches require an admitted reranking operation"
+            )
+        if self._issued and (
+            stage in self._issued
+            or any(receipt.query != query for receipt in self._issued.values())
+        ):
+            self._issued.clear()
+        result = replace(self, mode=stage).retrieve(
+            query=query,
+            top_k=depth,
+            checkpoint=checkpoint,
+            _allow_empty_terms=(stage == "lexical"),
+        )
+        expected_index = (
+            self.binding.dense_id if stage == "dense" else self.binding.lexical_id
+        )
+        if (
+            result.index_id != expected_index
+            or result.query != query.strip()
+            or result.metadata.get("chunk_set_id") != self.binding.chunk_set_id
+        ):
+            raise RetrievalAdmissionError(
+                "branch result differs from admitted artifacts"
+            )
+        return self._issue(stage, query, result.candidates, depth)
+
+    def _accept(self, stage: str, receipt: CandidateReceipt):
+        self._engine.require_open()
+        if self._issued.get(stage) is not receipt:
+            raise RetrievalAdmissionError(
+                "candidate receipt is foreign, stale or incompatible"
+            )
+        return receipt.candidates()
+
+    def fuse_retained(
+        self,
+        dense: CandidateReceipt,
+        lexical: CandidateReceipt,
+        *,
+        depth: int,
+        checkpoint: Callable[[str], None] | None = None,
+    ) -> CandidateReceipt:
+        if self.mode != "hybrid-rerank" or not 1 <= depth <= 1000:
+            raise RetrievalAdmissionError("invalid retained fusion operation")
+        if dense.query != lexical.query:
+            raise RetrievalAdmissionError("retained branches concern different queries")
+        dense_children = self._accept("dense", dense)
+        lexical_children = self._accept("lexical", lexical)
+        if checkpoint is not None:
+            checkpoint("before_retained_fusion")
+        fused = self._engine._fuse_admitted(
+            dense_children, lexical_children, limit=depth
+        )
+        if checkpoint is not None:
+            checkpoint("after_retained_fusion")
+        return self._issue("hybrid", dense.query, fused, depth)
+
+    def rerank_retained(
+        self,
+        fused: CandidateReceipt,
+        *,
+        depth: int,
+        checkpoint: Callable[[str], None] | None = None,
+    ) -> list[tuple[HybridCandidate, float]]:
+        candidates = self._accept("hybrid", fused)
+        config = self._engine.settings.reranker
+        if not 1 <= depth <= config.input_k or len(candidates) > config.input_k:
+            raise RetrievalAdmissionError(
+                "retained pool exceeds the admitted scoring limit"
+            )
+        if checkpoint is not None:
+            checkpoint("before_retained_reranking")
+        scores = self._engine._score_admitted(
+            query=fused.query, candidates=candidates, limit=depth
+        )
+        if checkpoint is not None:
+            checkpoint("after_retained_reranking")
+        return scores
 
     def assemble(self, *, query: str, corpus_name: str):
         """Context evaluator adapter for the admitted context mode."""
@@ -399,6 +682,10 @@ def open_diagnostic_retrieval(
     *,
     qdrant: QdrantLocalBackend | None = None,
     embedder=None,
+    reranker=None,
+    selection: ImmutableArtifactSelection | None = None,
+    dense_tie_policy: DenseTiePolicy = CHUNK_ID_TIE_POLICY,
+    admission_checkpoint: Callable[[str], None] | None = None,
 ) -> Iterator[DiagnosticRetrieval]:
     """Resolve current selectors once. Never publish or mutate artifact identities."""
     if mode not in {
@@ -418,6 +705,18 @@ def open_diagnostic_retrieval(
         raise RetrievalAdmissionError(
             "embedder differs from the selected query contract"
         )
+    if embedder is not None and mode != "lexical":
+        expected = settings.indexing.embedding
+        for attribute, expected_value in (
+            ("model_id", expected.model_id),
+            ("model_revision", expected.revision),
+            ("dimension", expected.dimension),
+            ("normalize", expected.normalize),
+        ):
+            if getattr(embedder, attribute, expected_value) != expected_value:
+                raise RetrievalAdmissionError(
+                    "embedder differs from the selected index representation"
+                )
     quality = settings.retrieval_quality
     if mode == "hybrid-rerank-context" and (
         quality.complementary_evidence_enabled or quality.terminology_evidence_enabled
@@ -429,36 +728,45 @@ def open_diagnostic_retrieval(
     owned_qdrant = qdrant is None
     engine = None
     try:
-        try:
-            if mode != "lexical" and qdrant is None:
-                if not settings.paths.qdrant_storage.is_dir():
-                    raise RetrievalAdmissionError("dense backing directory is missing")
-                qdrant = QdrantLocalBackend(settings.paths.qdrant_storage)
-            registry = ProductPublicationRegistry(settings, qdrant=qdrant)
-            binding, resolver = _pin_artifacts(settings, corpus_name, mode, registry)
-            store = (
-                load_structure_store_for_chunk_manifest(
-                    settings, binding.chunk_manifest_name
+        with retrieval_checkpoints(admission_checkpoint):
+            stage_checkpoint("before_diagnostic_admission")
+            try:
+                if mode != "lexical" and qdrant is None:
+                    if not settings.paths.qdrant_storage.is_dir():
+                        raise RetrievalAdmissionError(
+                            "dense backing directory is missing"
+                        )
+                    qdrant = QdrantLocalBackend(settings.paths.qdrant_storage)
+                registry = ProductPublicationRegistry(settings, qdrant=qdrant)
+                binding, resolver = _pin_artifacts(
+                    settings, corpus_name, mode, registry, selection
                 )
-                if mode == "hybrid-rerank-context"
-                else None
-            )
-        except (
-            AppError,
-            ChunkResolutionError,
-            ContextStructureError,
-            OSError,
-            ValueError,
-        ) as exc:
-            raise RetrievalAdmissionError(
-                f"diagnostic prerequisites unavailable: {exc}"
-            ) from exc
+                store = (
+                    load_structure_store_for_chunk_manifest(
+                        settings, binding.chunk_manifest_name
+                    )
+                    if mode == "hybrid-rerank-context"
+                    else None
+                )
+            except (
+                AppError,
+                ChunkResolutionError,
+                ContextStructureError,
+                OSError,
+                ValueError,
+            ) as exc:
+                raise RetrievalAdmissionError(
+                    f"diagnostic prerequisites unavailable: {exc}"
+                ) from exc
+            stage_checkpoint("after_diagnostic_admission")
         engine = RetrievalEngine(
             settings,
             qdrant=qdrant,
             embedder=embedder,
             store=store,
             child_resolver=resolver,
+            reranker=reranker,
+            dense_tie_policy=dense_tie_policy,
         )
         yield DiagnosticRetrieval(engine, mode, binding)
     finally:

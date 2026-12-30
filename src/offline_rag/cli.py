@@ -1155,7 +1155,9 @@ def cmd_retrieve_hybrid_rerank(args: argparse.Namespace) -> int:
     log_event(logger, 20, "hybrid-rerank retrieve started", event="retrieve.hybrid_rerank.start")
 
     try:
-        with open_diagnostic_retrieval(settings, args.corpus, "hybrid-rerank") as retrieval:
+        with open_diagnostic_retrieval(
+            settings, args.corpus, "hybrid-rerank"
+        ) as retrieval:
             result = retrieval.retrieve(query=args.query, top_k=args.top_k)
     except (RetrievalAdmissionError, HybridRerankRetrievalError) as exc:
         print(f"retrieve hybrid-rerank: {exc}", file=sys.stderr)
@@ -1211,7 +1213,9 @@ def cmd_retrieve_hybrid_rerank_context(args: argparse.Namespace) -> int:
     )
 
     try:
-        with open_diagnostic_retrieval(settings, args.corpus, "hybrid-rerank-context") as retrieval:
+        with open_diagnostic_retrieval(
+            settings, args.corpus, "hybrid-rerank-context"
+        ) as retrieval:
             result = retrieval.retrieve(query=args.query)
     except (RetrievalAdmissionError, HybridRerankContextError) as exc:
         print(f"retrieve hybrid-rerank-context: {exc}", file=sys.stderr)
@@ -1421,6 +1425,7 @@ def cmd_eval_query(args: argparse.Namespace) -> int:
         binding = build_snapshot_query_binding(settings, snapshot)
         handle = runtime.query_runtimes.acquire(binding)
         try:
+
             def answer(query: str):
                 operation = runtime.operations.admit_query()
                 try:
@@ -1702,7 +1707,9 @@ def cmd_eval_retrieve(args: argparse.Namespace) -> int:
             if dataset.meta.chunk_set_id != binding.chunk_set_id or (
                 dataset.meta.corpus_id and dataset.meta.corpus_id != binding.corpus_id
             ):
-                raise EvaluationError("dataset differs from the admitted diagnostic artifacts")
+                raise EvaluationError(
+                    "dataset differs from the admitted diagnostic artifacts"
+                )
             common = {
                 "corpus_name": args.corpus,
                 "output_path": Path(args.output) if args.output else None,
@@ -1712,7 +1719,9 @@ def cmd_eval_retrieve(args: argparse.Namespace) -> int:
                 report = evaluator.evaluate(Path(args.dataset), **common)
             else:
                 evaluator = evaluators[method](settings, retriever=retrieval)
-                report = evaluator.evaluate(Path(args.dataset), top_k=int(args.top_k), **common)
+                report = evaluator.evaluate(
+                    Path(args.dataset), top_k=int(args.top_k), **common
+                )
     except (
         RetrievalAdmissionError,
         EvaluationError,

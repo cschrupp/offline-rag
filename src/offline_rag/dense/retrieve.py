@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import time
 from pathlib import Path
+from typing import Literal
 
 from offline_rag.chunking.persistence import chunk_state_path, load_chunk_state
 from offline_rag.config.models import AppSettings
-from offline_rag.core.ids import dense_point_uuid
+from offline_rag.core.ids import canonical_config_hash, dense_point_uuid
 from offline_rag.dense.backend import DenseIndexBackend, DenseSearchHit
 from offline_rag.dense.config_hash import (
     build_dense_retrieval_config_hash,
@@ -30,12 +31,19 @@ from offline_rag.dense.status import indexing_status_for_corpus
 from offline_rag.domain.indexing import DenseCandidate, DenseRetrievalResult
 from offline_rag.ingestion.discovery import validate_corpus_name
 from offline_rag.ingestion.persistence import corpus_state_path, load_corpus_state
+from offline_rag.retrieval.checkpoints import checkpoint
 from offline_rag.retrieval.computations import current_retrieval_computations
 from offline_rag.retrieval.scope import assert_document_scope
 
+CHUNK_ID_TIE_POLICY = "score-desc-chunk-id-v1"
+BACKEND_ORDER_TIE_POLICY = "backend-order-v1"
+DenseTiePolicy = Literal["score-desc-chunk-id-v1", "backend-order-v1"]
+
 
 class DenseRetrievalError(RuntimeError):
-    pass
+    def __init__(self, message: str, *, stage: str | None = None) -> None:
+        super().__init__(message)
+        self.stage = stage
 
 
 class DenseRetriever:
@@ -48,8 +56,12 @@ class DenseRetriever:
         embedder: Embedder | None = None,
         backend: DenseIndexBackend | None = None,
         child_resolver: PinnedChildResolver | None = None,
+        tie_policy: DenseTiePolicy = CHUNK_ID_TIE_POLICY,
     ) -> None:
         self.settings = settings
+        if tie_policy not in (CHUNK_ID_TIE_POLICY, BACKEND_ORDER_TIE_POLICY):
+            raise DenseRetrievalError("unsupported dense ordering policy")
+        self._tie_policy = tie_policy
         self._resolve_child = child_resolver or resolve_child_chunk
         self._embedder = embedder
         self._owned_embedder = embedder is None
@@ -160,11 +172,18 @@ class DenseRetriever:
             )
 
         if self._backend is None:
-            self._backend = QdrantLocalBackend(self.settings.paths.qdrant_storage)
+            try:
+                self._backend = QdrantLocalBackend(self.settings.paths.qdrant_storage)
+            except Exception as exc:
+                raise DenseRetrievalError(
+                    "dense storage could not be opened", stage="vector_search"
+                ) from exc
 
         # Live dense execution boundary: preserve DenseRetrievalError stage for
         # raw embedder/backend faults while keeping original exception as cause.
         embed_started = time.perf_counter()
+        checkpoint("before_query_embedding")
+        stage = "query_embedding"
         try:
             effective_query = query.strip()
             if (
@@ -174,7 +193,9 @@ class DenseRetriever:
                 query_vector = request_query_vectors[effective_query]
             else:
                 if self._embedder is None:
+                    stage = "embedding_runtime_initialization"
                     self._embedder = make_embedder(self.settings)
+                    stage = "query_embedding"
                 embedder = self._embedder
                 computations = current_retrieval_computations()
                 describe_query = getattr(embedder, "describe_query_computation", None)
@@ -183,15 +204,28 @@ class DenseRetriever:
                 else:
                     inputs, profile = (
                         describe_query(effective_query)
-                        if callable(describe_query) else (None, None)
+                        if callable(describe_query)
+                        else (None, None)
                     )
                     query_vector = computations.compute(
-                        "query_embedding", embedder, inputs=inputs, profile=profile,
+                        "query_embedding",
+                        embedder,
+                        inputs=inputs,
+                        profile=profile,
                         work=lambda: embedder.embed_query(effective_query),
                     )
                 if request_query_vectors is not None:
                     request_query_vectors[effective_query] = query_vector
             embed_ms = int((time.perf_counter() - embed_started) * 1000)
+        except DenseRetrievalError:
+            raise
+        except Exception as exc:
+            raise DenseRetrievalError(
+                "dense query execution failed", stage=stage
+            ) from exc
+        checkpoint("after_query_embedding")
+        checkpoint("before_vector_search")
+        try:
             search_started = time.perf_counter()
             hits = self._backend.search(
                 resolved_collection_name,
@@ -203,21 +237,36 @@ class DenseRetriever:
         except DenseRetrievalError:
             raise
         except Exception as exc:
-            raise DenseRetrievalError("dense query execution failed") from exc
-        hits = sorted(
-            hits,
-            key=lambda hit: (-hit.score, str(hit.payload.get("chunk_id") or "")),
-        )
-        candidates = [
-            self._hit_to_candidate(hit, rank=rank)
-            for rank, hit in enumerate(hits, start=1)
-        ]
+            raise DenseRetrievalError(
+                "dense query execution failed", stage="vector_search"
+            ) from exc
+        checkpoint("after_vector_search")
+        if self._tie_policy == CHUNK_ID_TIE_POLICY:
+            hits = sorted(
+                hits,
+                key=lambda hit: (-hit.score, str(hit.payload.get("chunk_id") or "")),
+            )
+        candidates = []
+        for rank, hit in enumerate(hits, start=1):
+            checkpoint("before_dense_candidate")
+            try:
+                candidates.append(self._hit_to_candidate(hit, rank=rank))
+            except DenseRetrievalError as exc:
+                raise DenseRetrievalError(str(exc), stage="candidate_identity") from exc
         assert_document_scope(
             candidates,
             document_ids,
             error_cls=DenseRetrievalError,
             stage="dense",
         )
+        retrieval_hash = build_dense_retrieval_config_hash(self.settings)
+        if self._tie_policy != CHUNK_ID_TIE_POLICY:
+            retrieval_hash = canonical_config_hash(
+                {
+                    "dense_retrieval_configuration": retrieval_hash,
+                    "tie_policy": self._tie_policy,
+                }
+            )
         return DenseRetrievalResult(
             query=query.strip(),
             index_id=resolved_index_id,
@@ -228,11 +277,10 @@ class DenseRetriever:
                 "collection_name": resolved_collection_name,
                 "embedding_config_hash": build_embedding_config_hash(self.settings),
                 "index_config_hash": build_index_config_hash(self.settings),
+                "dense_tie_policy": self._tie_policy,
                 "query_text_strategy": self.settings.dense.query_text.strategy,
                 "query_text_contract": self.settings.dense.query_text.contract_version,
-                "dense_retrieval_config_hash": build_dense_retrieval_config_hash(
-                    self.settings
-                ),
+                "dense_retrieval_config_hash": retrieval_hash,
                 "latency_ms": {
                     "query_embedding": embed_ms,
                     "vector_search": search_ms,

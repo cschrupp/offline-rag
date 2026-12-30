@@ -31,7 +31,10 @@ def require_registered_query_prompt(model: object) -> str:
 
 
 def describe_model_query_input(
-    model: object, text: str, *, registered_query: bool,
+    model: object,
+    text: str,
+    *,
+    registered_query: bool,
 ) -> dict[str, str | None]:
     """Mirror SentenceTransformers' effective prompt selection without encoding."""
     if registered_query:
@@ -39,7 +42,11 @@ def describe_model_query_input(
         return {"model_input": prefix + text, "prompt_name": MODEL_QUERY_PROMPT_NAME}
     prompt_name = getattr(model, "default_prompt_name", None)
     prompts = getattr(model, "prompts", None)
-    prefix = prompts.get(prompt_name, "") if isinstance(prompts, dict) and prompt_name else ""
+    prefix = (
+        prompts.get(prompt_name, "")
+        if isinstance(prompts, dict) and prompt_name
+        else ""
+    )
     return {"model_input": prefix + text, "prompt_name": prompt_name}
 
 

@@ -547,10 +547,15 @@ def run_authoritative_recovery_eval(
         )
         binding = assembler.binding
         if (
-            binding.corpus_id, binding.chunk_set_id, binding.dense_id, binding.lexical_id
+            binding.corpus_id,
+            binding.chunk_set_id,
+            binding.dense_id,
+            binding.lexical_id,
         ) != (
-            expected_stack.corpus_id, expected_stack.chunk_set_id,
-            expected_stack.dense_index_id, expected_stack.lexical_index_id,
+            expected_stack.corpus_id,
+            expected_stack.chunk_set_id,
+            expected_stack.dense_index_id,
+            expected_stack.lexical_index_id,
         ):
             raise RecoveryEvalError("admitted artifacts differ from 12C preflight")
 

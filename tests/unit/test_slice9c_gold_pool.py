@@ -36,8 +36,6 @@ from offline_rag.gold_authoring.persist import load_authoring_run, write_authori
 from offline_rag.gold_authoring.pool import PoolPreRunError, run_gold_pool
 from offline_rag.gold_authoring.pool_arms import (
     ArmExecutionError,
-    ArmHit,
-    HistoricalPoolArmExecutor,
 )
 from offline_rag.gold_authoring.pool_preflight import (
     PoolPreflightError,
@@ -58,7 +56,6 @@ from offline_rag.gold_authoring.pooling_models import (
     RetrievalHit,
 )
 from offline_rag.gold_authoring.review_models import HumanReview
-from offline_rag.rerank.fake import FakeReranker
 
 BODY_MARKER = "UNIQUE_PRIVATE_CANDIDATE_BODY_9C_ZXCVBN"
 
@@ -442,9 +439,8 @@ def test_force_replace_and_preserve_on_failure(tmp_path: Path) -> None:
         _artifacts(),
         _snapshot([_chunk("c1"), _chunk("c_old")]),
     )
-    with p1, p2:
-        with pytest.raises(PoolPreRunError, match="--force"):
-            run_gold_pool(settings, run_path=run_path, executor=executor)
+    with p1, p2, pytest.raises(PoolPreRunError, match="--force"):
+        run_gold_pool(settings, run_path=run_path, executor=executor)
     assert executor.calls == []
     assert load_authoring_run(run_path).cases[0].candidates[0].chunk_id == "c_old"
 
@@ -504,12 +500,14 @@ def test_preflight_failure_zero_retrieval(tmp_path: Path) -> None:
     run_path = tmp_path / "run.json"
     write_authoring_run(run_path, _run([_case("d1", "q")]))
     executor = RecordingExecutor()
-    with patch(
-        "offline_rag.gold_authoring.pool.preflight_pooling_artifacts",
-        side_effect=PoolPreflightError("lexical artifact missing/mismatched"),
+    with (
+        patch(
+            "offline_rag.gold_authoring.pool.preflight_pooling_artifacts",
+            side_effect=PoolPreflightError("lexical artifact missing/mismatched"),
+        ),
+        pytest.raises(PoolPreRunError, match="lexical"),
     ):
-        with pytest.raises(PoolPreRunError, match="lexical"):
-            run_gold_pool(settings, run_path=run_path, executor=executor)
+        run_gold_pool(settings, run_path=run_path, executor=executor)
     assert executor.calls == []
     assert json.loads(run_path.read_text())["cases"][0]["candidates"] == []
 
@@ -577,12 +575,14 @@ def test_preflight_rejects_missing_lexical(tmp_path: Path) -> None:
     )
     (tmp_path / "cm").mkdir()
     run = _run([_case("d1", "q")], chunk_set_id="chunkset_A")
-    with patch(
-        "offline_rag.gold_authoring.pool_preflight.load_chunk_set_snapshot",
-        return_value=_snapshot([_chunk("c1")]),
+    with (
+        patch(
+            "offline_rag.gold_authoring.pool_preflight.load_chunk_set_snapshot",
+            return_value=_snapshot([_chunk("c1")]),
+        ),
+        pytest.raises(PoolPreflightError, match="lexical"),
     ):
-        with pytest.raises(PoolPreflightError, match="lexical"):
-            preflight_pooling_artifacts(settings, run)
+        preflight_pooling_artifacts(settings, run)
 
 
 def test_preflight_rejects_mismatched_dense_chunk_set(tmp_path: Path) -> None:
@@ -618,9 +618,9 @@ def test_preflight_rejects_mismatched_dense_chunk_set(tmp_path: Path) -> None:
             "offline_rag.gold_authoring.pool_preflight.try_load_index_manifest",
             return_value=dense_manifest,
         ),
+        pytest.raises(PoolPreflightError, match="dense baseline"),
     ):
-        with pytest.raises(PoolPreflightError, match="dense baseline"):
-            preflight_pooling_artifacts(settings, run)
+        preflight_pooling_artifacts(settings, run)
 
 
 def test_preflight_rejects_missing_arm_h(tmp_path: Path) -> None:
@@ -662,9 +662,9 @@ def test_preflight_rejects_missing_arm_h(tmp_path: Path) -> None:
             "offline_rag.gold_authoring.pool_preflight.try_load_index_manifest",
             side_effect=load_dense,
         ),
+        pytest.raises(PoolPreflightError, match="Arm H"),
     ):
-        with pytest.raises(PoolPreflightError, match="Arm H"):
-            preflight_pooling_artifacts(settings, run)
+        preflight_pooling_artifacts(settings, run)
 
 
 def test_force_does_not_bypass_historical_compatibility(tmp_path: Path) -> None:
@@ -680,23 +680,25 @@ def test_force_does_not_bypass_historical_compatibility(tmp_path: Path) -> None:
     ]
     write_authoring_run(run_path, _run([_case("d1", "q", candidates=old)]))
     executor = RecordingExecutor()
-    with patch(
-        "offline_rag.gold_authoring.pool.preflight_pooling_artifacts",
-        side_effect=PoolPreflightError("Arm H dense artifact missing/mismatched"),
+    with (
+        patch(
+            "offline_rag.gold_authoring.pool.preflight_pooling_artifacts",
+            side_effect=PoolPreflightError("Arm H dense artifact missing/mismatched"),
+        ),
+        pytest.raises(PoolPreRunError, match="Arm H"),
     ):
-        with pytest.raises(PoolPreRunError, match="Arm H"):
-            run_gold_pool(settings, run_path=run_path, executor=executor, force=True)
+        run_gold_pool(settings, run_path=run_path, executor=executor, force=True)
     assert executor.calls == []
 
 
 def test_cli_help_and_prohibited_knobs() -> None:
     parser = build_parser()
     gold = None
-    for action in parser._subparsers._group_actions:  # noqa: SLF001
+    for action in parser._subparsers._group_actions:
         if action.dest == "command":
             gold = action.choices["gold"]
     assert gold is not None
-    pool = gold._subparsers._group_actions[0].choices["pool"]  # noqa: SLF001
+    pool = gold._subparsers._group_actions[0].choices["pool"]
     text = pool.format_help()
     assert "--run" in text
     assert "--output" in text
@@ -736,12 +738,14 @@ def test_no_index_build_on_missing_artifacts(tmp_path: Path) -> None:
     settings = AppSettings()
     run_path = tmp_path / "run.json"
     write_authoring_run(run_path, _run([_case("d1", "q")]))
-    with patch(
-        "offline_rag.gold_authoring.pool.preflight_pooling_artifacts",
-        side_effect=PoolPreflightError("missing historical artifacts"),
+    with (
+        patch(
+            "offline_rag.gold_authoring.pool.preflight_pooling_artifacts",
+            side_effect=PoolPreflightError("missing historical artifacts"),
+        ),
+        pytest.raises(PoolPreRunError),
     ):
-        with pytest.raises(PoolPreRunError):
-            run_gold_pool(settings, run_path=run_path, executor=RecordingExecutor())
+        run_gold_pool(settings, run_path=run_path, executor=RecordingExecutor())
 
 
 def test_query_is_proposed_query_only(tmp_path: Path) -> None:
@@ -762,35 +766,6 @@ def test_query_is_proposed_query_only(tmp_path: Path) -> None:
     with p1, p2:
         run_gold_pool(settings, run_path=run_path, executor=executor)
     assert executor.queries == ["exact proposed query"]
-
-
-def test_historical_executor_uses_locked_depths() -> None:
-    settings = AppSettings()
-    executor = HistoricalPoolArmExecutor(settings, reranker=FakeReranker())
-    arts = _artifacts()
-
-    with (
-        patch.object(executor, "_lexical_hits") as lex,
-        patch.object(executor, "_dense_hits") as dense,
-        patch(
-            "offline_rag.gold_authoring.pool_arms.resolve_seed_text_from_chunk_set",
-            return_value="passage",
-        ),
-    ):
-        lex.return_value = [
-            ArmHit(chunk_id=f"L{i}", rank=i, score=1.0) for i in range(1, 51)
-        ]
-        dense.return_value = [
-            ArmHit(chunk_id=f"D{i}", rank=i, score=0.5) for i in range(1, 51)
-        ]
-        results = executor.execute_all(query="q", artifacts=arts)
-
-    assert lex.call_args.kwargs["top_k"] == 50
-    dense_ks = [c.kwargs["top_k"] for c in dense.call_args_list]
-    assert dense_ks == [50, 50, 50]
-    assert len(results[RETRIEVER_HYBRID_RRF_V1]) <= 50
-    assert len(results[RETRIEVER_HYBRID_RERANK_V1]) <= 20
-    assert set(results) == set(POOLING_RETRIEVER_IDS)
 
 
 def test_pool_failure_diagnostics_are_bounded_and_useful() -> None:

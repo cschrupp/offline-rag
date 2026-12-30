@@ -293,7 +293,9 @@ def test_lexical_eval_smoke(tmp_path: Path) -> None:
         encoding="utf-8",
     )
 
-    evaluator = LexicalRetrievalEvaluator(settings, retriever=LexicalRetriever(settings))
+    evaluator = LexicalRetrievalEvaluator(
+        settings, retriever=LexicalRetriever(settings)
+    )
     try:
         eval_report = evaluator.evaluate(dataset, corpus_name="default", top_k=5)
     finally:

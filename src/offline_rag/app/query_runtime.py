@@ -32,7 +32,6 @@ from offline_rag.hybrid.terminology import (
     TerminologyAcquisitionIndex,
     TerminologyEvidenceRecord,
 )
-from offline_rag.lexical.retrieve import LexicalRetriever
 from offline_rag.retrieval.computations import RetrievalComputations
 
 ResourcesProvider = Callable[[], Any]
@@ -200,10 +199,6 @@ class SnapshotQueryRuntimeHandle:
     @property
     def key(self) -> tuple[str, str]:
         return self._entry.key
-
-    @property
-    def lexical(self) -> LexicalRetriever:
-        return self._entry.engine.lexical
 
     @property
     def settings(self) -> AppSettings:

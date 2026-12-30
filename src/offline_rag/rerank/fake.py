@@ -44,8 +44,10 @@ class FakeReranker:
             return None
         return {
             "adapter": self.contract,
-            "score_map": sorted((query, child, value)
-                                for (query, child), value in self._score_map.items()),
+            "score_map": sorted(
+                (query, child, value)
+                for (query, child), value in self._score_map.items()
+            ),
         }
 
     def score_pairs(self, pairs: Sequence[RerankerPair]) -> list[float]:

@@ -83,7 +83,9 @@ class QueryEvaluator:
             if status != "READY":
                 details = describe_generation_status(self.settings, corpus_name)
                 reasons = details.get("reasons") or []
-                reason_text = "; ".join(str(item) for item in reasons) if reasons else "unknown"
+                reason_text = (
+                    "; ".join(str(item) for item in reasons) if reasons else "unknown"
+                )
                 raise EvaluationError(
                     "Generation unavailable for eval query.\n"
                     f"Generation status: {details.get('status')}\n"
@@ -121,7 +123,9 @@ class QueryEvaluator:
                     result = self.answer(case.query)
                 else:
                     assert self.orchestrator is not None
-                    result = self.orchestrator.answer(query=case.query, corpus_name=corpus_name)
+                    result = self.orchestrator.answer(
+                        query=case.query, corpus_name=corpus_name
+                    )
             except Exception as exc:
                 latency_ms = int((time.perf_counter() - t0) * 1000)
                 case_rows.append(

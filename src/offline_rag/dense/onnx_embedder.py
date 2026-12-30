@@ -132,7 +132,8 @@ class SentenceTransformersOnnxEmbedder:
 
     def effective_query_input(self, text: str) -> dict[str, str | None]:
         return describe_model_query_input(
-            self.ensure_initialized(), text,
+            self.ensure_initialized(),
+            text,
             registered_query=self.query_text_contract == MODEL_QUERY_PROMPT_V1,
         )
 

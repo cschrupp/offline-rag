@@ -122,8 +122,10 @@ class FakeEmbedder:
         if type(self) is not FakeEmbedder:
             return None, None
         return {"model_input": text, "encoding": self.query_text_contract}, {
-            "adapter": self.adapter_contract, "dimension": self.dimension,
-            "normalize": self.normalize, "device": self.resolved_device,
+            "adapter": self.adapter_contract,
+            "dimension": self.dimension,
+            "normalize": self.normalize,
+            "device": self.resolved_device,
         }
 
     def observe_execution_facts(self) -> dict[str, str | None]:
@@ -597,7 +599,8 @@ class SentenceTransformersEmbedder:
 
     def effective_query_input(self, text: str) -> dict[str, str | None]:
         return describe_model_query_input(
-            self._load(), (self.query_instruction or "") + text,
+            self._load(),
+            (self.query_instruction or "") + text,
             registered_query=self.query_text_contract == MODEL_QUERY_PROMPT_V1,
         )
 

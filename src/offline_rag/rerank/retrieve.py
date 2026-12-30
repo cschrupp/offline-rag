@@ -37,11 +37,12 @@ from offline_rag.rerank.input_builder import (
     ContextualPairInputBuilder,
     PlainPairInputBuilder,
 )
-from offline_rag.rerank.protocol import Reranker
+from offline_rag.rerank.protocol import Reranker, RerankerPair
 from offline_rag.rerank.status import (
     describe_hybrid_rerank_status,
     hybrid_rerank_status_for_corpus,
 )
+from offline_rag.retrieval.checkpoints import checkpoint as diagnostic_checkpoint
 from offline_rag.retrieval.computations import current_retrieval_computations
 from offline_rag.retrieval.scope import assert_document_scope
 
@@ -312,6 +313,46 @@ class HybridRerankRetriever:
             f"  offline-rag index lexical --corpus {corpus_name}\n"
             "  offline-rag provision reranker"
         )
+
+    def _score_pairs(self, pairs: list[RerankerPair], rrk_hash: str):
+        score_with_observations = getattr(
+            self._reranker, "score_pairs_with_context_observations", None
+        )
+
+        def score():
+            if callable(score_with_observations):
+                return score_with_observations(pairs)
+            values = self._reranker.score_pairs(pairs)
+            return values, [0] * len(values)
+
+        computations = current_retrieval_computations()
+        if computations is None:
+            return score()
+        else:
+            profile_fn = getattr(self._reranker, "computation_profile", None)
+            return computations.compute(
+                "reranker_scores",
+                self._reranker,
+                inputs={
+                    "inputs": [asdict(pair) for pair in pairs],
+                    "configuration": rrk_hash,
+                },
+                profile=profile_fn() if callable(profile_fn) else None,
+                work=score,
+            )
+
+    def score_retained(
+        self, *, query: str, candidates: tuple[HybridCandidate, ...], limit: int
+    ) -> list[tuple[HybridCandidate, float]]:
+        """Rank a verified pool without reacquiring candidates."""
+        pairs = [
+            RerankerPair(
+                chunk_id=child.chunk_id, query_text=query, passage_text=child.text
+            )
+            for child in candidates
+        ]
+        scores, _ = self._score_pairs(pairs, build_reranker_config_hash(self.settings))
+        return _sort_scored(list(candidates), scores)[:limit]
 
     def retrieve(
         self,
@@ -592,32 +633,10 @@ class HybridRerankRetriever:
         pair_build_s = time.perf_counter() - t_pairs
         pair_build_ms = int(pair_build_s * 1000)
 
+        diagnostic_checkpoint("before_model_scoring")
         t_infer = time.perf_counter()
         try:
-            score_with_observations = getattr(
-                self._reranker, "score_pairs_with_context_observations", None
-            )
-            def score():
-                if callable(score_with_observations):
-                    return score_with_observations(pairs)
-                values = self._reranker.score_pairs(pairs)
-                return values, [0] * len(values)
-
-            computations = current_retrieval_computations()
-            if computations is None:
-                scores, contextual_token_counts = score()
-            else:
-                profile_fn = getattr(self._reranker, "computation_profile", None)
-                scores, contextual_token_counts = computations.compute(
-                    "reranker_scores",
-                    self._reranker,
-                    inputs={
-                        "inputs": [asdict(pair) for pair in pairs],
-                        "configuration": rrk_hash,
-                    },
-                    profile=profile_fn() if callable(profile_fn) else None,
-                    work=score,
-                )
+            scores, contextual_token_counts = self._score_pairs(pairs, rrk_hash)
         except Exception as exc:
             scorer_ms = int((time.perf_counter() - t_infer) * 1000)
             if isinstance(self._reranker, CrossEncoderReranker):
@@ -651,6 +670,7 @@ class HybridRerankRetriever:
         t_sort = time.perf_counter()
         if checkpoint is not None:
             checkpoint("after_reranking")
+        diagnostic_checkpoint("after_model_scoring")
         ordered = _sort_scored(pool, scores)
         truncated = ordered[:final_k]
         all_reranked_scores = [

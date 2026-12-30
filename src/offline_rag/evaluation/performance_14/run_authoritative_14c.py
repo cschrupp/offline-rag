@@ -709,8 +709,13 @@ def run_authoritative_14c(
     resources = ExitStack()
     try:
         backing = preflight.hybrid_settings.paths.qdrant_storage
-        if backing != preflight.rerank_settings.paths.qdrant_storage or not backing.is_dir():
-            raise Performance14Error("benchmark variants require the same existing dense backing")
+        if (
+            backing != preflight.rerank_settings.paths.qdrant_storage
+            or not backing.is_dir()
+        ):
+            raise Performance14Error(
+                "benchmark variants require the same existing dense backing"
+            )
         qdrant = QdrantLocalBackend(backing)
         resources.callback(qdrant.close)
         if (
@@ -719,19 +724,29 @@ def run_authoritative_14c(
             or preflight.hybrid_settings.indexing.embedding
             != preflight.rerank_settings.indexing.embedding
         ):
-            raise Performance14Error("benchmark variants cannot share the same embedding adapter")
+            raise Performance14Error(
+                "benchmark variants cannot share the same embedding adapter"
+            )
         embedder = make_embedder(preflight.hybrid_settings)
         close_embedder = getattr(embedder, "close", None)
         if callable(close_embedder):
             resources.callback(close_embedder)
         hybrid = resources.enter_context(
             open_diagnostic_retrieval(
-                preflight.hybrid_settings, CORPUS_NAME_14C, "hybrid", qdrant=qdrant, embedder=embedder
+                preflight.hybrid_settings,
+                CORPUS_NAME_14C,
+                "hybrid",
+                qdrant=qdrant,
+                embedder=embedder,
             )
         )
         rerank = resources.enter_context(
             open_diagnostic_retrieval(
-                preflight.rerank_settings, CORPUS_NAME_14C, "hybrid-rerank", qdrant=qdrant, embedder=embedder
+                preflight.rerank_settings,
+                CORPUS_NAME_14C,
+                "hybrid-rerank",
+                qdrant=qdrant,
+                embedder=embedder,
             )
         )
         if (
@@ -739,8 +754,15 @@ def run_authoritative_14c(
             hybrid.binding.chunk_set_id,
             hybrid.binding.dense_id,
             hybrid.binding.lexical_id,
-        ) != (CORPUS_ID_14C, CHUNK_SET_ID_14C, DENSE_INDEX_ID_14C, LEXICAL_INDEX_ID_14C):
-            raise Performance14Error("admitted artifacts differ from the frozen preflight pins")
+        ) != (
+            CORPUS_ID_14C,
+            CHUNK_SET_ID_14C,
+            DENSE_INDEX_ID_14C,
+            LEXICAL_INDEX_ID_14C,
+        ):
+            raise Performance14Error(
+                "admitted artifacts differ from the frozen preflight pins"
+            )
         if hybrid.binding != rerank.binding:
             raise Performance14Error("benchmark variants admitted different artifacts")
         engine = _14CStageEngine(

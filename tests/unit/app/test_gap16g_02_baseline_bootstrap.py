@@ -361,7 +361,7 @@ def _publish_real_qdrant_pooling_ready(
     corpus = CorpusManifest(
         schema_version=schema,
         corpus_id=corpus_id,
-        corpus_hash="corphash",
+        corpus_hash=corpus_id,
         created_at=now,
         config_hash=cfg_hash,
         documents=docs,
@@ -1155,7 +1155,7 @@ def test_allow_production_file_unchanged() -> None:
 
 def test_r1_injected_qdrant_avoids_second_storage_owner(tmp_path: Path) -> None:
     """Product 9C must reuse runtime-owned persistent Qdrant Local."""
-    from offline_rag.gold_authoring.pool_arms import HistoricalPoolArmExecutor
+    from offline_rag.gold_authoring.pool_arms import CanonicalPoolArmExecutor
 
     settings = _authoring_ready(_integrity_settings(tmp_path))
     constructions: list[Path] = []
@@ -1178,14 +1178,14 @@ def test_r1_injected_qdrant_avoids_second_storage_owner(tmp_path: Path) -> None:
     with patch(
         "offline_rag.gold_authoring.pool_arms.QdrantLocalBackend", TrackingBackend
     ):
-        executor = HistoricalPoolArmExecutor(settings, qdrant=owner)  # type: ignore[arg-type]
+        executor = CanonicalPoolArmExecutor(settings, qdrant=owner)  # type: ignore[arg-type]
         assert executor._qdrant is owner
         assert executor._owns_qdrant is False
         assert len(constructions) == 1
         executor.close()
         assert owner._client is not None
 
-        owned = HistoricalPoolArmExecutor(settings)
+        owned = CanonicalPoolArmExecutor(settings)
         assert owned._owns_qdrant is True
         assert owned._qdrant is None
         # Same lazy construction site used by _dense_hits when no owner injected.
@@ -1266,12 +1266,11 @@ def test_r1_real_persistent_qdrant_nine_c_product_path(tmp_path: Path) -> None:
     """AUTH-002: real persistent Qdrant Local + real run_gold_pool dense path.
 
     Proves the F001 product path: runtime owns exclusive Qdrant storage while
-    actual HistoricalPoolArmExecutor / run_gold_pool execute six-arm 9C without
+    actual CanonicalPoolArmExecutor / run_gold_pool execute six-arm 9C without
     opening a second persistent owner.
     """
     from offline_rag.app.gold_lab import bootstrap as bootstrap_mod
-    from offline_rag.gold_authoring import pool_arms as pool_arms_mod
-    from offline_rag.gold_authoring.pool_arms import HistoricalPoolArmExecutor
+    from offline_rag.gold_authoring.pool_arms import CanonicalPoolArmExecutor
 
     settings = _pooling_ready_settings(tmp_path)
     snap_id, corpus_id, chunk_set_id, _art_id = _publish_real_qdrant_pooling_ready(
@@ -1301,7 +1300,7 @@ def test_r1_real_persistent_qdrant_nine_c_product_path(tmp_path: Path) -> None:
 
     seen_executor: dict[str, object] = {}
 
-    class _ObservingExecutor(HistoricalPoolArmExecutor):
+    class _ObservingExecutor(CanonicalPoolArmExecutor):
         def __init__(self, *args, **kwargs):  # type: ignore[no-untyped-def]
             super().__init__(*args, **kwargs)
             seen_executor["executor"] = self
@@ -1353,11 +1352,10 @@ def test_r1_real_persistent_qdrant_nine_c_product_path(tmp_path: Path) -> None:
                 side_effect=propose,
             ),
             # Real run_gold_pool remains unbound — only observe executor construction.
-            patch.object(
-                bootstrap_mod, "HistoricalPoolArmExecutor", _ObservingExecutor
-            ),
-            patch.object(
-                pool_arms_mod, "make_embedder", side_effect=fake_make_embedder
+            patch.object(bootstrap_mod, "CanonicalPoolArmExecutor", _ObservingExecutor),
+            patch(
+                "offline_rag.dense.retrieve.make_embedder",
+                side_effect=fake_make_embedder,
             ),
             patch(
                 "offline_rag.app.gold_lab.bootstrap.build_eligible_population",
