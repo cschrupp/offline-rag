@@ -118,6 +118,16 @@ should not override the current disposition here.
   AUTHORIZED.
 - [ ] **Slice 18F — Reproducible Model Representation Build & Provisioning** —
   SCOPE HUMAN ACCEPTED / DESIGN PENDING / IMPLEMENTATION NOT AUTHORIZED.
+- [ ] **Embedding Artifact Modernization and Computational Reuse** — DEFERRED
+  until CRBR-03 is completed and reviewed; tracked by `seneca-7vb`, blocked by
+  the open `seneca-cw2` workstream. Inventory legacy/current representation
+  formats; plan verified-manifest migration without unnecessary weight
+  downloads; qualify model/tokenizer/numerical/execution identities, historical
+  index compatibility, and safe process-local reuse; measure cold-start,
+  repeated-work, memory, and reuse costs on CPU/GPU for embedding and reranking
+  adapters. Coordinate with AEA research `seneca-9nk`; it is not a scheduling
+  prerequisite. This roadmap item authorizes no implementation, migration,
+  model download, or production configuration change.
 - [ ] **Slice 18G — Canonical Documentation & Portfolio Narrative** — PLANNED /
   NOT AUTHORIZED. Produce coherent public documentation from accepted behavior
   and audited metric semantics.
