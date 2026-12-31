@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 
+from offline_rag.core.ids import MODEL_QUERY_PROMPT_V1, RAW_QUERY_V1
 from offline_rag.dense.embedding_artifacts import (
     RepresentationInspection,
     RepresentationReadiness,
@@ -21,8 +22,10 @@ from offline_rag.dense.embedding_runtime import (
 )
 from offline_rag.dense.execution_profile import (
     CPU_ONNX_FP32_V1,
+    CUDA_FP16_V1,
     EmbeddingProfileResolution,
 )
+from offline_rag.retrieval.computations import RetrievalComputations
 
 
 def _resolution() -> EmbeddingProfileResolution:
@@ -83,6 +86,165 @@ def _runtime(factory) -> QualifiedEmbeddingRuntime:  # type: ignore[no-untyped-d
         query_text_contract="raw-query-v1",
         backend_factory=factory,
     )
+
+
+class _QueryObservationBackend:
+    def __init__(self, *, rendered_prefix: str | None = "rendered:") -> None:
+        self.rendered_prefix = rendered_prefix
+        self.rendered_queries: list[str] = []
+        self.embedding_queries: list[str] = []
+
+    def effective_query_input(self, text: str) -> dict[str, str]:
+        self.rendered_queries.append(text)
+        if self.rendered_prefix is None:
+            raise AssertionError("unsupported renderer must not be called")
+        return {"model_input": self.rendered_prefix + text}
+
+    def embed_query(self, text: str) -> list[float]:
+        self.embedding_queries.append(text)
+        return [0.25, 0.75]
+
+    def embed_documents(self, texts: list[str]) -> list[list[float]]:
+        return [[0.25, 0.75] for _ in texts]
+
+    def release(self) -> None:
+        return None
+
+
+def _query_observation_runtime(
+    backend: _QueryObservationBackend,
+    *,
+    query_text_contract: str = RAW_QUERY_V1,
+    installed_manifest: dict[str, object] | None = None,
+) -> QualifiedEmbeddingRuntime:
+    representation = RepresentationInspection(
+        representation_id="torch_st_v1",
+        readiness=RepresentationReadiness.READY,
+        reason_code=(
+            RepresentationReasonCode.LEGACY_TORCH_READY
+            if installed_manifest is None
+            else RepresentationReasonCode.OK
+        ),
+        reason="legacy torch root ready" if installed_manifest is None else "ok",
+        root=Path("/tmp/qwen3"),
+        instance_path=Path("/tmp/qwen3"),
+        installed_manifest=installed_manifest,
+    )
+    resolution = EmbeddingProfileResolution(
+        configured_device="auto",
+        configured_precision="native",
+        profile=CUDA_FP16_V1,
+        selection_reason="auto_cuda_fp16",
+        cuda_available=True,
+        torch_cuda_build="13.0",
+        selected_representation_status="READY",
+    )
+    return QualifiedEmbeddingRuntime(
+        profile_resolution=resolution,
+        representation=representation,
+        model_id="Qwen/Qwen3-Embedding-0.6B",
+        model_revision="97b0c614be4d77ee51c0cef4e5f07c00f9eb65b3",
+        dimension=1024,
+        normalize=True,
+        query_text_contract=query_text_contract,
+        backend_factory=lambda: backend,
+    )
+
+
+@pytest.mark.parametrize("query_text_contract", [RAW_QUERY_V1, MODEL_QUERY_PROMPT_V1])
+def test_legacy_torch_runtime_exposes_rendered_query_without_reuse_profile(
+    query_text_contract: str,
+) -> None:
+    query = "magnetic resonance noise in saline fluid"
+    backend = _QueryObservationBackend()
+    runtime = _query_observation_runtime(
+        backend, query_text_contract=query_text_contract
+    )
+
+    rendered, profile = runtime.describe_query_computation(query)
+
+    assert rendered == {
+        "model_input": f"rendered:{query}",
+        "encoding": query_text_contract,
+    }
+    assert profile is None
+    assert backend.rendered_queries == [query]
+    assert backend.embedding_queries == []
+
+
+def test_null_profile_records_inputs_but_never_reuses_computation() -> None:
+    query = "magnetic resonance noise in saline fluid"
+    backend = _QueryObservationBackend()
+    runtime = _query_observation_runtime(backend)
+    computations_observed = []
+    computations = RetrievalComputations(
+        max_entries=8, observe=computations_observed.append
+    )
+
+    for _ in range(2):
+        inputs, profile = runtime.describe_query_computation(query)
+        result = computations.compute(
+            "query_embedding",
+            runtime,
+            inputs=inputs,
+            profile=profile,
+            work=lambda: runtime.embed_query(query),
+        )
+        assert result == [0.25, 0.75]
+
+    assert len(backend.embedding_queries) == 2
+    assert len(computations_observed) == 2
+    assert all(
+        item.inputs["model_input"] == f"rendered:{query}"
+        for item in computations_observed
+    )
+    assert all(item.profile is None for item in computations_observed)
+    assert all(
+        item.identity is None and not item.reused for item in computations_observed
+    )
+
+
+def test_manifest_backed_runtime_preserves_qualified_computation_reuse() -> None:
+    query = "magnetic resonance noise in saline fluid"
+    backend = _QueryObservationBackend()
+    manifest = {"representation_id": "torch_st_v1", "artifact": "verified"}
+    runtime = _query_observation_runtime(backend, installed_manifest=manifest)
+    computations_observed = []
+    computations = RetrievalComputations(
+        max_entries=8, observe=computations_observed.append
+    )
+
+    rendered, profile = runtime.describe_query_computation(query)
+    assert rendered == {
+        "model_input": f"rendered:{query}",
+        "encoding": RAW_QUERY_V1,
+    }
+    assert profile is not None
+    assert profile["verified_representation_manifest"] == manifest
+    for _ in range(2):
+        computations.compute(
+            "query_embedding",
+            runtime,
+            inputs=rendered,
+            profile=profile,
+            work=lambda: runtime.embed_query(query),
+        )
+
+    assert backend.embedding_queries == [query]
+    assert [item.reused for item in computations_observed] == [False, True]
+
+
+def test_missing_query_renderer_remains_unsupported_and_embedding_works() -> None:
+    class BackendWithoutRenderer(_QueryObservationBackend):
+        effective_query_input = None
+
+    backend = BackendWithoutRenderer()
+    runtime = _query_observation_runtime(backend)
+
+    assert runtime.describe_query_computation("query") == (None, None)
+    assert backend.rendered_queries == []
+    assert runtime.embed_query("query") == [0.25, 0.75]
+    assert backend.embedding_queries == ["query"]
 
 
 def test_construction_unloaded_and_observe_does_not_load() -> None:
