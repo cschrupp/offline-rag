@@ -16,7 +16,6 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from offline_rag.config.models import AppSettings
-from offline_rag.context.assemble import HybridRerankContextAssembler
 from offline_rag.domain.generation import GroundedAnswerResult
 from offline_rag.evaluation.performance_14.contracts import (
     LEVEL_C_STAGE_IDS_V1,
@@ -643,32 +642,6 @@ def build_level_c_attempt(
         end_to_end_observation=e2e_obs,
         generation_telemetry=telemetry,
     )
-
-
-def build_instrumented_orchestrator(
-    settings: AppSettings,
-    *,
-    timeline: LevelCTimeline,
-    retriever: HybridRerankRetriever,
-    generator: Generator,
-) -> tuple[
-    GroundedAnswerOrchestrator,
-    PassiveLevelCGenerator,
-    PassiveLevelCExecutor,
-    PassiveHybridRerankRetrieverDelegate,
-]:
-    """Wire evaluation-layer proxies into a persistent orchestrator."""
-    retriever_delegate = PassiveHybridRerankRetrieverDelegate(retriever, timeline)
-    assembler = HybridRerankContextAssembler(
-        settings,
-        retriever=retriever_delegate,  # type: ignore[arg-type]
-    )
-    gen_proxy = PassiveLevelCGenerator(generator, timeline)
-    executor = PassiveLevelCExecutor(settings, generator=gen_proxy, timeline=timeline)
-    orch = GroundedAnswerOrchestrator(
-        settings, context_assembler=assembler, executor=executor
-    )
-    return orch, gen_proxy, executor, retriever_delegate
 
 
 def execute_level_c_attempt(

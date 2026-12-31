@@ -23,6 +23,7 @@ from offline_rag.dense.provision import (
 )
 from offline_rag.dense.query_text import (
     MODEL_QUERY_PROMPT_NAME,
+    describe_model_query_input,
     resolve_query_text_contract,
 )
 
@@ -116,6 +117,16 @@ class FakeEmbedder:
 
     def embed_query(self, text: str) -> list[float]:
         return self._embed_one(text)
+
+    def describe_query_computation(self, text: str):
+        if type(self) is not FakeEmbedder:
+            return None, None
+        return {"model_input": text, "encoding": self.query_text_contract}, {
+            "adapter": self.adapter_contract,
+            "dimension": self.dimension,
+            "normalize": self.normalize,
+            "device": self.resolved_device,
+        }
 
     def observe_execution_facts(self) -> dict[str, str | None]:
         """Fake backend has no trustworthy dtype/attention — leave absent."""
@@ -584,6 +595,13 @@ class SentenceTransformersEmbedder:
             external_gpu_after=(after_cleanup or {}).get("external_gpu"),
             execution_batch_sizes=execution_batch_sizes,
             execution_padded_token_workload=execution_padded_token_workload,
+        )
+
+    def effective_query_input(self, text: str) -> dict[str, str | None]:
+        return describe_model_query_input(
+            self._load(),
+            (self.query_instruction or "") + text,
+            registered_query=self.query_text_contract == MODEL_QUERY_PROMPT_V1,
         )
 
     def embed_query(self, text: str) -> list[float]:

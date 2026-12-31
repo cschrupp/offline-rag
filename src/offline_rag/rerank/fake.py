@@ -39,6 +39,17 @@ class FakeReranker:
                     f"score_map override for {key!r} must be a finite scalar (got {value!r})"
                 )
 
+    def computation_profile(self):
+        if type(self) is not FakeReranker:
+            return None
+        return {
+            "adapter": self.contract,
+            "score_map": sorted(
+                (query, child, value)
+                for (query, child), value in self._score_map.items()
+            ),
+        }
+
     def score_pairs(self, pairs: Sequence[RerankerPair]) -> list[float]:
         if not pairs:
             return []

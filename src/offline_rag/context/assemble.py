@@ -30,11 +30,19 @@ from offline_rag.domain.indexing import (
 )
 from offline_rag.hybrid.complementary import COMPLEMENTARY_EVIDENCE_CONTRACT
 from offline_rag.hybrid.retrieve import RetrievalObservationFn
+from offline_rag.hybrid.terminology import (
+    TERMINOLOGY_ACQUISITION_CONTRACT,
+    TerminologyAcquisitionIndex,
+    TerminologyEvidenceRecord,
+    TerminologyLookupResult,
+    interleave_complementary_candidates,
+)
 from offline_rag.ingestion.discovery import validate_corpus_name
 from offline_rag.rerank.retrieve import (
     HybridRerankRetrievalError,
     HybridRerankRetriever,
 )
+from offline_rag.retrieval.checkpoints import checkpoint as diagnostic_checkpoint
 
 
 class HybridRerankContextError(RuntimeError):
@@ -60,16 +68,25 @@ class HybridRerankContextAssembler:
         retriever: HybridRerankRetriever | None = None,
         store: ChunkStructureStore | None = None,
         token_counter: TokenCounter | None = None,
+        terminology_index: TerminologyAcquisitionIndex | None = None,
     ) -> None:
         self.settings = settings
         self._retriever = retriever or HybridRerankRetriever(settings)
         self._owned_retriever = retriever is None
         self._store = store
         self._token_counter = token_counter
+        self._terminology_index = terminology_index
 
     def close(self) -> None:
         if self._owned_retriever:
             self._retriever.close()
+
+    @property
+    def terminology_record_count(self) -> int:
+        """Return the number of snapshot-bound base terminology records."""
+        if self._terminology_index is None:
+            return 0
+        return len(self._terminology_index.records)
 
     def _require_ready(self, corpus_name: str) -> None:
         status = context_status_for_corpus(self.settings, corpus_name)
@@ -107,8 +124,10 @@ class HybridRerankContextAssembler:
         lexical_index_id: str | None = None,
         chunk_set_id: str | None = None,
         corpus_id: str | None = None,
+        snapshot_id: str | None = None,
         document_ids: frozenset[str] | None = None,
         source_name_by_document_id: Mapping[str, str] | None = None,
+        extra_terminology_records: tuple[TerminologyEvidenceRecord, ...] = (),
         search_query: str | None = None,
         original_pool: tuple[HybridCandidate, ...] = (),
         capture_pool: Callable[[tuple[HybridCandidate, ...]], None] | None = None,
@@ -125,8 +144,11 @@ class HybridRerankContextAssembler:
         if not ctx.enabled:
             raise HybridRerankContextError("context.enabled is false")
 
-        enabled = self.settings.retrieval_quality.complementary_evidence_enabled
-        if enabled and ctx.strategy != "child-only":
+        c3_enabled = self.settings.retrieval_quality.complementary_evidence_enabled
+        terminology_enabled = (
+            self.settings.retrieval_quality.terminology_evidence_enabled
+        )
+        if (c3_enabled or terminology_enabled) and ctx.strategy != "child-only":
             raise HybridRerankContextError(
                 "complementary evidence requires child-only context"
             )
@@ -134,6 +156,7 @@ class HybridRerankContextAssembler:
         complements: tuple[HybridCandidate, ...] = ()
         local_sources: list[str] = []
         acquisition_ms = 0
+        term_result: TerminologyLookupResult | None = None
 
         def capture_complements(
             candidates: tuple[HybridCandidate, ...], sources: list[str], elapsed_ms: int
@@ -158,7 +181,7 @@ class HybridRerankContextAssembler:
                 corpus_id=corpus_id,
                 document_ids=document_ids,
                 source_name_by_document_id=source_name_by_document_id,
-                **({"capture_complements": capture_complements} if enabled else {}),
+                **({"capture_complements": capture_complements} if c3_enabled else {}),
                 **(
                     {
                         "search_query": search_query,
@@ -175,7 +198,7 @@ class HybridRerankContextAssembler:
                         search_query is not None
                         or capture_pool is not None
                         or capture_retrieval is not None
-                        or (enabled and checkpoint is not None)
+                        or checkpoint is not None
                     )
                     else {}
                 ),
@@ -184,19 +207,47 @@ class HybridRerankContextAssembler:
             raise HybridRerankContextError(str(exc)) from exc
         hybrid_ms = int((time.perf_counter() - hybrid_t0) * 1000)
 
+        diagnostic_checkpoint("before_assembly")
         expand_t0 = time.perf_counter()
         store = self._structure(name)
         expander = ContextExpander(store=store, counter=counter, context=ctx)
         # Context-expansion boundary: preserve context_assembly stage for raw
         # expander faults while keeping the original exception as cause.
-        if enabled and checkpoint is not None:
+        if (c3_enabled or terminology_enabled) and checkpoint is not None:
             checkpoint("before_complementary_context_expansion")
         try:
-            if enabled:
+            if c3_enabled or terminology_enabled:
                 if store.chunk_set_id != chunk_set_id or store.corpus_id != corpus_id:
                     raise HybridRerankContextError(
                         "complementary context store binding mismatch"
                     )
+                term_candidates: tuple[HybridCandidate, ...] = ()
+                if terminology_enabled:
+                    if self._terminology_index is None:
+                        raise HybridRerankContextError(
+                            "terminology index is unavailable for the bound snapshot"
+                        )
+                    if (
+                        self._terminology_index.corpus_id != corpus_id
+                        or self._terminology_index.chunk_set_id != chunk_set_id
+                        or self._terminology_index.snapshot_id != snapshot_id
+                    ):
+                        raise HybridRerankContextError(
+                            "terminology index binding mismatch"
+                        )
+                    term_result = self._terminology_index.lookup(
+                        query,
+                        document_ids=(
+                            document_ids
+                            if document_ids is not None
+                            else frozenset(
+                                child.document_id for child in store.children.values()
+                            )
+                        ),
+                        extra_records=extra_terminology_records,
+                        checkpoint=checkpoint,
+                    )
+                    term_candidates = term_result.candidates
                 for candidate in complements:
                     child = store.get_child(candidate.chunk_id)
                     if (
@@ -208,8 +259,30 @@ class HybridRerankContextAssembler:
                         raise HybridRerankContextError(
                             "source-local candidate disagrees with bound child"
                         )
+                if c3_enabled and terminology_enabled:
+                    selected_complements = interleave_complementary_candidates(
+                        direct=tuple(upstream.candidates),
+                        terminology=term_candidates,
+                        c3=tuple(complements),
+                    )
+                elif terminology_enabled:
+                    selected_complements = term_candidates
+                else:
+                    selected_complements = tuple(complements)
+                for candidate in selected_complements:
+                    child = store.get_child(candidate.chunk_id)
+                    if (
+                        child.document_id != candidate.document_id
+                        or child.parent_chunk_id != candidate.parent_chunk_id
+                        or child.text != candidate.text
+                        or child.section_path != candidate.section_path
+                    ):
+                        raise HybridRerankContextError(
+                            "complementary candidate disagrees with bound child"
+                        )
                 expanded = expander.expand(
-                    list(upstream.candidates), complements=list(complements)
+                    list(upstream.candidates),
+                    complements=list(selected_complements),
                 )
             else:
                 expanded = expander.expand(list(upstream.candidates))
@@ -219,6 +292,7 @@ class HybridRerankContextAssembler:
             raise ContextExpansionFailed(upstream, hybrid_ms) from exc
         if checkpoint is not None:
             checkpoint("after_context_expansion")
+        diagnostic_checkpoint("after_assembly")
         if document_ids is not None:
             for unit in expanded.evidence_units:
                 if str(unit.document_id) not in document_ids:
@@ -280,12 +354,8 @@ class HybridRerankContextAssembler:
             "dense_depth": upstream.metadata.get("dense_depth"),
             "lexical_depth": upstream.metadata.get("lexical_depth"),
             "nomination_enabled": upstream.metadata.get("nomination_enabled", False),
-            "nominated_candidates": upstream.metadata.get(
-                "nominated_candidates", []
-            ),
-            "displaced_candidates": upstream.metadata.get(
-                "displaced_candidates", []
-            ),
+            "nominated_candidates": upstream.metadata.get("nominated_candidates", []),
+            "displaced_candidates": upstream.metadata.get("displaced_candidates", []),
             "candidate_selection_reasons": upstream.metadata.get(
                 "candidate_selection_reasons", {}
             ),
@@ -297,7 +367,7 @@ class HybridRerankContextAssembler:
             ),
         }
 
-        if enabled:
+        if c3_enabled:
             direct_ids = {candidate.chunk_id for candidate in upstream.candidates}
             direct_units = [
                 unit
@@ -338,6 +408,90 @@ class HybridRerankContextAssembler:
                 "total_tokens": expanded.context_token_count,
                 "token_limit": ctx.max_context_tokens,
                 "acquisition_ms": acquisition_ms,
+            }
+
+        if terminology_enabled:
+            selected = selected_complements if c3_enabled or terminology_enabled else ()
+            direct_ids = {candidate.chunk_id for candidate in upstream.candidates}
+            emitted = {unit.source_chunk_id for unit in expanded.evidence_units}
+            nonfits = set(expanded.excluded_complement_ids)
+            term_nominations = [
+                {
+                    "chunk_id": candidate.chunk_id,
+                    "document_id": candidate.document_id,
+                    "rank": candidate.rank,
+                    "record_id": candidate.metadata.get("terminology_record_id"),
+                    "record_kind": candidate.metadata.get("terminology_record_kind"),
+                    "match_kind": candidate.metadata.get("terminology_match_kind"),
+                    "channels": candidate.metadata.get(
+                        "acquisition_channels", ["terminology"]
+                    ),
+                    "acquisition_lineages": candidate.metadata.get(
+                        "acquisition_lineages",
+                        [
+                            {
+                                "channel": "terminology",
+                                "original_channel_rank": candidate.rank,
+                                "channel_position": candidate.rank,
+                                "record_id": candidate.metadata.get(
+                                    "terminology_record_id"
+                                ),
+                                "record_kind": candidate.metadata.get(
+                                    "terminology_record_kind"
+                                ),
+                                "match_kind": candidate.metadata.get(
+                                    "terminology_match_kind"
+                                ),
+                            }
+                        ],
+                    ),
+                    "outcome": (
+                        "direct_overlap"
+                        if candidate.chunk_id in direct_ids
+                        else (
+                            "assembled"
+                            if candidate.chunk_id in emitted
+                            else (
+                                "nonfit"
+                                if candidate.chunk_id in nonfits
+                                else "budget_stop"
+                            )
+                        )
+                    ),
+                }
+                for candidate in selected
+                if "terminology"
+                in candidate.metadata.get("acquisition_channels", ["terminology"])
+            ]
+            metadata["terminology_evidence"] = {
+                "policy": TERMINOLOGY_ACQUISITION_CONTRACT,
+                "ranking_contract": (
+                    None if term_result is None else term_result.contract_id
+                ),
+                "source_scan_blocks": (
+                    0 if term_result is None else term_result.scanned_block_count
+                ),
+                "eligible_documents": (
+                    0 if term_result is None else term_result.eligible_document_count
+                ),
+                "records_scanned": (
+                    0 if term_result is None else term_result.record_count
+                ),
+                "records_matched": (
+                    0 if term_result is None else term_result.matched_record_count
+                ),
+                "orthographic_matches": (
+                    0 if term_result is None else term_result.orthographic_match_count
+                ),
+                "mapped_children": (
+                    0 if term_result is None else term_result.mapped_child_count
+                ),
+                "lookup_latency_ms": 0
+                if term_result is None
+                else term_result.elapsed_ms,
+                "nominations": term_nominations,
+                "context_tokens": expanded.context_token_count,
+                "context_token_limit": int(ctx.max_context_tokens),
             }
 
         if execution := upstream.metadata.get("reranker_execution"):

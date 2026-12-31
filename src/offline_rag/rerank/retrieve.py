@@ -6,7 +6,7 @@ import logging
 import sys
 import time
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from typing import Any
 
 from offline_rag.config.models import AppSettings
@@ -37,11 +37,13 @@ from offline_rag.rerank.input_builder import (
     ContextualPairInputBuilder,
     PlainPairInputBuilder,
 )
-from offline_rag.rerank.protocol import Reranker
+from offline_rag.rerank.protocol import Reranker, RerankerPair
 from offline_rag.rerank.status import (
     describe_hybrid_rerank_status,
     hybrid_rerank_status_for_corpus,
 )
+from offline_rag.retrieval.checkpoints import checkpoint as diagnostic_checkpoint
+from offline_rag.retrieval.computations import current_retrieval_computations
 from offline_rag.retrieval.scope import assert_document_scope
 
 
@@ -50,6 +52,29 @@ class HybridRerankRetrievalError(RuntimeError):
 
 
 logger = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True, slots=True)
+class RetrievalLimits:
+    """Candidate limits shared by execution and diagnostics."""
+
+    dense: int
+    lexical: int
+    fused: int
+    reranker_input: int
+
+    @classmethod
+    def resolve(cls, settings: AppSettings) -> RetrievalLimits:
+        input_k = int(settings.reranker.input_k)
+        depth = settings.retrieval_quality.candidate_depth
+        if depth is None:
+            return cls(
+                int(settings.fusion.dense_top_k),
+                int(settings.fusion.lexical_top_k),
+                input_k,
+                input_k,
+            )
+        return cls(int(depth), int(depth), max(input_k, int(depth)), input_k)
 
 
 @dataclass(frozen=True, slots=True)
@@ -289,6 +314,46 @@ class HybridRerankRetriever:
             "  offline-rag provision reranker"
         )
 
+    def _score_pairs(self, pairs: list[RerankerPair], rrk_hash: str):
+        score_with_observations = getattr(
+            self._reranker, "score_pairs_with_context_observations", None
+        )
+
+        def score():
+            if callable(score_with_observations):
+                return score_with_observations(pairs)
+            values = self._reranker.score_pairs(pairs)
+            return values, [0] * len(values)
+
+        computations = current_retrieval_computations()
+        if computations is None:
+            return score()
+        else:
+            profile_fn = getattr(self._reranker, "computation_profile", None)
+            return computations.compute(
+                "reranker_scores",
+                self._reranker,
+                inputs={
+                    "inputs": [asdict(pair) for pair in pairs],
+                    "configuration": rrk_hash,
+                },
+                profile=profile_fn() if callable(profile_fn) else None,
+                work=score,
+            )
+
+    def score_retained(
+        self, *, query: str, candidates: tuple[HybridCandidate, ...], limit: int
+    ) -> list[tuple[HybridCandidate, float]]:
+        """Rank a verified pool without reacquiring candidates."""
+        pairs = [
+            RerankerPair(
+                chunk_id=child.chunk_id, query_text=query, passage_text=child.text
+            )
+            for child in candidates
+        ]
+        scores, _ = self._score_pairs(pairs, build_reranker_config_hash(self.settings))
+        return _sort_scored(list(candidates), scores)[:limit]
+
     def retrieve(
         self,
         *,
@@ -330,7 +395,8 @@ class HybridRerankRetriever:
         if rrk.tie_break != CHUNK_ID_ASC_TIE_BREAK:
             raise HybridRerankRetrievalError(f"unsupported tie_break: {rrk.tie_break}")
 
-        input_k = int(rrk.input_k)
+        limits = RetrievalLimits.resolve(self.settings)
+        input_k = limits.reranker_input
         final_k = int(top_k if top_k is not None else rrk.output_k)
         if final_k < 1:
             raise HybridRerankRetrievalError("top_k must be >= 1")
@@ -348,14 +414,8 @@ class HybridRerankRetriever:
             raise HybridRerankRetrievalError(
                 "section-nomination-24-plus-6-v1 requires reranker.input_k=30"
             )
-        if quality.candidate_depth is None:
-            dense_depth = int(self.settings.fusion.dense_top_k)
-            lexical_depth = int(self.settings.fusion.lexical_top_k)
-            retrieval_output_k = input_k
-        else:
-            dense_depth = int(quality.candidate_depth)
-            lexical_depth = int(quality.candidate_depth)
-            retrieval_output_k = max(input_k, dense_depth)
+        dense_depth, lexical_depth = limits.dense, limits.lexical
+        retrieval_output_k = limits.fused
 
         contextual = bool(quality.contextual_reranking_enabled)
         if contextual:
@@ -573,16 +633,10 @@ class HybridRerankRetriever:
         pair_build_s = time.perf_counter() - t_pairs
         pair_build_ms = int(pair_build_s * 1000)
 
+        diagnostic_checkpoint("before_model_scoring")
         t_infer = time.perf_counter()
         try:
-            score_with_observations = getattr(
-                self._reranker, "score_pairs_with_context_observations", None
-            )
-            if callable(score_with_observations):
-                scores, contextual_token_counts = score_with_observations(pairs)
-            else:
-                scores = self._reranker.score_pairs(pairs)
-                contextual_token_counts = [0] * len(scores)
+            scores, contextual_token_counts = self._score_pairs(pairs, rrk_hash)
         except Exception as exc:
             scorer_ms = int((time.perf_counter() - t_infer) * 1000)
             if isinstance(self._reranker, CrossEncoderReranker):
@@ -616,6 +670,7 @@ class HybridRerankRetriever:
         t_sort = time.perf_counter()
         if checkpoint is not None:
             checkpoint("after_reranking")
+        diagnostic_checkpoint("after_model_scoring")
         ordered = _sort_scored(pool, scores)
         truncated = ordered[:final_k]
         all_reranked_scores = [

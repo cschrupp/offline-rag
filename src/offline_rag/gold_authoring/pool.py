@@ -27,7 +27,7 @@ from offline_rag.gold_authoring.models import (
 from offline_rag.gold_authoring.persist import load_authoring_run, write_authoring_run
 from offline_rag.gold_authoring.pool_arms import (
     ArmExecutionError,
-    HistoricalPoolArmExecutor,
+    CanonicalPoolArmExecutor,
     PoolArmExecutor,
 )
 from offline_rag.gold_authoring.pool_preflight import (
@@ -333,7 +333,7 @@ def run_gold_pool(
 
     children = _child_lookup(snapshot)
     owned_executor = executor is None
-    active: PoolArmExecutor = executor or HistoricalPoolArmExecutor(settings)
+    active: PoolArmExecutor = executor or CanonicalPoolArmExecutor(settings)
     retrieval_calls = 0
 
     # Work on a deep copy of cases so failed re-pools keep prior candidates.

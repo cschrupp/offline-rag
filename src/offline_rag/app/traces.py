@@ -213,6 +213,37 @@ class ProductTraceComplementaryEvidence(BaseModel):
     acquisition_ms: int = Field(ge=0)
 
 
+class ProductTraceAcquisitionLineage(BaseModel):
+    """One original channel nomination retained after candidate deduplication."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    channel: Literal["terminology", "c3"]
+    original_channel_rank: int = Field(ge=1, le=30)
+    channel_position: int = Field(ge=1, le=30)
+    record_id: str | None = Field(default=None, max_length=256)
+    record_kind: str | None = Field(default=None, max_length=80)
+    match_kind: str | None = Field(default=None, max_length=80)
+    dense_rank: int | None = Field(default=None, ge=1, le=30)
+    lexical_rank: int | None = Field(default=None, ge=1, le=30)
+
+
+class ProductTraceTerminologyNomination(BaseModel):
+    """Bounded terminology nomination and its original acquisition lineages."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    chunk_id: str = Field(max_length=256)
+    document_id: str = Field(max_length=256)
+    rank: int = Field(ge=1, le=30)
+    record_id: str | None = Field(default=None, max_length=256)
+    record_kind: str | None = Field(default=None, max_length=80)
+    match_kind: str | None = Field(default=None, max_length=80)
+    channels: list[Literal["terminology", "c3"]] = Field(max_length=2)
+    acquisition_lineages: list[ProductTraceAcquisitionLineage] = Field(max_length=2)
+    outcome: Literal["direct_overlap", "assembled", "nonfit", "budget_stop"]
+
+
 class ProductTraceRetrievalAttempt(BaseModel):
     """One initial or recovery retrieval/assembly attempt."""
 
@@ -250,6 +281,9 @@ class ProductTraceRetrievalAttempt(BaseModel):
     effective_fusion_config_hash: str | None = Field(default=None, max_length=128)
     effective_reranker_config_hash: str | None = Field(default=None, max_length=128)
     complementary_evidence: ProductTraceComplementaryEvidence | None = None
+    terminology_nominations: list[ProductTraceTerminologyNomination] = Field(
+        default_factory=list, max_length=30
+    )
     assembled_evidence: list[ProductTraceEvidenceObservation] = Field(
         default_factory=list, max_length=64
     )

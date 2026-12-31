@@ -91,13 +91,15 @@ def _orchestrator(
     *,
     units: list[EvidenceUnit] | None = None,
     fake: FakeGenerator | None = None,
+    assembler: MagicMock | None = None,
 ) -> tuple[GroundedAnswerOrchestrator, FakeGenerator]:
     generator = fake or FakeGenerator(
         default_response=json.dumps(
             {"abstain": False, "answer": "ok", "citation_ids": ["ev_A"]}
         )
     )
-    assembler = MagicMock()
+    if assembler is None:
+        assembler = MagicMock()
     assembler.assemble.return_value = _context(
         units if units is not None else [_unit()]
     )
@@ -236,12 +238,13 @@ def test_no_recovery_when_disabled_on_empty_context() -> None:
     """Recovery remains off by default / when disabled (12B does not promote)."""
     settings = _settings()
     assert settings.retrieval_recovery.enabled is False
-    orch, fake = _orchestrator(settings, units=[])
+    assembler = MagicMock()
+    orch, fake = _orchestrator(settings, units=[], assembler=assembler)
     result = orch.answer(query="pressure?", corpus_name="default")
     assert result.attempt_count == 0
     assert fake.generate_calls == 0
     assert result.abstention_reason == "empty_context"
-    assert orch._assembler.assemble.call_count == 1
+    assert assembler.assemble.call_count == 1
     assert "retrieval_recovery" not in (result.diagnostics or {})
 
 

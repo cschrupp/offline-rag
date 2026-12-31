@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import os
 from collections.abc import Sequence
+from contextlib import ExitStack
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -493,7 +494,7 @@ def run_authoritative_recovery_eval(
     expected_stack: RetrievalStackIdentityV1 | None = None
     batch: PreparedRecoveryEvalBatch | None = None
 
-    assembler: HybridRerankContextAssembler | None = None
+    diagnostics = ExitStack()
     rewriter: OpenAICompatibleRecoveryRewriter | None = None
 
     try:
@@ -539,7 +540,25 @@ def run_authoritative_recovery_eval(
             )
         result_root.mkdir(parents=True, exist_ok=False)
 
-        assembler = HybridRerankContextAssembler(settings)
+        from offline_rag.app.retrieval_engine import open_diagnostic_retrieval
+
+        assembler = diagnostics.enter_context(
+            open_diagnostic_retrieval(settings, corpus_name, "hybrid-rerank-context")
+        )
+        binding = assembler.binding
+        if (
+            binding.corpus_id,
+            binding.chunk_set_id,
+            binding.dense_id,
+            binding.lexical_id,
+        ) != (
+            expected_stack.corpus_id,
+            expected_stack.chunk_set_id,
+            expected_stack.dense_index_id,
+            expected_stack.lexical_index_id,
+        ):
+            raise RecoveryEvalError("admitted artifacts differ from 12C preflight")
+
         rewriter = OpenAICompatibleRecoveryRewriter(settings)
         initial_adapter = SharedInitialAssemblerAdapter(
             assembler, corpus_name=corpus_name
@@ -763,5 +782,4 @@ def run_authoritative_recovery_eval(
     finally:
         if rewriter is not None:
             rewriter.close()
-        if assembler is not None:
-            assembler.close()
+        diagnostics.close()

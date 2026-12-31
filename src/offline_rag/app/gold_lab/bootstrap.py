@@ -54,7 +54,7 @@ from offline_rag.gold_authoring.persist import (
     write_authoring_run_bytes,
 )
 from offline_rag.gold_authoring.pool import PoolPreRunError, run_gold_pool
-from offline_rag.gold_authoring.pool_arms import HistoricalPoolArmExecutor
+from offline_rag.gold_authoring.pool_arms import CanonicalPoolArmExecutor
 from offline_rag.gold_authoring.pool_ensure import (
     PoolEnsureError,
     ensure_pooling_artifacts,
@@ -752,7 +752,7 @@ class GoldLabBaselineBootstrapService:
                 progress_stage=OperationProgressStage.POOLING,
             )
             return
-        pool_executor = HistoricalPoolArmExecutor(
+        pool_executor = CanonicalPoolArmExecutor(
             self.settings,
             qdrant=resources.qdrant,
             reranker=resources.reranker,

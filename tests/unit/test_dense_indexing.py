@@ -276,7 +276,9 @@ def test_eval_retrieve_smoke(tmp_path: Path) -> None:
         encoding="utf-8",
     )
 
-    evaluator = DenseRetrievalEvaluator(settings, embedder=embedder)
+    evaluator = DenseRetrievalEvaluator(
+        settings, retriever=DenseRetriever(settings, embedder=embedder)
+    )
     report = evaluator.evaluate(dataset_dir, corpus_name="eng", top_k=5)
     assert report.population.total_cases == 1
     assert report.aggregates.recall_at_5.value is not None

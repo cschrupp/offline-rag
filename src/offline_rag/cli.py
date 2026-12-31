@@ -13,6 +13,11 @@ from offline_rag.app.errors import AppError
 from offline_rag.app.ingest import run_product_replace_ingest
 from offline_rag.app.ingest_upload import cleanup_staging, spool_local_files
 from offline_rag.app.query import run_product_query
+from offline_rag.app.query_binding import build_snapshot_query_binding
+from offline_rag.app.retrieval_engine import (
+    RetrievalAdmissionError,
+    open_diagnostic_retrieval,
+)
 from offline_rag.app.runtime import ApplicationRuntime
 from offline_rag.chunking.persistence import (
     chunk_state_path,
@@ -25,7 +30,6 @@ from offline_rag.chunking.tokenize import validate_tiktoken_artifacts
 from offline_rag.config import ConfigError, load_dotenv, load_settings
 from offline_rag.config.models import AppSettings
 from offline_rag.context.assemble import (
-    HybridRerankContextAssembler,
     HybridRerankContextError,
 )
 from offline_rag.context.evaluate import HybridRerankContextEvaluator
@@ -54,7 +58,7 @@ from offline_rag.dense.provision import (
 )
 from offline_rag.dense.qdrant_local import QdrantLocalBackend
 from offline_rag.dense.resolver import ChunkResolutionError, resolve_child_chunk
-from offline_rag.dense.retrieve import DenseRetrievalError, DenseRetriever
+from offline_rag.dense.retrieve import DenseRetrievalError
 from offline_rag.dense.status import indexing_status_for_corpus
 from offline_rag.domain.chunking import ChunkingStatus
 from offline_rag.domain.indexing import IndexingStatus, ProvisioningStatus
@@ -65,7 +69,7 @@ from offline_rag.generation.status import (
     generation_status_for_corpus,
 )
 from offline_rag.hybrid.evaluate import HybridRetrievalEvaluator
-from offline_rag.hybrid.retrieve import HybridRetrievalError, HybridRetriever
+from offline_rag.hybrid.retrieve import HybridRetrievalError
 from offline_rag.hybrid.status import hybrid_status_for_corpus
 from offline_rag.ingestion.discovery import (
     DiscoveryError,
@@ -86,7 +90,7 @@ from offline_rag.lexical.persistence import (
     try_load_lexical_index_state,
 )
 from offline_rag.lexical.pipeline import make_lexical_analyzer, run_lexical_indexing
-from offline_rag.lexical.retrieve import LexicalRetrievalError, LexicalRetriever
+from offline_rag.lexical.retrieve import LexicalRetrievalError
 from offline_rag.lexical.scoring import idf as bm25_idf
 from offline_rag.lexical.status import (
     describe_lexical_indexing_status,
@@ -102,7 +106,6 @@ from offline_rag.rerank.provision import (
 )
 from offline_rag.rerank.retrieve import (
     HybridRerankRetrievalError,
-    HybridRerankRetriever,
 )
 from offline_rag.rerank.status import (
     hybrid_rerank_status_for_corpus,
@@ -996,18 +999,12 @@ def cmd_retrieve(args: argparse.Namespace) -> int:
     )
     log_event(logger, 20, "retrieve started", event="retrieve.start")
 
-    retriever = DenseRetriever(settings)
     try:
-        result = retriever.retrieve(
-            query=args.query,
-            corpus_name=args.corpus,
-            top_k=args.top_k,
-        )
-    except DenseRetrievalError as exc:
+        with open_diagnostic_retrieval(settings, args.corpus, "dense") as retrieval:
+            result = retrieval.retrieve(query=args.query, top_k=args.top_k)
+    except (RetrievalAdmissionError, DenseRetrievalError) as exc:
         print(f"retrieve: {exc}", file=sys.stderr)
         return 1
-    finally:
-        retriever.close()
 
     if args.json:
         print(result.model_dump_json())
@@ -1050,18 +1047,12 @@ def cmd_retrieve_lexical(args: argparse.Namespace) -> int:
     )
     log_event(logger, 20, "lexical retrieve started", event="retrieve.lexical.start")
 
-    retriever = LexicalRetriever(settings)
     try:
-        result = retriever.retrieve(
-            query=args.query,
-            corpus_name=args.corpus,
-            top_k=args.top_k,
-        )
-    except LexicalRetrievalError as exc:
+        with open_diagnostic_retrieval(settings, args.corpus, "lexical") as retrieval:
+            result = retrieval.retrieve(query=args.query, top_k=args.top_k)
+    except (RetrievalAdmissionError, LexicalRetrievalError) as exc:
         print(f"retrieve lexical: {exc}", file=sys.stderr)
         return 1
-    finally:
-        retriever.close()
 
     if args.json:
         print(result.model_dump_json())
@@ -1101,18 +1092,12 @@ def cmd_retrieve_hybrid(args: argparse.Namespace) -> int:
     )
     log_event(logger, 20, "hybrid retrieve started", event="retrieve.hybrid.start")
 
-    retriever = HybridRetriever(settings)
     try:
-        result = retriever.retrieve(
-            query=args.query,
-            corpus_name=args.corpus,
-            top_k=args.top_k,
-        )
-    except HybridRetrievalError as exc:
+        with open_diagnostic_retrieval(settings, args.corpus, "hybrid") as retrieval:
+            result = retrieval.retrieve(query=args.query, top_k=args.top_k)
+    except (RetrievalAdmissionError, HybridRetrievalError) as exc:
         print(f"retrieve hybrid: {exc}", file=sys.stderr)
         return 1
-    finally:
-        retriever.close()
 
     if args.json:
         print(result.model_dump_json())
@@ -1169,18 +1154,14 @@ def cmd_retrieve_hybrid_rerank(args: argparse.Namespace) -> int:
     )
     log_event(logger, 20, "hybrid-rerank retrieve started", event="retrieve.hybrid_rerank.start")
 
-    retriever = HybridRerankRetriever(settings)
     try:
-        result = retriever.retrieve(
-            query=args.query,
-            corpus_name=args.corpus,
-            top_k=args.top_k,
-        )
-    except HybridRerankRetrievalError as exc:
+        with open_diagnostic_retrieval(
+            settings, args.corpus, "hybrid-rerank"
+        ) as retrieval:
+            result = retrieval.retrieve(query=args.query, top_k=args.top_k)
+    except (RetrievalAdmissionError, HybridRerankRetrievalError) as exc:
         print(f"retrieve hybrid-rerank: {exc}", file=sys.stderr)
         return 1
-    finally:
-        retriever.close()
 
     if args.json:
         print(result.model_dump_json())
@@ -1231,14 +1212,14 @@ def cmd_retrieve_hybrid_rerank_context(args: argparse.Namespace) -> int:
         event="retrieve.hybrid_rerank_context.start",
     )
 
-    assembler = HybridRerankContextAssembler(settings)
     try:
-        result = assembler.assemble(query=args.query, corpus_name=args.corpus)
-    except HybridRerankContextError as exc:
+        with open_diagnostic_retrieval(
+            settings, args.corpus, "hybrid-rerank-context"
+        ) as retrieval:
+            result = retrieval.retrieve(query=args.query)
+    except (RetrievalAdmissionError, HybridRerankContextError) as exc:
         print(f"retrieve hybrid-rerank-context: {exc}", file=sys.stderr)
         return 1
-    finally:
-        assembler.close()
 
     if args.json:
         print(result.model_dump_json())
@@ -1436,18 +1417,44 @@ def cmd_eval_query(args: argparse.Namespace) -> int:
     )
     log_event(logger, 20, "eval query started", event="eval.query.start")
 
-    evaluator = QueryEvaluator(settings)
+    runtime = _build_product_runtime(settings)
     try:
-        report = evaluator.evaluate(
-            Path(args.dataset),
-            corpus_name=args.corpus,
-            output_path=Path(args.output) if args.output else None,
-        )
-    except (EvaluationError, GroundedAnswerError) as exc:
+        runtime.start()
+        runtime.require_ready()
+        snapshot = runtime.publication.resolve(args.corpus)
+        binding = build_snapshot_query_binding(settings, snapshot)
+        handle = runtime.query_runtimes.acquire(binding)
+        try:
+
+            def answer(query: str):
+                operation = runtime.operations.admit_query()
+                try:
+                    return handle.answer(
+                        query,
+                        document_ids=frozenset(binding.source_name_by_document_id()),
+                        checkpoint=operation.checkpoint,
+                        remaining_seconds=operation.remaining_seconds,
+                    )
+                finally:
+                    runtime.operations.release(operation)
+
+            evaluator = QueryEvaluator(
+                handle.settings,
+                answer=answer,
+                artifact_identity=(binding.corpus_id, binding.chunk_set_id),
+            )
+            report = evaluator.evaluate(
+                Path(args.dataset),
+                corpus_name=args.corpus,
+                output_path=Path(args.output) if args.output else None,
+            )
+        finally:
+            runtime.query_runtimes.release(handle)
+    except (AppError, EvaluationError, GroundedAnswerError) as exc:
         print(f"eval query: {exc}", file=sys.stderr)
         return 1
     finally:
-        evaluator.orchestrator.close()
+        runtime.shutdown()
 
     if args.json:
         print(report.model_dump_json())
@@ -1662,6 +1669,7 @@ def cmd_eval_generation(args: argparse.Namespace) -> int:
 
 def cmd_eval_retrieve(args: argparse.Namespace) -> int:
     from offline_rag.evaluation.format import format_retrieval_result_human
+    from offline_rag.evaluation.runner import load_gold_or_raise
 
     try:
         settings = _load_settings(args)
@@ -1682,61 +1690,40 @@ def cmd_eval_retrieve(args: argparse.Namespace) -> int:
         method=method,
     )
 
-    report = None
-    closer = None
+    evaluators = {
+        "dense": DenseRetrievalEvaluator,
+        "lexical": LexicalRetrievalEvaluator,
+        "hybrid": HybridRetrievalEvaluator,
+        "hybrid-rerank": HybridRerankRetrievalEvaluator,
+        "hybrid-rerank-context": HybridRerankContextEvaluator,
+    }
+    if method not in evaluators:
+        print(f"eval retrieve: unsupported method '{method}'", file=sys.stderr)
+        return 1
     try:
-        if method == "lexical":
-            evaluator = LexicalRetrievalEvaluator(settings)
-            closer = evaluator.retriever.close
-            report = evaluator.evaluate(
-                Path(args.dataset),
-                corpus_name=args.corpus,
-                top_k=int(args.top_k),
-                output_path=Path(args.output) if args.output else None,
-            )
-        elif method == "hybrid":
-            evaluator = HybridRetrievalEvaluator(settings)
-            closer = evaluator.retriever.close
-            report = evaluator.evaluate(
-                Path(args.dataset),
-                corpus_name=args.corpus,
-                top_k=int(args.top_k),
-                output_path=Path(args.output) if args.output else None,
-            )
-        elif method == "hybrid-rerank":
-            evaluator = HybridRerankRetrievalEvaluator(settings)
-            closer = evaluator.retriever.close
-            report = evaluator.evaluate(
-                Path(args.dataset),
-                corpus_name=args.corpus,
-                top_k=int(args.top_k),
-                output_path=Path(args.output) if args.output else None,
-            )
-        elif method == "hybrid-rerank-context":
-            evaluator = HybridRerankContextEvaluator(settings)
-            closer = evaluator.assembler.close
-            report = evaluator.evaluate(
-                Path(args.dataset),
-                corpus_name=args.corpus,
-                output_path=Path(args.output) if args.output else None,
-            )
-        elif method == "dense":
-            evaluator = DenseRetrievalEvaluator(settings)
-            closer = evaluator.retriever.close
-            report = evaluator.evaluate(
-                Path(args.dataset),
-                corpus_name=args.corpus,
-                top_k=int(args.top_k),
-                output_path=Path(args.output) if args.output else None,
-            )
-        else:
-            print(
-                f"eval retrieve: unsupported method '{method}' "
-                "(use dense|lexical|hybrid|hybrid-rerank|hybrid-rerank-context)",
-                file=sys.stderr,
-            )
-            return 1
+        with open_diagnostic_retrieval(settings, args.corpus, method) as retrieval:
+            dataset = load_gold_or_raise(Path(args.dataset))
+            binding = retrieval.binding
+            if dataset.meta.chunk_set_id != binding.chunk_set_id or (
+                dataset.meta.corpus_id and dataset.meta.corpus_id != binding.corpus_id
+            ):
+                raise EvaluationError(
+                    "dataset differs from the admitted diagnostic artifacts"
+                )
+            common = {
+                "corpus_name": args.corpus,
+                "output_path": Path(args.output) if args.output else None,
+            }
+            if method == "hybrid-rerank-context":
+                evaluator = HybridRerankContextEvaluator(settings, assembler=retrieval)
+                report = evaluator.evaluate(Path(args.dataset), **common)
+            else:
+                evaluator = evaluators[method](settings, retriever=retrieval)
+                report = evaluator.evaluate(
+                    Path(args.dataset), top_k=int(args.top_k), **common
+                )
     except (
+        RetrievalAdmissionError,
         EvaluationError,
         DenseEvaluationError,
         LexicalEvaluationError,
@@ -1748,11 +1735,6 @@ def cmd_eval_retrieve(args: argparse.Namespace) -> int:
     ) as exc:
         print(f"eval retrieve: {exc}", file=sys.stderr)
         return 1
-    finally:
-        if closer is not None:
-            closer()
-
-    assert report is not None
     if args.json:
         print(report.model_dump_json())
     else:

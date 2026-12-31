@@ -14,8 +14,10 @@ from offline_rag.core.ids import (
 )
 from offline_rag.rerank.protocol import RerankerPair
 from offline_rag.rerank.provision import (
+    RerankerReadiness,
     require_reranker_artifacts,
     resolve_reranker_model_dir,
+    validate_reranker_artifacts,
 )
 
 
@@ -95,12 +97,33 @@ class CrossEncoderReranker:
         self._tokenizer_lock = Lock()
         self._loaded: tuple[object, object] | None = None
 
-        require_reranker_artifacts(
-            self.model_path,
-            expected_model_id=model_id,
-            expected_revision=model_revision,
-            expected_adapter_contract=adapter_contract,
-        )
+        artifact_options = {
+            "expected_model_id": model_id,
+            "expected_revision": model_revision,
+            "expected_adapter_contract": adapter_contract,
+        }
+        status = validate_reranker_artifacts(self.model_path, **artifact_options)
+        if status.readiness != RerankerReadiness.READY:
+            require_reranker_artifacts(self.model_path, **artifact_options)
+        self._verified_manifest = status.manifest
+
+    def computation_profile(self):
+        if self._verified_manifest is None:
+            return None
+        _, model = self._load()
+        dtype = getattr(model, "dtype", None)
+        if dtype is None:
+            return None
+        return {
+            "verified_manifest": self._verified_manifest.model_dump(mode="json"),
+            "dtype": str(dtype),
+            "device": self.device,
+            "batching": self.batching_strategy,
+            "batch_size": self.batch_size,
+            "sequence_contract": self.sequence_contract,
+            "max_length": self.max_length,
+            "score_transform": self.score_transform,
+        }
 
     @classmethod
     def from_settings(cls, settings: AppSettings) -> CrossEncoderReranker:

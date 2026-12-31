@@ -131,6 +131,10 @@ fusion:
   lexical_top_k: 30
   output_top_k: 10
 
+retrieval_quality:
+  complementary_evidence_enabled: false
+  terminology_evidence_enabled: false
+
 reranker:
   enabled: true
   implementation: sentence_transformers

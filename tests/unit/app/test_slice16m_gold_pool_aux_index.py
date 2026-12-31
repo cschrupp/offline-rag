@@ -134,8 +134,6 @@ def _bootstrap_real_pool_to_terminal(
     chunk_set_id: str,
     idempotency_key: str,
 ):
-    from offline_rag.gold_authoring import pool_arms as pool_arms_mod
-
     def fake_make_embedder(_settings: AppSettings) -> FakeEmbedder:
         return FakeEmbedder(dimension=8, normalize=True)
 
@@ -166,7 +164,10 @@ def _bootstrap_real_pool_to_terminal(
             "offline_rag.app.gold_lab.bootstrap.run_gold_propose_on_snapshot",
             side_effect=propose,
         ),
-        patch.object(pool_arms_mod, "make_embedder", side_effect=fake_make_embedder),
+        patch(
+            "offline_rag.dense.retrieve.make_embedder",
+            side_effect=fake_make_embedder,
+        ),
         patch(
             "offline_rag.app.gold_lab.bootstrap.build_eligible_population",
             return_value=[object()] * 50,
@@ -767,7 +768,7 @@ def test_query_prompt_pool_arm_returns_reviewable_local_candidates(
         return LocalQueryEmbedder()
 
     with patch(
-        "offline_rag.gold_authoring.pool_arms.make_embedder",
+        "offline_rag.dense.retrieve.make_embedder",
         side_effect=local_embedder,
     ):
         result = run_gold_pool(settings, run_path=path, force=True)

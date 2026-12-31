@@ -2,19 +2,16 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
-from typing import Protocol
+from contextlib import ExitStack
+from typing import TYPE_CHECKING, Protocol
 
 from offline_rag.config.models import AppSettings
-from offline_rag.core.ids import dense_point_uuid
-from offline_rag.dense.embedder import EmbedderError, make_embedder
+from offline_rag.dense.embedder import EmbedderError
 from offline_rag.dense.embedding_runtime import QualifiedEmbeddingRuntimeError
 from offline_rag.dense.failure import CudaMemoryExhaustedError
 from offline_rag.dense.onnx_embedder import OnnxEmbedderError
-from offline_rag.dense.persistence import try_load_index_manifest
 from offline_rag.dense.qdrant_local import QdrantLocalBackend
-from offline_rag.dense.resolver import resolve_child_chunk
-from offline_rag.gold_authoring.chunk_access import resolve_seed_text_from_chunk_set
+from offline_rag.dense.retrieve import BACKEND_ORDER_TIE_POLICY, DenseRetrievalError
 from offline_rag.gold_authoring.contracts import (
     POOLING_DEPTHS,
     RETRIEVER_DENSE_ARM_H_V1,
@@ -35,12 +32,10 @@ from offline_rag.gold_authoring.pooling_models import (
     PoolFailureStage,
     RetrievalHit,
 )
-from offline_rag.hybrid.fusion import RankedBranchHit, ReciprocalRankFusion
-from offline_rag.lexical.backend import LocalInvertedIndexBackend
-from offline_rag.lexical.pipeline import make_lexical_analyzer
-from offline_rag.rerank.cross_encoder import CrossEncoderReranker
-from offline_rag.rerank.fake import FakeReranker
-from offline_rag.rerank.protocol import Reranker, RerankerPair
+from offline_rag.rerank.protocol import Reranker
+
+if TYPE_CHECKING:
+    from offline_rag.app.retrieval_engine import DiagnosticRetrieval
 
 
 class ArmExecutionError(RuntimeError):
@@ -89,38 +84,6 @@ def _safe_exception_category(exc: BaseException) -> PoolExceptionCategory:
     return PoolExceptionCategory.UNEXPECTED_ERROR
 
 
-def _bind_arm_failure(
-    exc: ArmExecutionError,
-    *,
-    retriever: str,
-    default_reason: PoolFailureReason,
-    safe_message: str,
-) -> ArmExecutionError:
-    """Attach the arm identity while retaining bounded diagnostic fields."""
-    reason = (
-        default_reason
-        if exc.reason is PoolFailureReason.RETRIEVER_ERROR
-        else exc.reason
-    )
-    return ArmExecutionError(
-        safe_message,
-        reason=reason,
-        retriever=retriever,
-        stage=exc.stage,
-        exception_category=exc.exception_category,
-    )
-
-
-@dataclass(frozen=True, slots=True)
-class ArmHit:
-    chunk_id: str
-    rank: int
-    score: float | None
-    document_id: str | None = None
-    text: str | None = None
-    section_path: tuple[str, ...] = ()
-
-
 class PoolArmExecutor(Protocol):
     def execute_all(
         self,
@@ -131,8 +94,8 @@ class PoolArmExecutor(Protocol):
         """Return hits keyed by retriever id (1-based ranks)."""
 
 
-class HistoricalPoolArmExecutor:
-    """Execute all six pooling arms against historically bound artifacts."""
+class CanonicalPoolArmExecutor:
+    """Run the frozen six-arm policy using the canonical retrieval stages."""
 
     def __init__(
         self,
@@ -141,144 +104,21 @@ class HistoricalPoolArmExecutor:
         reranker: Reranker | None = None,
         qdrant: QdrantLocalBackend | None = None,
     ) -> None:
-        self.settings = settings
+        self._settings = settings.model_copy(deep=True)
         self._reranker = reranker
-        self._lexical_backend: LocalInvertedIndexBackend | None = None
-        # Product callers may inject the process-owned Qdrant Local backend so
-        # pooling does not open a second exclusive storage client.
-        self._qdrant: QdrantLocalBackend | None = qdrant
+        self._qdrant = qdrant
         self._owns_qdrant = qdrant is None
+        self._bindings: tuple[str, ...] | None = None
+        self._sessions: dict[str, DiagnosticRetrieval] = {}
+        self._admitted = ExitStack()
 
     def close(self) -> None:
-        if self._lexical_backend is not None:
-            self._lexical_backend.close()
-            self._lexical_backend = None
+        self._admitted.close()
+        self._sessions.clear()
+        self._bindings = None
         if self._owns_qdrant and self._qdrant is not None:
             self._qdrant.close()
             self._qdrant = None
-
-    def _lexical_hits(self, *, query: str, index_id: str, top_k: int) -> list[ArmHit]:
-        if self._lexical_backend is None:
-            self._lexical_backend = LocalInvertedIndexBackend(
-                self.settings.paths.lexical_indexes
-            )
-        self._lexical_backend.open(index_id)
-        terms = make_lexical_analyzer(self.settings).analyze_query_terms(query)
-        hits = self._lexical_backend.search(terms, top_k=top_k)
-        out: list[ArmHit] = []
-        for i, hit in enumerate(hits, start=1):
-            out.append(
-                ArmHit(
-                    chunk_id=hit.chunk_id,
-                    rank=i,
-                    score=float(hit.score),
-                    document_id=getattr(hit, "document_id", None),
-                    text=getattr(hit, "text", None),
-                    section_path=tuple(getattr(hit, "section_path", ()) or ()),
-                )
-            )
-        return out
-
-    def _dense_hits(
-        self,
-        *,
-        query: str,
-        index_id: str,
-        top_k: int,
-        settings: AppSettings,
-    ) -> list[ArmHit]:
-        manifest = try_load_index_manifest(settings.paths.index_manifests, index_id)
-        if manifest is None:
-            raise ArmExecutionError(
-                "dense index manifest is missing",
-                reason=PoolFailureReason.RETRIEVER_ERROR,
-                stage=PoolFailureStage.INDEX_PREFLIGHT,
-                exception_category=PoolExceptionCategory.ARTIFACT_MISSING,
-            )
-        if self._qdrant is None:
-            try:
-                self._qdrant = QdrantLocalBackend(settings.paths.qdrant_storage)
-            except Exception as exc:
-                raise ArmExecutionError(
-                    "dense vector storage could not be opened",
-                    reason=PoolFailureReason.RETRIEVER_ERROR,
-                    stage=PoolFailureStage.VECTOR_SEARCH,
-                    exception_category=_safe_exception_category(exc),
-                ) from exc
-        try:
-            embedder = make_embedder(settings)
-        except Exception as exc:
-            raise ArmExecutionError(
-                "dense embedding runtime initialization failed",
-                reason=PoolFailureReason.RETRIEVER_ERROR,
-                stage=PoolFailureStage.EMBEDDING_RUNTIME_INITIALIZATION,
-                exception_category=_safe_exception_category(exc),
-            ) from exc
-        try:
-            vector = embedder.embed_query(query.strip())
-        except Exception as exc:
-            raise ArmExecutionError(
-                "dense query embedding failed",
-                reason=PoolFailureReason.RETRIEVER_ERROR,
-                stage=PoolFailureStage.QUERY_EMBEDDING,
-                exception_category=_safe_exception_category(exc),
-            ) from exc
-        try:
-            hits = self._qdrant.search(
-                manifest.collection_name, query_vector=vector, top_k=top_k
-            )
-        except Exception as exc:
-            raise ArmExecutionError(
-                "dense vector search failed",
-                reason=PoolFailureReason.RETRIEVER_ERROR,
-                stage=PoolFailureStage.VECTOR_SEARCH,
-                exception_category=_safe_exception_category(exc),
-            ) from exc
-        out: list[ArmHit] = []
-        for i, hit in enumerate(hits, start=1):
-            payload = hit.payload if isinstance(hit.payload, dict) else {}
-            chunk_id = str(payload.get("chunk_id") or "")
-            chunk_artifact_id = str(payload.get("chunk_artifact_id") or "")
-            if not chunk_id or not chunk_artifact_id:
-                raise ArmExecutionError(
-                    "dense search hit missing chunk identity",
-                    reason=PoolFailureReason.CANDIDATE_IDENTITY_INVALID,
-                    stage=PoolFailureStage.CANDIDATE_IDENTITY,
-                    exception_category=PoolExceptionCategory.INVALID_CANDIDATE,
-                )
-            chunk = resolve_child_chunk(
-                settings.paths.chunks,
-                chunk_artifact_id=chunk_artifact_id,
-                chunk_id=chunk_id,
-            )
-            expected_point = dense_point_uuid(chunk_id)
-            if hit.point_id != expected_point:
-                raise ArmExecutionError(
-                    "dense search point identity does not match the chunk",
-                    reason=PoolFailureReason.CANDIDATE_IDENTITY_INVALID,
-                    stage=PoolFailureStage.CANDIDATE_IDENTITY,
-                    exception_category=PoolExceptionCategory.INVALID_CANDIDATE,
-                )
-            out.append(
-                ArmHit(
-                    chunk_id=chunk.chunk_id,
-                    rank=i,
-                    score=float(hit.score),
-                    document_id=chunk.document_id,
-                    text=chunk.text,
-                    section_path=tuple(chunk.section_path),
-                )
-            )
-        return out
-
-    def _get_reranker(self) -> Reranker:
-        if self._reranker is not None:
-            return self._reranker
-        if self.settings.reranker.implementation == "fake":
-            self._reranker = FakeReranker()
-        else:
-            self._reranker = CrossEncoderReranker.from_settings(self.settings)
-        return self._reranker
 
     def execute_all(
         self,
@@ -286,199 +126,177 @@ class HistoricalPoolArmExecutor:
         query: str,
         artifacts: ResolvedPoolingArtifacts,
     ) -> dict[str, list[RetrievalHit]]:
+        from offline_rag.app.retrieval_engine import (
+            ImmutableArtifactSelection,
+            RetrievalAdmissionError,
+            open_diagnostic_retrieval,
+        )
+
         depths = POOLING_DEPTHS
-        results: dict[str, list[ArmHit]] = {}
+        settings = self._settings
+        if self._qdrant is None:
+            try:
+                self._qdrant = QdrantLocalBackend(settings.paths.qdrant_storage)
+            except Exception as exc:
+                raise ArmExecutionError(
+                    "dense vector storage could not be opened",
+                    reason=PoolFailureReason.DENSE_BASELINE_FAILED,
+                    retriever=RETRIEVER_DENSE_PLAIN_V1,
+                    stage=PoolFailureStage.VECTOR_SEARCH,
+                    exception_category=_safe_exception_category(exc),
+                ) from exc
 
-        try:
-            results[RETRIEVER_LEXICAL_PLAIN_V1] = self._lexical_hits(
-                query=query,
-                index_id=artifacts.lexical_index_id,
-                top_k=depths[RETRIEVER_LEXICAL_PLAIN_V1],
+        bindings = (
+            artifacts.corpus_name,
+            artifacts.corpus_id,
+            artifacts.chunk_set_id,
+            artifacts.dense_baseline_index_id,
+            artifacts.dense_arm_h_index_id,
+            artifacts.lexical_index_id,
+        )
+        if self._bindings != bindings:
+            self._admitted.close()
+            self._sessions.clear()
+            self._bindings = bindings
+
+        def selection(dense_id, lexical_id=None):
+            return ImmutableArtifactSelection(
+                artifacts.corpus_id, artifacts.chunk_set_id, dense_id, lexical_id
             )
-        except Exception as exc:
-            raise ArmExecutionError(
-                "lexical retrieval failed",
-                reason=PoolFailureReason.LEXICAL_RETRIEVAL_FAILED,
-                retriever=RETRIEVER_LEXICAL_PLAIN_V1,
-                stage=PoolFailureStage.RETRIEVER_EXECUTION,
-                exception_category=_safe_exception_category(exc),
-            ) from exc
 
-        try:
-            results[RETRIEVER_DENSE_PLAIN_V1] = self._dense_hits(
-                query=query,
-                index_id=artifacts.dense_baseline_index_id,
-                top_k=depths[RETRIEVER_DENSE_PLAIN_V1],
-                settings=self.settings,
-            )
-        except ArmExecutionError as exc:
-            raise _bind_arm_failure(
-                exc,
-                retriever=RETRIEVER_DENSE_PLAIN_V1,
-                default_reason=PoolFailureReason.DENSE_BASELINE_FAILED,
-                safe_message="dense baseline retrieval failed",
-            ) from exc
-        except Exception as exc:
-            raise ArmExecutionError(
-                "dense baseline retrieval failed",
-                reason=PoolFailureReason.DENSE_BASELINE_FAILED,
-                retriever=RETRIEVER_DENSE_PLAIN_V1,
-                stage=PoolFailureStage.RETRIEVER_EXECUTION,
-                exception_category=_safe_exception_category(exc),
-            ) from exc
-
-        try:
-            results[RETRIEVER_DENSE_MODEL_QUERY_PROMPT_V1] = self._dense_hits(
-                query=query,
-                index_id=artifacts.dense_baseline_index_id,
-                top_k=depths[RETRIEVER_DENSE_MODEL_QUERY_PROMPT_V1],
-                settings=settings_query_prompt(self.settings),
-            )
-        except ArmExecutionError as exc:
-            raise _bind_arm_failure(
-                exc,
-                retriever=RETRIEVER_DENSE_MODEL_QUERY_PROMPT_V1,
-                default_reason=PoolFailureReason.DENSE_QUERY_PROMPT_FAILED,
-                safe_message="dense query-prompt retrieval failed",
-            ) from exc
-        except Exception as exc:
-            raise ArmExecutionError(
-                "dense query-prompt retrieval failed",
-                reason=PoolFailureReason.DENSE_QUERY_PROMPT_FAILED,
-                retriever=RETRIEVER_DENSE_MODEL_QUERY_PROMPT_V1,
-                stage=PoolFailureStage.RETRIEVER_EXECUTION,
-                exception_category=_safe_exception_category(exc),
-            ) from exc
-
-        try:
-            results[RETRIEVER_DENSE_ARM_H_V1] = self._dense_hits(
-                query=query,
-                index_id=artifacts.dense_arm_h_index_id,
-                top_k=depths[RETRIEVER_DENSE_ARM_H_V1],
-                settings=settings_arm_h(self.settings),
-            )
-        except ArmExecutionError as exc:
-            raise _bind_arm_failure(
-                exc,
-                retriever=RETRIEVER_DENSE_ARM_H_V1,
-                default_reason=PoolFailureReason.DENSE_ARM_H_FAILED,
-                safe_message="dense Arm H retrieval failed",
-            ) from exc
-        except Exception as exc:
-            raise ArmExecutionError(
-                "dense Arm H retrieval failed",
-                reason=PoolFailureReason.DENSE_ARM_H_FAILED,
-                retriever=RETRIEVER_DENSE_ARM_H_V1,
-                stage=PoolFailureStage.RETRIEVER_EXECUTION,
-                exception_category=_safe_exception_category(exc),
-            ) from exc
-
-        try:
-            dense_branch = [
-                RankedBranchHit(
-                    chunk_id=h.chunk_id, rank=h.rank, score=float(h.score or 0.0)
-                )
-                for h in results[RETRIEVER_DENSE_PLAIN_V1]
-            ]
-            lex_branch = [
-                RankedBranchHit(
-                    chunk_id=h.chunk_id, rank=h.rank, score=float(h.score or 0.0)
-                )
-                for h in results[RETRIEVER_LEXICAL_PLAIN_V1]
-            ]
-            fusion = ReciprocalRankFusion(rrf_k=int(self.settings.fusion.rrf_k))
-            fused = fusion.fuse(dense=dense_branch, lexical=lex_branch)
-            hybrid_top = fused[: depths[RETRIEVER_HYBRID_RRF_V1]]
-            results[RETRIEVER_HYBRID_RRF_V1] = [
-                ArmHit(
-                    chunk_id=item.chunk_id,
-                    rank=i,
-                    score=float(item.rrf_score),
-                )
-                for i, item in enumerate(hybrid_top, start=1)
-            ]
-        except Exception as exc:
-            raise ArmExecutionError(
-                "hybrid reciprocal-rank fusion failed",
-                reason=PoolFailureReason.HYBRID_RRF_FAILED,
-                retriever=RETRIEVER_HYBRID_RRF_V1,
-                stage=PoolFailureStage.HYBRID_FUSION,
-                exception_category=_safe_exception_category(exc),
-            ) from exc
-
-        try:
-            # Rerank over hybrid depth-50 pool; emit top 20.
-            pool = results[RETRIEVER_HYBRID_RRF_V1]
-            text_by_id: dict[str, str] = {}
-            for arm_hits in results.values():
-                for hit in arm_hits:
-                    if hit.text and hit.chunk_id not in text_by_id:
-                        text_by_id[hit.chunk_id] = hit.text
-            for hit in pool:
-                if hit.chunk_id in text_by_id:
-                    continue
-                try:
-                    text_by_id[hit.chunk_id] = resolve_seed_text_from_chunk_set(
-                        self.settings,
-                        chunk_set_id=artifacts.chunk_set_id,
-                        chunk_id=hit.chunk_id,
+        def admit(arm, config, mode, selected):
+            if arm not in self._sessions:
+                self._sessions[arm] = self._admitted.enter_context(
+                    open_diagnostic_retrieval(
+                        config,
+                        artifacts.corpus_name,
+                        mode,
+                        qdrant=self._qdrant,
+                        reranker=self._reranker,
+                        selection=selected,
+                        dense_tie_policy=BACKEND_ORDER_TIE_POLICY,
                     )
-                except Exception as exc:
-                    raise ArmExecutionError(
-                        "rerank candidate passage text is unavailable",
-                        reason=PoolFailureReason.HYBRID_RERANK_FAILED,
-                        retriever=RETRIEVER_HYBRID_RERANK_V1,
-                        stage=PoolFailureStage.CANDIDATE_PROVENANCE,
-                        exception_category=_safe_exception_category(exc),
-                    ) from exc
-            pairs = [
-                RerankerPair(
-                    chunk_id=h.chunk_id,
-                    query_text=query,
-                    passage_text=text_by_id[h.chunk_id],
                 )
-                for h in pool
-            ]
-            scores = self._get_reranker().score_pairs(pairs)
-            scored = list(zip(pool, scores, strict=True))
-            scored.sort(key=lambda item: (-item[1], item[0].chunk_id))
-            top_n = scored[: depths[RETRIEVER_HYBRID_RERANK_V1]]
-            results[RETRIEVER_HYBRID_RERANK_V1] = [
-                ArmHit(
-                    chunk_id=hit.chunk_id,
-                    rank=i,
-                    score=float(score),
-                    document_id=hit.document_id,
-                    text=text_by_id.get(hit.chunk_id),
-                    section_path=hit.section_path,
-                )
-                for i, (hit, score) in enumerate(top_n, start=1)
-            ]
-        except ArmExecutionError as exc:
-            raise _bind_arm_failure(
-                exc,
-                retriever=RETRIEVER_HYBRID_RERANK_V1,
-                default_reason=PoolFailureReason.HYBRID_RERANK_FAILED,
-                safe_message="hybrid reranking failed",
-            ) from exc
-        except Exception as exc:
-            raise ArmExecutionError(
-                "hybrid reranking failed",
-                reason=PoolFailureReason.HYBRID_RERANK_FAILED,
-                retriever=RETRIEVER_HYBRID_RERANK_V1,
-                stage=PoolFailureStage.RERANK,
-                exception_category=_safe_exception_category(exc),
-            ) from exc
+            return self._sessions[arm]
 
-        return {
-            arm: [
+        results: dict[str, list[RetrievalHit]] = {}
+
+        def record(arm, ranked):
+            results[arm] = [
                 RetrievalHit(
-                    retriever=arm,
-                    chunk_id=h.chunk_id,
-                    rank=h.rank,
-                    score=h.score,
+                    retriever=arm, chunk_id=candidate.chunk_id, rank=rank, score=score
                 )
-                for h in arm_hits
+                for rank, (candidate, score) in enumerate(ranked, 1)
             ]
-            for arm, arm_hits in results.items()
-        }
+
+        def record_candidates(arm, candidates):
+            record(
+                arm, ((candidate, float(candidate.score)) for candidate in candidates)
+            )
+
+        def execute(arm, reason, stage, work):
+            try:
+                return work()
+            except Exception as exc:
+                category = _safe_exception_category(exc)
+                if isinstance(exc, DenseRetrievalError) and exc.stage is not None:
+                    stage = PoolFailureStage(exc.stage)
+                    if stage == PoolFailureStage.CANDIDATE_IDENTITY:
+                        reason = PoolFailureReason.CANDIDATE_IDENTITY_INVALID
+                        category = PoolExceptionCategory.INVALID_CANDIDATE
+                elif isinstance(exc, RetrievalAdmissionError):
+                    stage = PoolFailureStage.INDEX_PREFLIGHT
+                raise ArmExecutionError(
+                    "candidate pooling arm failed",
+                    reason=reason,
+                    retriever=arm,
+                    stage=stage,
+                    exception_category=category,
+                ) from exc
+
+        pooled_settings = settings.model_copy(deep=True)
+        pooled_settings.reranker.input_k = depths[RETRIEVER_HYBRID_RRF_V1]
+        pooled_settings.reranker.output_k = depths[RETRIEVER_HYBRID_RERANK_V1]
+
+        baseline = execute(
+            RETRIEVER_DENSE_PLAIN_V1,
+            PoolFailureReason.DENSE_BASELINE_FAILED,
+            PoolFailureStage.INDEX_PREFLIGHT,
+            lambda: admit(
+                RETRIEVER_DENSE_PLAIN_V1,
+                pooled_settings,
+                "hybrid-rerank",
+                selection(
+                    artifacts.dense_baseline_index_id, artifacts.lexical_index_id
+                ),
+            ),
+        )
+        lexical = execute(
+            RETRIEVER_LEXICAL_PLAIN_V1,
+            PoolFailureReason.LEXICAL_RETRIEVAL_FAILED,
+            PoolFailureStage.RETRIEVER_EXECUTION,
+            lambda: baseline.retain_branch(
+                "lexical",
+                query=query,
+                depth=depths[RETRIEVER_LEXICAL_PLAIN_V1],
+            ),
+        )
+        record_candidates(RETRIEVER_LEXICAL_PLAIN_V1, lexical.candidates())
+        dense = execute(
+            RETRIEVER_DENSE_PLAIN_V1,
+            PoolFailureReason.DENSE_BASELINE_FAILED,
+            PoolFailureStage.RETRIEVER_EXECUTION,
+            lambda: baseline.retain_branch(
+                "dense",
+                query=query,
+                depth=depths[RETRIEVER_DENSE_PLAIN_V1],
+            ),
+        )
+        record_candidates(RETRIEVER_DENSE_PLAIN_V1, dense.candidates())
+
+        def dense_arm(arm, config, index_id, depth):
+            operation = admit(arm, config, "dense", selection(index_id))
+            return operation.retrieve(query=query, top_k=depth).candidates
+
+        for arm, configure, index_id, reason in (
+            (
+                RETRIEVER_DENSE_MODEL_QUERY_PROMPT_V1,
+                settings_query_prompt,
+                artifacts.dense_baseline_index_id,
+                PoolFailureReason.DENSE_QUERY_PROMPT_FAILED,
+            ),
+            (
+                RETRIEVER_DENSE_ARM_H_V1,
+                settings_arm_h,
+                artifacts.dense_arm_h_index_id,
+                PoolFailureReason.DENSE_ARM_H_FAILED,
+            ),
+        ):
+            hits = execute(
+                arm,
+                reason,
+                PoolFailureStage.RETRIEVER_EXECUTION,
+                lambda arm=arm, configure=configure, index_id=index_id: dense_arm(
+                    arm, configure(settings), index_id, depths[arm]
+                ),
+            )
+            record_candidates(arm, hits)
+        fused = execute(
+            RETRIEVER_HYBRID_RRF_V1,
+            PoolFailureReason.HYBRID_RRF_FAILED,
+            PoolFailureStage.HYBRID_FUSION,
+            lambda: baseline.fuse_retained(
+                dense, lexical, depth=depths[RETRIEVER_HYBRID_RRF_V1]
+            ),
+        )
+        record_candidates(RETRIEVER_HYBRID_RRF_V1, fused.candidates())
+        scores = execute(
+            RETRIEVER_HYBRID_RERANK_V1,
+            PoolFailureReason.HYBRID_RERANK_FAILED,
+            PoolFailureStage.RERANK,
+            lambda: baseline.rerank_retained(
+                fused, depth=depths[RETRIEVER_HYBRID_RERANK_V1]
+            ),
+        )
+        record(RETRIEVER_HYBRID_RERANK_V1, scores)
+        return results
