@@ -144,7 +144,10 @@ should not override the current disposition here.
   pre-reuse ceiling is 300 cells and 150 wall-clock
   minutes (60 minutes for Stage A, 90 for Stage B); stop at either stage
   ceiling, the total ceiling, or the first material execution/integrity
-  failure. Reuse historical cells only after exact rendered input, snapshot,
+  failure. The 150-minute ceiling is a proposal requiring separate supervisor
+  qualification; the currently qualified campaign supervisor is capped at 30
+  minutes. The 16-cell CRBR-03 duration is not a calibrated 300-cell runtime
+  estimate. Reuse historical cells only after exact rendered input, snapshot,
   scope, artifact, retrieval-contract and evidence identity are verified;
   otherwise retain them as historical comparisons and execute the matched
   condition. These populations remain development and regression evidence,
