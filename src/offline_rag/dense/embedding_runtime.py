@@ -268,13 +268,20 @@ class QualifiedEmbeddingRuntime:
         if isinstance(effective, int) and effective > 0:
             self.effective_batch_size = effective
 
-    def describe_query_computation(self, text: str):
+    def describe_query_computation(
+        self, text: str
+    ) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
         backend = self._ensure_ready()
         render = getattr(backend, "effective_query_input", None)
-        installed = self.representation.installed_manifest
-        if not callable(render) or not installed:
+        if not callable(render):
             return None, None
-        return {**render(text), "encoding": self.query_text_contract}, {
+
+        rendered_input = {**render(text), "encoding": self.query_text_contract}
+        installed = self.representation.installed_manifest
+        if not installed:
+            return rendered_input, None
+
+        return rendered_input, {
             "verified_representation_manifest": installed,
             "model": self.model_id,
             "revision": self.model_revision,
