@@ -118,16 +118,60 @@ should not override the current disposition here.
   AUTHORIZED.
 - [ ] **Slice 18F — Reproducible Model Representation Build & Provisioning** —
   SCOPE HUMAN ACCEPTED / DESIGN PENDING / IMPLEMENTATION NOT AUTHORIZED.
-- [ ] **Embedding Artifact Modernization and Computational Reuse** — DEFERRED
-  until CRBR-03 is completed and reviewed; tracked by `seneca-7vb`, blocked by
-  the open `seneca-cw2` workstream. Inventory legacy/current representation
-  formats; plan verified-manifest migration without unnecessary weight
-  downloads; qualify model/tokenizer/numerical/execution identities, historical
-  index compatibility, and safe process-local reuse; measure cold-start,
+- [x] **CRBR-03 — Single-query retrieval development investigation** —
+  COMPLETE / ACCEPTED at canonical baseline `a7b0eb6597b75b887bebde6c40e52e075de1e639`.
+  In the frozen 16-cell matrix, prompt-prefixed encoding with C3 acquired and
+  assembled the exact MReX reference at both depths; raw encoding at depth 256
+  discovered MReX but did not nominate the reference; raw depth 30 did not
+  select MReX for source-local search. Combining terminology with C3 nominated
+  the target under prompt encoding but excluded it at context assembly. Direct
+  anchors remained protected. This is single-query development evidence only;
+  answer quality and general retrieval superiority were not measured. Preserve
+  the primary archive and its timing limitations.
+- [ ] **CRBR-04 — Encoding/depth and complementary-acquisition qualification**
+  — DESIGN / EVIDENCE RECONCILIATION ONLY. Use the frozen 24-question
+  terminology development population and six KDV regression questions. Stage
+  A compares direct-only T0 under Q0-Q3 (raw/prompt-prefixed encoding × depth
+  30/256), at most 120 cells. Stage B fixes Q0 plus Q*, where Q* is selected
+  from Q1-Q3 by highest macro-average per-query exact-reference recall on the
+  24-question set. Tie-break by lower median retrieval-plus-assembly latency,
+  then Q1/Q2/Q3 order. Run T1/T2/T3 on both configurations and both
+  populations, at most 180 additional cells. Hold the revision-10 snapshot,
+  20-source scope, canonical engine, BGE policy, five direct anchors,
+  child-only assembly and 6,000-token context fixed; keep recovery and
+  generation off. Capture exact rendered inputs, artifact identities, stage
+  rankings, source eligibility, nomination lineage, evidence and costs. The
+  pre-reuse ceiling is 300 cells and 150 wall-clock
+  minutes (60 minutes for Stage A, 90 for Stage B); stop at either stage
+  ceiling, the total ceiling, or the first material execution/integrity
+  failure. Reuse historical cells only after exact rendered input, snapshot,
+  scope, artifact, retrieval-contract and evidence identity are verified;
+  otherwise retain them as historical comparisons and execute the matched
+  condition. These populations remain development and regression evidence,
+  not independent efficacy evidence. No CRBR-04 execution is authorized by
+  this roadmap entry.
+- [ ] **AEA retained-evidence replay** — PROPOSED / NOT EXECUTED; tracked by
+  `seneca-9nk`. Existing 24-question observations retain direct and channel
+  candidate lists, scores, nomination lineage, original child text and token
+  accounting. A later provider-free replay can compare bounded reallocations
+  of those recorded candidates and separately vary context budgets while
+  holding nominations fixed. It cannot establish results for candidates
+  outside retained populations, new retrieval rankings, or reranker scores for
+  newly admitted passages. No AEA replay or implementation is authorized here.
+- [ ] **Embedding Artifact Modernization and Computational Reuse** — DEFERRED;
+  tracked by `seneca-7vb` and remains deferred while the broader `seneca-cw2`
+  research issue is open. CRBR-03 is completed and accepted, so that former
+  prerequisite is satisfied. Inventory legacy/current representation formats;
+  plan verified-manifest migration without unnecessary weight downloads;
+  qualify model/tokenizer/numerical/execution identities, historical index
+  compatibility, and safe process-local reuse; measure cold-start,
   repeated-work, memory, and reuse costs on CPU/GPU for embedding and reranking
-  adapters. Coordinate with AEA research `seneca-9nk`; it is not a scheduling
-  prerequisite. This roadmap item authorizes no implementation, migration,
-  model download, or production configuration change.
+  adapters. Add investigation of shared model-weight residency across
+  compatible query-encoding contracts; CRBR-03 memory growth motivates the
+  question but does not establish duplicated weights as its cause. Coordinate
+  with AEA research `seneca-9nk`; it is not a scheduling prerequisite. This
+  roadmap item authorizes no implementation, migration, model download, or
+  production configuration change.
 - [ ] **Slice 18G — Canonical Documentation & Portfolio Narrative** — PLANNED /
   NOT AUTHORIZED. Produce coherent public documentation from accepted behavior
   and audited metric semantics.
