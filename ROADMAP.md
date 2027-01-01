@@ -3703,3 +3703,52 @@ The six-case KDV-06C development campaign is complete and accepted. Follow the
 for the opt-in integration candidate, the return to SP06–SP09, and the proposed
 unseen-question comparison. Revisit KDV-07 only if separate evidence establishes
 a repeatable sufficiency gap.
+
+### Research convergence after CRBR-03 and AEA-R1
+
+The source-representation and retained-acquisition review is recorded in the
+[2027-01-01 research convergence handoff](docs/evidence/retrieval-quality/RESEARCH_CONVERGENCE_20270101.md).
+This adds dependencies to the existing workstreams; it does not replace the
+accepted Semantic Profile V2 / SP01–SP10 roadmap or the existing canonical
+retrieval engine.
+
+Current dispositions:
+
+- **CRBR-03:** accepted single-query development investigation. Its evidence
+  separates source discovery, local nomination, and context allocation; it
+  does not establish general retrieval superiority or answer-quality gains.
+- **AEA-R1:** retained-evidence replay and corrected exclusion accounting are
+  complete for the 24-question development population. Twenty-six of 96
+  reference pairs were absent from all retained context-acquisition pools;
+  changing only nomination scheduling or context size cannot recover them.
+  Reference membership remains distinct from technical answer completeness.
+- **SRI-01:** the 20-source / 6,799-child identity audit is complete, with
+  source, parsed artifact, and child artifact bindings verified. Text and
+  structure anomalies are recorded as indicators, not silently classified as
+  corruption. The review and any SRI-02 correction remain pending.
+- **SAQ-01:** the missing-reference register and retrospective query-derived
+  source-intent map are complete. The map is explicitly not blind or
+  preregistered. SAQ-02 is prepared for a 72-context retained-only replay at
+  6,000 tokens; it has not run.
+- **TIE-01:** proposition-level assessment criteria are prepared for SOL
+  review. No single weighted answer-quality score is defined.
+- **GTS-01:** 18 matched baseline/treatment context pairs are prepared in
+  private custody, with one instruction-only treatment delta. GTS-02 would
+  require separate Human authority for up to 36 fresh submissions; no request
+  has been sent.
+- **CRBR-04:** Stage A (Q0–Q3 × direct-only T0) and Stage B (Q0–Q3 × C3 T1)
+  retain the 30-question population. If later authorized, use four
+  Q×T-specific 30-question batches per stage under the existing 30-minute
+  supervisor; do not assume reuse without a complete stage identity. Stage C
+  remains conditional. No CRBR-04 cell has run under this plan.
+
+The semantic-profile lineages remain distinct: SP01 is an accepted
+provider-free contract and deterministic preparation; SP02E is accepted
+provider-free; the fixed G1 experiment remains incomplete and retired, and no
+comprehensive generated profile exists. PF-BETA provides deterministic source
+inspection, not complete generated terminology. PF05, profile-v2 materialization,
+comprehensive acronym/mnemonic resolution, and SP06–SP10 remain gated by
+profile-quality and independent-efficacy evidence. Keep `seneca-cw2` and
+`seneca-9nk` open, `seneca-7vb` deferred, and KDV-07 deferred. No implementation,
+retrieval, generation, activation, or main merge is authorized by this roadmap
+entry.
