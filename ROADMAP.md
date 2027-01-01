@@ -129,38 +129,67 @@ should not override the current disposition here.
   answer quality and general retrieval superiority were not measured. Preserve
   the primary archive and its timing limitations.
 - [ ] **CRBR-04 — Encoding/depth and complementary-acquisition qualification**
-  — DESIGN / EVIDENCE RECONCILIATION ONLY. Use the frozen 24-question
-  terminology development population and six KDV regression questions. Stage
-  A compares direct-only T0 under Q0-Q3 (raw/prompt-prefixed encoding × depth
-  30/256), at most 120 cells. Stage B fixes Q0 plus Q*, where Q* is selected
-  from Q1-Q3 by highest macro-average per-query exact-reference recall on the
-  24-question set. Tie-break by lower median retrieval-plus-assembly latency,
-  then Q1/Q2/Q3 order. Run T1/T2/T3 on both configurations and both
-  populations, at most 180 additional cells. Hold the revision-10 snapshot,
-  20-source scope, canonical engine, BGE policy, five direct anchors,
-  child-only assembly and 6,000-token context fixed; keep recovery and
-  generation off. Capture exact rendered inputs, artifact identities, stage
-  rankings, source eligibility, nomination lineage, evidence and costs. The
-  pre-reuse ceiling is 300 cells and 150 wall-clock
-  minutes (60 minutes for Stage A, 90 for Stage B); stop at either stage
-  ceiling, the total ceiling, or the first material execution/integrity
-  failure. The 150-minute ceiling is a proposal requiring separate supervisor
-  qualification; the currently qualified campaign supervisor is capped at 30
-  minutes. The 16-cell CRBR-03 duration is not a calibrated 300-cell runtime
-  estimate. Reuse historical cells only after exact rendered input, snapshot,
-  scope, artifact, retrieval-contract and evidence identity are verified;
-  otherwise retain them as historical comparisons and execute the matched
-  condition. These populations remain development and regression evidence,
-  not independent efficacy evidence. No CRBR-04 execution is authorized by
-  this roadmap entry.
-- [ ] **AEA retained-evidence replay** — PROPOSED / NOT EXECUTED; tracked by
-  `seneca-9nk`. Existing 24-question observations retain direct and channel
-  candidate lists, scores, nomination lineage, original child text and token
-  accounting. A later provider-free replay can compare bounded reallocations
-  of those recorded candidates and separately vary context budgets while
-  holding nominations fixed. It cannot establish results for candidates
-  outside retained populations, new retrieval rankings, or reranker scores for
-  newly admitted passages. No AEA replay or implementation is authorized here.
+  — REVISED DESIGN / EXECUTION NOT AUTHORIZED. The frozen 30-question
+  development population is the 24 terminology cases plus the six KDV
+  regression questions. Preserve Q0/Q1/Q2/Q3 as raw/depth-30,
+  prompt-prefixed/depth-30, raw/depth-256, and prompt-prefixed/depth-256.
+  Stage A runs all four Q factors with T0 (direct only) over all 30 questions:
+  120 cells. Stage B runs all four Q factors with T1 (direct plus C3) over the
+  same 30 questions: 120 cells. Complete both stages before selecting any
+  configuration so encoding, depth, and their interaction with C3 remain
+  paired. Stage C will be scoped only after Stage A/B and AEA-R1, including
+  terminology-only T2 and combined T3 where the evidence supports a bounded
+  comparison; no Stage C cell count is frozen yet.
+
+  Proposed batches contain one Q factor across the 30 questions: Q0, Q1, Q2,
+  and Q3 for Stage A, followed by the same four Q batches for Stage B (eight
+  batches, 30 cells each). A model stays resident within each batch; each
+  separate supervisor invocation incurs and records cold initialization inside
+  its 30-minute deadline, and no process-local reuse crosses batch boundaries.
+  CRBR-03's 16-cell campaign took 417.37 seconds overall; its T0 and T1 cell
+  means were 18.94 and 21.15 seconds, with a 39.05-second maximum across all
+  cells. Linear 30-cell mean projections are about 9.5 minutes for T0 and 10.6
+  minutes for T1; projecting the observed maximum gives about 19.5 minutes
+  before initialization. These are planning estimates, not a calibrated
+  guarantee for 30 distinct questions. The existing supervisor's 30-minute
+  deadline and 60-second shutdown grace remain unchanged. The eight-batch hard
+  maximum is 240 minutes of execution deadlines plus at most eight grace
+  periods. Stop on a batch deadline or material integrity failure, preserve
+  partial evidence, and do not retry automatically.
+
+  Hold the accepted revision-10 snapshot, 20-source scope, canonical engine,
+  BGE, five direct anchors, child-only assembly, 6,000-token context, and
+  disabled recovery/generation fixed. Record rendered inputs, artifact and
+  execution identities, complete stage rankings, source eligibility, channel
+  lineage, context inclusion/exclusion, tokens, and cold/warm/runtime costs.
+  No query-vector reuse is permitted where the legacy embedding runtime
+  supplies no qualified representation profile; other reuse requires the
+  canonical complete stage identity and is reported per computation. The
+  development population is not an independent efficacy benchmark. Stage
+  execution needs separate Human authorization.
+- [ ] **AEA retained-evidence replay** — COMPLETE / READY FOR SOL REVIEW;
+  research remains open under `seneca-9nk`. AEA-R1 replayed only the retained
+  24-question evidence. It first reproduced all 96 historical T0-T3 contexts
+  exactly with the accepted canonical `ContextExpander` and terminology/C3
+  interleave implementation. It then replayed five frozen terminology/C3
+  scheduling proportions plus the original combined interleave and a direct-
+  only control at 3,000, 6,000 and 12,000 tokens (504 contexts). At 6,000
+  tokens, per-query macro exact-reference recall was 0.767 for the original
+  combined control, 0.794 for 100/0 terminology/C3, 0.787 for 75/25, 0.713
+  for 25/75, and 0.487 for 0/100; the 50/50 schedule exactly reproduced the
+  original control. The original control covered 60/96 reference child IDs
+  and 32/36 source/page groups; 100/0 covered 65/96 and 33/36. All five
+  direct anchors were preserved in every feasible replay. At 12,000 tokens,
+  the combined control covered 66/96 references and 100/0 covered 68/96.
+  These are retained-population assembly/reference observations only; they
+  do not score technical usefulness, answer completeness, or relevance of
+  non-reference evidence. Source diversity and the full passages, nomination
+  decisions, nonfits, and lineages are retained in the private AEA-R1 archive.
+  Results are not deployable adaptive-routing performance. No new retrieval or
+  model work occurred. Private primary-evidence archive:
+  `/home/user/.local/share/seneca/qualifications/AEA_R1_RETAINED_EVIDENCE_20261231.zip`,
+  SHA-256 `3ee99cd460a4afc601a3365c4a4a8d92cd811938de0d3da73c9a3c299e15c91d`.
+  See `seneca-9nk` for the archive identity and detailed paired analysis.
 - [ ] **Embedding Artifact Modernization and Computational Reuse** — DEFERRED;
   tracked by `seneca-7vb` and remains deferred while the broader `seneca-cw2`
   research issue is open. CRBR-03 is completed and accepted, so that former
