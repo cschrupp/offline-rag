@@ -3791,6 +3791,12 @@ Local Qwen4 message counts are available for all 36 fixed requests. Exact
 server framing and loaded artifact verification remain open. GTS-02 requires
 readiness and separate authority. CRBR-04 remains held.
 
+SOL accepted and closed the retained allocation investigation. S1 assembled
+68/70 available reference pairs. SAQ-03 remains held. TIE-01 and the GTS-01
+design are accepted for development evaluation with disclosed runtime
+limitations. GTS-02 awaits explicit approval of the historical endpoint and
+qualification of supervision for the proposed 120-minute campaign.
+
 The semantic-profile lineages remain distinct: SP01 is an accepted
 provider-free contract and deterministic preparation; SP02E is accepted
 provider-free; the fixed G1 experiment remains incomplete and retired, and no

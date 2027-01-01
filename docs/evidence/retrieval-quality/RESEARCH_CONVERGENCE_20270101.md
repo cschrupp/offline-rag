@@ -106,6 +106,44 @@ Effective provider rendering, grammar overhead and loaded GGUF bytes remain
 unverified. These local measurements do not qualify full runtime input counts.
 The 36-entry counterbalanced ledger remains unsubmitted and GTS-02 is blocked.
 
+### SAQ-02 closeout and GTS-02 admission
+
+SOL accepted the corrected S1 replay at documentation candidate
+`3d2581826e015d8cc43401ffe012dbd8a5925d59` and independently verified the
+private archive SHA-256
+`bd2fb2a055016e0a22b5066026d2c423ad6f473a47deebb2814372b7ecbc1f2f`.
+The allocation investigation is closed. S1 assembled 68 of 96 reference pairs,
+including 68 of the 70 pairs available in the retained candidate population.
+Both controls assembled 60 of 96. S1 gained eight and lost zero exact
+references against either control, with context membership changes in 19
+questions. Displacement included useful as well as non-useful passages.
+S1 leads this development comparison. Technical completeness and answer
+quality require separate assessment. SAQ-03 remains held.
+
+TIE-01 is accepted for development evaluation with the frozen two-inventory
+framework. Reviewers inspect full passages and applicability conditions before
+assigning support. New propositions identified after response review belong
+in exploratory findings. The original invalid S1 and frozen evidence remain
+in private custody.
+
+The GTS-02 proposal specifies the historical Qwen4 LAN endpoint and a
+120-minute campaign ceiling including shutdown. Endpoint approval is still
+required by the proposal. The qualified CRBR-03 supervisor rejects execution
+deadlines above 1,800 seconds and shutdown grace above 60 seconds. It cannot
+admit the proposed campaign as one supervised run. The historical KDV runner
+uses a 240-second provider HTTP read timeout with retries disabled. The GTS
+runner must verify the effective timeout at dispatch and enforce its own
+campaign deadline independently. Under the 120-minute proposal, incomplete
+cells remain possible at the historical per-request timeout.
+
+The first two ledger entries remain the frozen NPHI Arm A pair, with local
+message counts of 2,822 and 2,944 tokens. They consume two of the 36 submissions
+when authorized and are the embedded runtime qualification. Before dispatch,
+bind the exact request hashes, runtime metadata and idle slot, and confirm the
+exclusive operational window and a qualified campaign supervisor. Provider
+framing is measured from returned usage where available. The ledger stands at
+zero submissions.
+
 ## Scope and disposition
 
 This increment reconciles the accepted CRBR-03 and AEA-R1 evidence with the semantic-profile and terminology roadmap. It completed SRI-01 with read-only artifact inspection and completed SAQ-01 using retained retrieval evidence. It prepared TIE-01 assessment criteria, three deterministic SAQ-02 replay policies, and exact GTS-01 paired request bodies from the retained KDV contexts.
