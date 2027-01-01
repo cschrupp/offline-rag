@@ -7,6 +7,56 @@
 **Working branch:** `research/convergence-20270101`
 **Primary evidence:** retained in private custody; source-derived text and model interactions are not committed to Git.
 
+### 2027-01-01 retained-only execution update
+
+This dated addendum supersedes the execution-status statements below without
+rewriting their historical preparation record. The authorized SAQ-02 run
+executed 72 retained-context assembly operations (24 each for S0, S1, and S2)
+in 15.006 seconds, with zero retrieval, embedding, reranking, generation, or
+rewriter calls. S0 reproduced the retained historical assembly exactly for
+24/24 questions. S2 passed independent order validation for 24/24 questions.
+The private runner's S1 implementation omitted the non-requested stable-order
+remainder before applying the nomination ceiling; all 24 S1 outputs are
+preserved but invalid for scientific comparison. No S1 retry was run, and a
+corrected replay requires a new disposition because the 72-operation
+authorization was consumed.
+
+For valid S0 and S2, descriptive exact-reference results were identical:
+macro nomination recall 0.4685, macro assembled recall 0.7669, micro
+nomination recall 0.5208, and micro assembled recall 0.6250 over the frozen
+24-question development population and 96 references. S2 changed assembled
+membership in one case, displacing one and adding two non-reference passages;
+it gained or lost no exact reference. Mean assembled tokens were 5,650.2 for
+S0 and 5,647.8 for S2 (maximum 5,998 for both). These measurements do not
+establish passage usefulness, technical completeness, or general efficacy.
+The exact contexts and source bindings remain in private custody.
+
+TIE-01 now has an amended 11-dimension rubric plus a two-phase evidence/answer
+assessment contract. A private evidence-side inventory records 40
+question-level propositions, maps them across 18 exact contexts, and binds
+153 exact quote spans to prompt handles and retained trace evidence-unit IDs.
+The source-side inventory was prepared from source text in the retained
+request evidence without loading answer bodies. It is limited to those
+retained passages, is not a comprehensive source-wide inventory, and remains
+nonblind because historical reviewer exposure is known. The pair prompts,
+settings, and schemas were mechanically compared. No answer-side assessment
+has been performed.
+GTS-01's 36 exact request bodies remain prepared and unsubmitted. The
+historical manifest query digest differs from the digest of the exact
+transmitted query in all 18 pairs, while the query parsed from each prompt
+matches its retained trace. These identities remain distinct. Current
+PolyStrata/runtime and exact Qwen4 rendered-token preflight remain open; no
+generation authority is implied.
+
+The private closeout package is
+`SAQ02_TIE01_GTS01_CLOSEOUT_20270101.zip` (SHA-256
+`3285a24fde71ab9ee65ed03c3d431add707489ccb402bc08bcf3d1b1770dd6a2`). It
+contains the original review archive byte-for-byte,
+the 72 raw assembly records, frozen protocol, invalid-S1 finding, TIE-01
+criteria amendment, GTS-01 readiness record, and reproducibility scripts.
+Private source-derived material and prompt/response bodies are not committed
+to Git.
+
 ## Scope and disposition
 
 This increment reconciles the accepted CRBR-03 and AEA-R1 evidence with the semantic-profile and terminology roadmap. It completed SRI-01 with read-only artifact inspection and completed SAQ-01 using retained retrieval evidence. It prepared TIE-01 assessment criteria, three deterministic SAQ-02 replay policies, and exact GTS-01 paired request bodies from the retained KDV contexts.

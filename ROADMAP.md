@@ -3742,6 +3742,40 @@ Current dispositions:
   supervisor; do not assume reuse without a complete stage identity. Stage C
   remains conditional. No CRBR-04 cell has run under this plan.
 
+#### 2027-01-01 retained-only follow-up
+
+The preceding bullets preserve the status at the time of the original
+roadmap entry. The later authorized SAQ-02 replay completed 72 retained
+context operations. S0 exactly reproduced all 24 historical assembly
+outcomes; S2 passed independent policy-order validation for all 24. The S1
+runner omitted the non-requested remainder before enforcing the 30-candidate
+cap, so its 24 outputs are retained but invalid and excluded from comparison.
+The authorized operation ceiling is spent; do not retry S1 without a new
+disposition.
+
+Valid S0 and S2 had equal descriptive exact-reference recall over the frozen
+24-question development population: macro nomination 0.4685, macro assembled
+0.7669, micro nomination 0.5208, and micro assembled 0.6250. S2 changed final
+membership for one question but gained or lost no exact reference. These
+results do not establish technical completeness or general efficacy.
+
+TIE-01's amended assessment criteria and a source-side inventory of 40
+question-level propositions across 18 contexts (153 exact prompt-bound quote
+spans) are prepared. The inventory uses retained request evidence only, is
+not source-wide, and is nonblind; answer-side assessment remains pending.
+GTS-01 retains 18 exact
+paired contexts / 36 unsubmitted requests. Its manifest question digests and
+transmitted-query digests differ in all 18 pairs, while query text parsed
+from the transmitted prompts agrees with retained traces; the identities
+must remain separate. Current Qwen4 runtime/rendered-token preflight remains
+pending, so GTS-02 is not ready for execution. No provider request was made.
+
+The private primary-evidence closeout is
+`SAQ02_TIE01_GTS01_CLOSEOUT_20270101.zip` (SHA-256
+`3285a24fde71ab9ee65ed03c3d431add707489ccb402bc08bcf3d1b1770dd6a2`); it
+remains outside Git. Keep SAQ-03, GTS-02, and CRBR-04 gated;
+do not treat this retained-only replay as product implementation authority.
+
 The semantic-profile lineages remain distinct: SP01 is an accepted
 provider-free contract and deterministic preparation; SP02E is accepted
 provider-free; the fixed G1 experiment remains incomplete and retired, and no
