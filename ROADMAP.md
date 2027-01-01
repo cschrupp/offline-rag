@@ -3776,6 +3776,21 @@ The private primary-evidence closeout is
 remains outside Git. Keep SAQ-03, GTS-02, and CRBR-04 gated;
 do not treat this retained-only replay as product implementation authority.
 
+#### SAQ-02-R1 and generation readiness
+
+The separate corrected S1 replay completed 24 retained contexts. It assembled
+68/96 exact references versus 60/96 for either retained control, with eight
+gains, zero exact-reference losses and evidence displacement in 19 questions.
+The CCL additions did not supply the requested expansion. Keep SAQ-03 blocked
+pending scientific review.
+
+TIE-01 now includes component assessments and a blinded review procedure.
+Read-only GTS checks recovered the historical Qwen4 model and template metadata
+and resolved the manifest digest to the full user message in all 18 pairs.
+Local Qwen4 message counts are available for all 36 fixed requests. Exact
+server framing and loaded artifact verification remain open. GTS-02 requires
+readiness and separate authority. CRBR-04 remains held.
+
 The semantic-profile lineages remain distinct: SP01 is an accepted
 provider-free contract and deterministic preparation; SP02E is accepted
 provider-free; the fixed G1 experiment remains incomplete and retired, and no

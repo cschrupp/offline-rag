@@ -57,6 +57,55 @@ criteria amendment, GTS-01 readiness record, and reproducibility scripts.
 Private source-derived material and prompt/response bodies are not committed
 to Git.
 
+### SOL disposition and SAQ-02-R1 corrective replay
+
+SOL accepted SRI-01, SAQ-01, S0 and S2 as development investigations and retained
+the procedural nonconformance for the temporary BAUER rewrite. SRI-02 remains
+blocked. The original 72 contexts and the invalid S1 outputs remain in the
+reviewed archive. The separately authorized R1 runner applied the frozen stable
+partition before the 30-nominee ceiling. Five synthetic scheduling cases and
+independent expected-order checks for all 24 frozen questions passed before
+assembly. R1 completed 24 corrected S1 contexts in 15.218 seconds with zero
+retrieval or model calls.
+
+| Policy | Nominated exact references | Assembled exact references | Macro assembled recall | Mean context tokens |
+| --- | ---: | ---: | ---: | ---: |
+| S0 retained | 50/96 | 60/96 | 76.69% | 5,650.2 |
+| S1 corrected | 54/96 | 68/96 | 82.72% | 5,673.8 |
+| S2 retained | 50/96 | 60/96 | 76.69% | 5,647.8 |
+
+Compared with S0, corrected S1 gained four nomination references and eight
+assembly references, with zero reference losses. Assembled membership changed
+for 19 questions, with 109 additions and 135 displacements. Compared with S2,
+the same 19 questions changed, with 109 additions and 136 displacements.
+All three arms assembled evidence for all 29 resolved requested-source
+instances. The CCL question gained positioning and pre-testing material
+without adding the requested expansion. In an OD case a frozen reference
+entered while an explicit corroborating definition was displaced. The private
+record includes exact passages, channel allocation, exclusions and targeted
+technical inspection. These are retrospective development observations. SAQ-03
+remains blocked.
+
+TIE-01 retains the 40 proposition families and 153 original span bindings.
+The private assessment refines 14 compound families into components, with 141
+component observations across the 18 contexts. The blinded assessment procedure
+uses opaque answer labels and freezes judgments before revealing arms. The
+retained prompt evidence remains the scope of the inventory.
+
+The historical manifest digests match the full user message including all
+evidence in 18/18 cases. Transmitted-query digests continue to identify the
+query alone. The original manifest builder was unavailable.
+
+Read-only checks on the pinned LAN endpoint reported PolyStrata 0.1.66,
+`qwen4-35b-a3b-ud-q4_k_xl`, Q4_K_XL in the reported path, 65,536 tokens, one
+slot and the historical chat-template digest. The installed Qwen4 renderer
+counted 2,315–8,617 message tokens across the 36 unchanged prepared bodies.
+Each body reserves 1,200 output tokens and the proposed safety margin is 512.
+Serialized response-format text measured 246 tokens on the local tokenizer.
+Effective provider rendering, grammar overhead and loaded GGUF bytes remain
+unverified. These local measurements do not qualify full runtime input counts.
+The 36-entry counterbalanced ledger remains unsubmitted and GTS-02 is blocked.
+
 ## Scope and disposition
 
 This increment reconciles the accepted CRBR-03 and AEA-R1 evidence with the semantic-profile and terminology roadmap. It completed SRI-01 with read-only artifact inspection and completed SAQ-01 using retained retrieval evidence. It prepared TIE-01 assessment criteria, three deterministic SAQ-02 replay policies, and exact GTS-01 paired request bodies from the retained KDV contexts.
