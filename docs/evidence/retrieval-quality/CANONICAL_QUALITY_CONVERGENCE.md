@@ -111,3 +111,33 @@ needed. Review the pilot before releasing the extension. B–A and C–B estimat
 successive effects along the chosen integration path. They do not identify all
 capability interactions. The 120-submission ceiling is a design proposal and
 confers no execution authority.
+
+## SOL acceptance and qualification handoff
+
+SOL independently accepted the provider-free implementation at
+`1eea228024101bef8011359ee0cec083ff792e2f` on the pinned main baseline
+`a7b0eb6597b75b887bebde6c40e52e075de1e639`. The accepted QC-IR01 archive
+has SHA-256 `b61ff2833b4e74c33228cc6a099fbd7d0c610e8fd067ba1857f8821d1f3ed516`.
+
+Accepted evidence includes the 24/24 corrected S1 replay, conservative source
+recognition, exact optional GTS-02 synthesis, one repair opportunity per
+grounded-answer operation for missing evidence handles, fail-closed context
+admission, synthetic attempt custody, 114 targeted passes and disabled
+configuration identity compatibility. The earlier broad runs remain
+baseline-relative with an unpinned execution tree. These limitations remain
+part of the acceptance.
+
+Implementation issue `seneca-cw2.12` is closed. Runtime measurement
+compatibility is tracked separately in `seneca-cw2.13`; it does not gate
+source-aware acquisition or synthesis qualification. The four retained
+289-token differences describe only the observed requests. The ordinary
+historical LAN adapter still skips repair when authoritative complete request
+measurement is unavailable.
+
+Independent qualification `seneca-cw2.14` remains held for independent
+reference freeze and execution approval. The next proposed steps are 72
+provider-free acquisition cells and, upon separate Human approval, a
+36-submission pilot. Repair is disabled and there is no repair reserve. A
+72-submission extension remains held, giving a revised proposed ceiling of
+108 only if both generation stages are separately authorized. Production
+promotion is a separate decision tracked in `seneca-cw2.15`.

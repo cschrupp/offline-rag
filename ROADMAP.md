@@ -3712,3 +3712,11 @@ GTS-02 synthesis policy and bounded grounded-answer repair in the canonical
 application. See [scope, configuration and qualification](docs/evidence/retrieval-quality/CANONICAL_QUALITY_CONVERGENCE.md).
 The three capabilities default to disabled. The broader source-repair work,
 CRBR-04 and independent live qualification retain their separate gates.
+
+SOL accepted the provider-free canonical quality convergence candidate
+`1eea228024101bef8011359ee0cec083ff792e2f` within its documented runtime
+and regression limitations. Implementation is closed in `seneca-cw2.12`.
+Authoritative provider request measurement is a separate, nonblocking runtime
+compatibility item (`seneca-cw2.13`). Independent acquisition and synthesis
+qualification (`seneca-cw2.14`) awaits reference freeze and execution approval.
+Production promotion (`seneca-cw2.15`) retains its separate gate.
