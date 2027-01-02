@@ -144,6 +144,38 @@ exclusive operational window and a qualified campaign supervisor. Provider
 framing is measured from returned usage where available. The ledger stands at
 zero submissions.
 
+### GTS-02 authorized execution stopped at the first cell
+
+The private GTS-02 supervisor qualified a 7,140-second active ceiling and
+60-second shutdown grace. Ten accelerated fixtures passed, covering the
+unchanged default, limit rejection, normal and failed completion, cooperative
+stop, forced termination, group cleanup, and no later dispatch after cancellation.
+
+The approved LAN runtime passed its pre-dispatch checks for Qwen4, PolyStrata
+0.1.66, the historical template digest, 65,536-token context, and one idle
+slot. The exact frozen NPHI Arm A baseline request was sent once using the
+verified 240-second HTTPX read timeout and zero retries. The runner then
+raised a TypeError because it used the response object returned by HTTPX
+`send(stream=True)` as a context manager. The original client stream was
+lost. The runner stopped before the treatment request.
+
+PolyStrata API Monitor entry `fc036a3ecf16` independently retained the response.
+The monitor request matches the outbound body as JSON and its timestamp
+matches the charged dispatch. The monitor recorded HTTP 200, finish reason
+`stop`, 3,111 prompt tokens, 142 completion tokens, zero cached prompt
+tokens and 9.119 seconds wall time. Its retained response passed the frozen
+response schema and canonical handle validation when checked offline. The
+289-token difference from the local message count is a single observed
+difference and does not isolate grammar overhead. GGUF shard bytes were
+unavailable through the verified local path.
+
+One of 36 submissions is charged, 35 remain unstarted, and there is no paired
+answer-quality result. The outgoing request, original runner, failure, monitor
+record and monitor response are preserved separately. A proposed response
+capture correction uses explicit response closing and passed synthetic HTTP
+200 and 502 checks. Any further submission requires a new disposition on the
+failed live gate and the treatment of the recovered baseline.
+
 ## Scope and disposition
 
 This increment reconciles the accepted CRBR-03 and AEA-R1 evidence with the semantic-profile and terminology roadmap. It completed SRI-01 with read-only artifact inspection and completed SAQ-01 using retained retrieval evidence. It prepared TIE-01 assessment criteria, three deterministic SAQ-02 replay policies, and exact GTS-01 paired request bodies from the retained KDV contexts.

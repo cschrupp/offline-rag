@@ -3797,6 +3797,12 @@ design are accepted for development evaluation with disclosed runtime
 limitations. GTS-02 awaits explicit approval of the historical endpoint and
 qualification of supervision for the proposed 120-minute campaign.
 
+The GTS-02 supervisor qualified the requested campaign ceiling. Live
+execution stopped after one charged submission because the runner failed to
+capture the client response stream. The API Monitor response was retained and
+validated offline. The paired analysis awaits a disposition on the failed
+gate. The remaining 35 entries are unstarted.
+
 The semantic-profile lineages remain distinct: SP01 is an accepted
 provider-free contract and deterministic preparation; SP02E is accepted
 provider-free; the fixed G1 experiment remains incomplete and retired, and no
