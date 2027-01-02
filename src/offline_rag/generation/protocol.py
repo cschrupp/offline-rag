@@ -32,6 +32,15 @@ class GeneratorResponse:
 
 
 @dataclass(frozen=True)
+class VerifiedRequestMeasurement:
+    """Exact measurement by an attested adapter of its own outbound request."""
+
+    input_tokens: int
+    effective_context_tokens: int
+    runtime_id: str
+
+
+@dataclass(frozen=True)
 class GeneratorProbeResult:
     ok: bool
     reason: str

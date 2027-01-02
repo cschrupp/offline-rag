@@ -281,6 +281,9 @@ def _render_handle_unit(
     return f"{body}\n[/EVIDENCE {handle}]"
 
 
+TECHNICAL_SYNTHESIS_V1 = "\n\nAdditional technical-completeness instruction for this experimental arm:\nAnswer every material part of the question using the supplied evidence. Preserve the conditions, limitations, units, and instrument or manufacturer applicability that qualify a technical proposition. Include relevant complementary evidence when it materially clarifies the answer, while keeping each claim tied to its supporting source. Distinguish conflicting source statements and identify their sources rather than silently resolving them. Distinguish what the supplied passages establish from what they do not establish; do not infer document-wide absence from a limited passage. Maintain the existing grounding, citation, abstention, and response-schema requirements.\n"
+
+
 def build_prompt_grounded_answer_v2(
     *,
     user_question: str,
@@ -290,6 +293,7 @@ def build_prompt_grounded_answer_v2(
     model: str,
     temperature: float,
     max_output_tokens: int,
+    technical_synthesis: bool = False,
 ) -> GeneratorRequest:
     """Build grounded_answer_v2 prompt with E-handles (no canonical ev_* citation language)."""
     evidence_parts: list[str] = []
@@ -303,9 +307,14 @@ def build_prompt_grounded_answer_v2(
         f"EVIDENCE:\n{evidence_block}\n\n"
         "Respond with grounded_answer_v2 JSON only."
     )
+    system = SYSTEM_PROMPT_GROUNDED_ANSWER_V2
+    contract = GROUNDED_ANSWER_V2
+    if technical_synthesis:
+        system += TECHNICAL_SYNTHESIS_V1
+        contract = "grounded-answer-v2-gts02-v1"
     return GeneratorRequest(
         messages=(
-            ChatMessage(role="system", content=SYSTEM_PROMPT_GROUNDED_ANSWER_V2),
+            ChatMessage(role="system", content=system),
             ChatMessage(role="user", content=user_content),
         ),
         model=model,
@@ -313,7 +322,7 @@ def build_prompt_grounded_answer_v2(
         max_output_tokens=max_output_tokens,
         response_format=_response_format_v2(),
         metadata={
-            "prompt_contract": GROUNDED_ANSWER_V2,
+            "prompt_contract": contract,
             "output_contract": OUTPUT_CONTRACT_V2_SCHEMA_R2,
         },
     )

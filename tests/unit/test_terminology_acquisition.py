@@ -1093,3 +1093,31 @@ def test_interleave_backfills_after_one_channel_exhausts_and_enforces_ceiling() 
     assert len(selected) == TERMINOLOGY_NOMINEE_LIMIT
     assert selected[0].chunk_id == "a_term_1"
     assert [item.rank for item in selected] == list(range(1, 31))
+
+
+def test_source_priority_promotes_past_ceiling_preserving_both_lineages():
+    terminology = tuple(
+        _candidate(f"a_{rank}", rank, "terminology") for rank in range(1, 30)
+    )
+    shared = _candidate("b_shared", 30, "terminology")
+    c3 = tuple(_candidate(f"a_c3_{rank}", rank, "c3") for rank in range(1, 30))
+    direct = (_candidate("a_1", 1, "direct"),)
+    inputs = {
+        "direct": direct,
+        "terminology": (*terminology, shared),
+        "c3": (*c3, _candidate("b_shared", 30, "c3")),
+    }
+    baseline = interleave_complementary_candidates(**inputs)
+    prioritized = interleave_complementary_candidates(
+        **inputs, preferred_document_ids=frozenset({"doc_b"})
+    )
+    assert "b_shared" not in {item.chunk_id for item in baseline}
+    assert prioritized[0].chunk_id == "b_shared"
+    assert prioritized[0].metadata["acquisition_channels"] == ["c3", "terminology"]
+    assert [
+        item["original_channel_rank"]
+        for item in prioritized[0].metadata["acquisition_lineages"]
+    ] == [30, 30]
+    assert [item.chunk_id for item in prioritized[1:]] == [
+        item.chunk_id for item in baseline[:-1]
+    ]

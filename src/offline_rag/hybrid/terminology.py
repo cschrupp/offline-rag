@@ -870,6 +870,7 @@ def interleave_complementary_candidates(
     terminology: tuple[HybridCandidate, ...],
     c3: tuple[HybridCandidate, ...],
     limit: int = TERMINOLOGY_NOMINEE_LIMIT,
+    preferred_document_ids: frozenset[str] = frozenset(),
 ) -> tuple[HybridCandidate, ...]:
     """Apply the frozen terminology-first unique nomination allocation."""
     if limit < 0 or limit > TERMINOLOGY_NOMINEE_LIMIT:
@@ -917,7 +918,8 @@ def interleave_complementary_candidates(
                         }
                     )
                 lineages_by_id[candidate.chunk_id].append(lineage)
-    while len(admitted) < limit and any(
+    seen = set(direct_ids)
+    while (preferred_document_ids or len(admitted) < limit) and any(
         cursors[index] < len(by_channel[index]) for index in (0, 1)
     ):
         progressed = False
@@ -927,12 +929,11 @@ def interleave_complementary_candidates(
             progressed = True
             candidate = by_channel[index][cursors[index]]
             cursors[index] += 1
-            if candidate.chunk_id in direct_ids:
+            if candidate.chunk_id in seen:
                 continue
-            if any(item.chunk_id == candidate.chunk_id for item in admitted):
-                continue
-            if len(admitted) >= limit:
+            if not preferred_document_ids and len(admitted) >= limit:
                 break
+            seen.add(candidate.chunk_id)
             admitted.append(candidate)
         if not progressed:
             break
@@ -954,7 +955,11 @@ def interleave_complementary_candidates(
         for candidate in terminology
         if candidate.chunk_id not in direct_ids
     }
-    for rank, candidate in enumerate(admitted, start=1):
+    if preferred_document_ids:
+        admitted.sort(
+            key=lambda candidate: candidate.document_id not in preferred_document_ids
+        )
+    for rank, candidate in enumerate(admitted[:limit], start=1):
         metadata = {
             **candidate.metadata,
             "acquisition_channels": sorted(channels_by_id[candidate.chunk_id]),

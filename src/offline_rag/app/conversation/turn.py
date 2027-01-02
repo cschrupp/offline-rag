@@ -22,6 +22,7 @@ from offline_rag.app.conversation.traces import (
 from offline_rag.app.errors import AppError, ErrorCode, SafeErrorDetails
 from offline_rag.app.operations import OperationHandle
 from offline_rag.app.query import (
+    _apply_workspace_source_preferences,
     _capture_workspace_source_inventory,
     _enrich_workspace_citations,
     _resolve_workspace_source_scope,
@@ -66,7 +67,7 @@ def _resolver_diagnostic_summary(
         return ProductTraceDiagnosticSummary.model_validate(
             {"phase": "conversation_resolution", **diagnostics}
         )
-    except (TypeError, ValueError):
+    except TypeError, ValueError:
         return None
 
 
@@ -187,6 +188,7 @@ def prepare_conversation_turn(
     workspace_id: str,
     validated: tuple[str, tuple[PriorTurn, ...]],
     source_ids: list[str] | None,
+    preferred_document_ids: list[str] | None = None,
     control: OperationHandle | None = None,
 ) -> PreparedConversationTurn:
     # 3–4. Resolve + validate workspace.
@@ -213,6 +215,13 @@ def prepare_conversation_turn(
     source_scope, selected_logical, document_scope = _resolve_workspace_source_scope(
         record, source_ids=source_ids
     )
+    _apply_workspace_source_preferences(
+        record,
+        source_scope,
+        enabled=runtime.settings.retrieval_quality.source_prioritization_enabled,
+        question=validated[0],
+        explicit=preferred_document_ids,
+    )
 
     # 9. Bind immutable snapshot (scientific publication identity).
     if control is not None:
@@ -222,10 +231,9 @@ def prepare_conversation_turn(
             record.backing_corpus_name, admitted_snapshot_id
         )
     except AppError as exc:
-        if (
-            (exc.details or {}).get("reason") == "context_config_stale"
-            and record.inspection_companion_id is not None
-        ):
+        if (exc.details or {}).get(
+            "reason"
+        ) == "context_config_stale" and record.inspection_companion_id is not None:
             raise AppError(
                 ErrorCode.CORPUS_NOT_READY,
                 details=SafeErrorDetails(
@@ -295,7 +303,7 @@ def execute_prepared_conversation_turn(
                 diagnostic_summary = ProductTraceDiagnosticSummary.model_validate(
                     raw_diagnostics
                 )
-            except (TypeError, ValueError):
+            except TypeError, ValueError:
                 diagnostic_summary = None
         _commit_conversation_trace(
             cstore,
@@ -405,7 +413,7 @@ def execute_prepared_conversation_turn(
                 resolver_diagnostics = ProductTraceDiagnosticSummary.model_validate(
                     {"phase": "conversation_resolution", **resolver.diagnostics}
                 )
-            except (TypeError, ValueError):
+            except TypeError, ValueError:
                 resolver_diagnostics = None
         _commit_conversation_trace(
             cstore,

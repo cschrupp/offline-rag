@@ -12,6 +12,7 @@ from offline_rag.domain.indexing import (
     HybridRerankContextResult,
     LexicalCandidate,
 )
+from offline_rag.generation.protocol import GeneratorRequest, GeneratorResponse
 
 
 class ProviderSubmissionBudgetExceeded(RuntimeError):
@@ -20,6 +21,18 @@ class ProviderSubmissionBudgetExceeded(RuntimeError):
     def __init__(self, stage: Literal["generation", "rewriter"]) -> None:
         super().__init__(f"provider submission budget exhausted before {stage}")
         self.stage = stage
+
+
+@dataclass(frozen=True, slots=True)
+class GroundedDispatchObservation:
+    """Private model-visible data. Wire bytes belong to the HTTP capture boundary."""
+
+    role: Literal["initial", "repair"]
+    request: GeneratorRequest
+    response: GeneratorResponse | None
+    validation_detail: str | None
+    canonicalization_operation: str | None
+    provider_failure: str | None = None
 
 
 @dataclass(frozen=True)
@@ -46,3 +59,4 @@ class GenerationAttemptEventV1:
     rewriter_model: str | None = None
     failure_stage: str | None = None
     failure_class: str | None = None
+    grounded_dispatches: tuple[GroundedDispatchObservation, ...] = ()

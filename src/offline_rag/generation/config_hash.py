@@ -40,6 +40,14 @@ def build_product_v2_generation_semantic_payload(
     payload = build_generation_semantic_payload(settings)
     payload["prompt_contract"] = PROMPT_CONTRACT_GROUNDED_ANSWER_V2
     payload["output_contract"] = OUTPUT_CONTRACT_V2_SCHEMA_R2
+    gen = settings.generation if isinstance(settings, AppSettings) else settings
+    if gen.technical_synthesis_enabled:
+        payload["prompt_contract"] = "grounded-answer-v2-gts02-v1"
+    if gen.response_repair_enabled:
+        payload["response_repair_contract"] = "missing-evidence-handles-repair-v1"
+        payload["response_repair_safety_margin_tokens"] = (
+            gen.response_repair_safety_margin_tokens
+        )
     return payload
 
 

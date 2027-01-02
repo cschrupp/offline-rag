@@ -457,12 +457,14 @@ export function conversationTurn(params: {
   workspaceId: string;
   question: string;
   sourceIds?: string[];
+  preferredDocumentIds?: string[];
   priorTurns?: ConversationPriorTurn[];
   signal?: AbortSignal;
 }): Promise<ConversationTurnResponse> {
   const body: {
     question: string;
     source_ids?: string[];
+    preferred_document_ids?: string[];
     prior_turns: ConversationPriorTurn[];
   } = {
     question: params.question,
@@ -470,6 +472,9 @@ export function conversationTurn(params: {
   };
   if (params.sourceIds !== undefined) {
     body.source_ids = params.sourceIds;
+  }
+  if (params.preferredDocumentIds !== undefined) {
+    body.preferred_document_ids = params.preferredDocumentIds;
   }
   return apiRequest<ConversationTurnResponse>(
     `/v1/workspaces/${params.workspaceId}/conversation/turn`,

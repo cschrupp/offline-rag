@@ -642,6 +642,7 @@ export type HealthReady = {
 };
 
 export type Capabilities = {
+  source_prioritization?: boolean;
   product: {
     name: string;
     descriptor: string;

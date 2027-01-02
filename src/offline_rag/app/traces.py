@@ -97,6 +97,9 @@ class ProductTraceSourceScope(BaseModel):
     mode: Literal["all_active", "selected"]
     source_ids: list[str] = Field(default_factory=list)
     document_ids: list[str] = Field(default_factory=list)
+    preferred_document_ids: list[str] = Field(
+        default_factory=list, exclude_if=lambda value: not value
+    )
 
 
 class ProductTraceIdentitySummary(BaseModel):
@@ -161,9 +164,10 @@ class ProductTraceObservedCandidate(BaseModel):
     dense_score: float | None = None
     lexical_rank: int | None = Field(default=None, ge=1, le=256)
     lexical_score: float | None = None
-    selection_reason: Literal[
-        "direct", "section_nomination", "direct_refill", "original_retained"
-    ] | None = None
+    selection_reason: (
+        Literal["direct", "section_nomination", "direct_refill", "original_retained"]
+        | None
+    ) = None
 
     @field_validator("score", "dense_score", "lexical_score")
     @classmethod
@@ -365,7 +369,10 @@ class ProductTraceWorkspaceSource(BaseModel):
 class ProductTraceGenerationAttempt(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    attempt: int = Field(ge=1, le=2)
+    attempt: int = Field(ge=1, le=3)
+    role: Literal["repair"] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     outcome: Literal["completed", "provider_error"]
     failure_class: str | None = Field(default=None, max_length=80)
     http_status: int | None = Field(default=None, ge=100, le=599)
@@ -418,7 +425,7 @@ class ProductTraceConditionalRecovery(BaseModel):
     rewriter_config_hash: str | None = Field(default=None, max_length=128)
     provider_http_status: int | None = Field(default=None, ge=100, le=599)
     generation_attempts: list[ProductTraceGenerationAttempt] = Field(
-        default_factory=list, max_length=2
+        default_factory=list, max_length=3
     )
 
 
@@ -478,7 +485,7 @@ class ProductTraceDiagnosticSummary(BaseModel):
     rejected_response_excerpt: str | None = Field(default=None, max_length=2048)
     provider_response_excerpt: str | None = Field(default=None, max_length=2048)
     generation_attempts: list[ProductTraceGenerationAttempt] = Field(
-        default_factory=list, max_length=2
+        default_factory=list, max_length=3
     )
     conditional_recovery: ProductTraceConditionalRecovery | None = None
     recovered_after_local_runner_reset: bool = False
@@ -567,9 +574,9 @@ class WorkspaceQueryDiagnosticsResponse(BaseModel):
     error_code: str | None = Field(default=None, max_length=80)
     failure: ProductTraceInternalFailure | None = None
     diagnostics_available: bool
-    missing_reason: Literal[
-        "observation_not_retained", "capture_unavailable"
-    ] | None = None
+    missing_reason: (
+        Literal["observation_not_retained", "capture_unavailable"] | None
+    ) = None
     effective_configuration: ProductTraceEffectiveRetrievalConfiguration | None = None
     sources: list[ProductTraceWorkspaceSource] = Field(
         default_factory=list, max_length=128
@@ -676,7 +683,7 @@ class ProductTraceStore:
                 record = ProductQueryTrace.model_validate_json(
                     path.read_text(encoding="utf-8")
                 )
-            except (OSError, ValueError):
+            except OSError, ValueError:
                 return None
             if not self._is_retained(record, now=datetime.now(tz=UTC)):
                 return None
@@ -704,7 +711,7 @@ class ProductTraceStore:
                 record = ProductQueryTrace.model_validate_json(
                     path.read_text(encoding="utf-8")
                 )
-            except (OSError, ValueError):
+            except OSError, ValueError:
                 path.unlink(missing_ok=True)
                 continue
             created = record.created_at

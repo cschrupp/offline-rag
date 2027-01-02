@@ -34,12 +34,23 @@ class GroundedAnswerV2ModelOutput:
 
 
 @dataclass(frozen=True)
+class ResponseContractIssue:
+    code: str
+    path: tuple[str | int, ...]
+    missing_fields: tuple[str, ...] = ()
+    unexpected_fields: tuple[str, ...] = ()
+    expected_type: str | None = None
+    invalid_handle: str | None = None
+
+
+@dataclass(frozen=True)
 class ParseV2Outcome:
     ok: bool
     output: GroundedAnswerV2ModelOutput | None = None
     failure_reason: str | None = None
     failure_detail: str | None = None
     canonicalization_applied: bool = False
+    issue: ResponseContractIssue | None = None
 
     @property
     def canonicalization_operation(self) -> str | None:
@@ -135,11 +146,24 @@ def parse_grounded_answer_v2(
         return fail("answer_blocks_empty")
 
     blocks: list[GroundedAnswerV2Block] = []
-    for item in blocks_raw:
+    for index, item in enumerate(blocks_raw):
         if not isinstance(item, dict):
             return fail("answer_block_not_object")
         if set(item.keys()) != {"text", "evidence_handles"}:
-            return fail("answer_block_keys_invalid")
+            fields = {"text", "evidence_handles"}
+            return ParseV2Outcome(
+                ok=False,
+                failure_reason="output_schema_invalid",
+                failure_detail="answer_block_keys_invalid",
+                canonicalization_applied=canonicalization_applied,
+                issue=ResponseContractIssue(
+                    code="answer_block_keys_invalid",
+                    path=("blocks", index),
+                    missing_fields=tuple(sorted(fields - item.keys())),
+                    unexpected_fields=tuple(sorted(item.keys() - fields)),
+                    expected_type="object",
+                ),
+            )
         block_text = item["text"]
         handles = item["evidence_handles"]
         if not isinstance(block_text, str) or not block_text.strip():
@@ -150,7 +174,7 @@ def parse_grounded_answer_v2(
             return fail("evidence_handle_not_string")
         if len(handles) != len(set(handles)):
             return fail("duplicate_evidence_handle")
-        for handle in handles:
+        for handle_index, handle in enumerate(handles):
             if not is_valid_handle_syntax(handle):
                 return fail("evidence_handle_syntax_invalid")
             if handle not in allowed_handles:
@@ -158,6 +182,12 @@ def parse_grounded_answer_v2(
                     ok=False,
                     failure_reason="citation_invalid",
                     failure_detail="evidence_handle_not_in_prompt",
+                    issue=ResponseContractIssue(
+                        code="evidence_handle_not_in_prompt",
+                        path=("blocks", index, "evidence_handles", handle_index),
+                        expected_type="string",
+                        invalid_handle=handle,
+                    ),
                     canonicalization_applied=canonicalization_applied,
                 )
         blocks.append(

@@ -63,6 +63,8 @@ def build_context_semantic_payload(
             payload["terminology_acquisition_contract"] = (
                 TERMINOLOGY_ACQUISITION_CONTRACT
             )
+        if settings.retrieval_quality.source_prioritization_enabled:
+            payload["source_prioritization_contract"] = "source-prioritization-s1-v1"
     return payload
 
 

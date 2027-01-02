@@ -113,6 +113,7 @@ type AskSubmit = {
   mode: SourceSelectionMode;
   /** undefined = omit source_ids (all-active); [] would mean empty scope */
   sourceIds: string[] | undefined;
+  preferredDocumentIds?: string[];
   priorTurns: ReturnType<typeof buildResolverPriorTurns>;
 };
 
@@ -240,6 +241,8 @@ export function WorkspacePage() {
   const sourcePayloadAvailable = sourcesQuery.data !== undefined;
   const sources = sourcesQuery.data?.sources ?? [];
   const limits = limitsFromCapabilities(capabilitiesQuery.data);
+  const sourcePrioritization = capabilitiesQuery.data?.source_prioritization === true;
+  const [preferredSources, setPreferredSources] = useState<string[]>([]);
   const sourcePhase = workspace
     ? deriveSourceListPhase({
         workspace,
@@ -916,6 +919,7 @@ export function WorkspacePage() {
         workspaceId,
         question: submit.question,
         sourceIds: submit.sourceIds,
+        preferredDocumentIds: submit.preferredDocumentIds,
         priorTurns: submit.priorTurns,
       }),
     retry: false,
@@ -1129,7 +1133,13 @@ export function WorkspacePage() {
     const askedAt = new Date().toISOString();
     // Only completed pairs enter resolver context — never failed/incomplete.
     const priorTurns = buildResolverPriorTurns(chronologicalPairs(pairs));
+    const preferredDocumentIds = sources.flatMap((source) =>
+      source.document_id && submittedIds.includes(source.source_id) &&
+      preferredSources.includes(source.source_id) ? [source.document_id] : []
+    );
     const submit: AskSubmit = {
+      preferredDocumentIds: sourcePrioritization && preferredDocumentIds.length
+        ? [...new Set(preferredDocumentIds)] : undefined,
       pairId,
       askedAt,
       question: trimmed,
@@ -1446,6 +1456,7 @@ export function WorkspacePage() {
   }
 
   const sourceRail = (
+    <>
     <SourceRail
       sources={sources}
       selectedSourceIds={selectedSourceIds}
@@ -1511,6 +1522,28 @@ export function WorkspacePage() {
         });
       }}
     />
+    {sourcePrioritization && askSourcesReady && (
+      <fieldset disabled={askMutation.isPending}>
+        <legend>Prioritize sources</legend>
+        <p>Prioritized sources get first consideration for additional evidence.</p>
+        {sources.filter((source) => source.document_id && selectedSourceIds.includes(source.source_id)).map((source) => (
+          <label key={source.source_id} style={{ display: "block" }}>
+            <input
+              type="checkbox"
+              checked={preferredSources.includes(source.source_id)}
+              onChange={(event) => {
+                const checked = event.currentTarget.checked;
+                setPreferredSources((current) => checked
+                  ? [...current, source.source_id]
+                  : current.filter((id) => id !== source.source_id));
+              }}
+            />
+            {source.display_name}
+          </label>
+        ))}
+      </fieldset>
+    )}
+    </>
   );
 
   const activeReveal = (() => {

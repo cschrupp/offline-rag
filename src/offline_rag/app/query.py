@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import re
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -210,7 +211,7 @@ def _latency_int(diagnostics: dict[str, Any] | None, key: str) -> int | None:
         return None
     try:
         return int(value)
-    except (TypeError, ValueError):
+    except TypeError, ValueError:
         return None
 
 
@@ -358,6 +359,7 @@ def _execute_snapshot_query(
     document_ids: frozenset[str] | None = None,
     extra_terminology_records: tuple[TerminologyEvidenceRecord, ...] = (),
     attempt_observer: Any | None = None,
+    preferred_document_ids: frozenset[str] = frozenset(),
 ) -> GroundedAnswerResult:
     """Execute grounded query against an already-bound snapshot runtime."""
     checkpoint = None if control is None else control.checkpoint
@@ -373,6 +375,11 @@ def _execute_snapshot_query(
         document_ids=document_ids,
         extra_terminology_records=extra_terminology_records,
         attempt_observer=attempt_observer,
+        **(
+            {"preferred_document_ids": preferred_document_ids}
+            if preferred_document_ids
+            else {}
+        ),
     )
 
 
@@ -433,7 +440,7 @@ def _generation_attempt_observation(
                 continue
             try:
                 reranked.append(ProductTraceCandidateScore.model_validate(item))
-            except (TypeError, ValueError):
+            except TypeError, ValueError:
                 truncated = True
         truncated = truncated or len(raw_scores) > 256
 
@@ -456,7 +463,9 @@ def _generation_attempt_observation(
                 )
             )
 
-    def observed_candidates_from_metadata(key: str, maximum: int) -> list[ProductTraceObservedCandidate]:
+    def observed_candidates_from_metadata(
+        key: str, maximum: int
+    ) -> list[ProductTraceObservedCandidate]:
         raw = context_metadata.get(key, [])
         if not isinstance(raw, list):
             return []
@@ -466,7 +475,7 @@ def _generation_attempt_observation(
                 continue
             try:
                 observations.append(ProductTraceObservedCandidate.model_validate(item))
-            except (TypeError, ValueError):
+            except TypeError, ValueError:
                 continue
         return observations
 
@@ -500,7 +509,7 @@ def _generation_attempt_observation(
                 terminology_nominations.append(
                     ProductTraceTerminologyNomination.model_validate(item)
                 )
-            except (TypeError, ValueError):
+            except TypeError, ValueError:
                 truncated = True
         truncated = truncated or len(raw_terminology_nominations) > 30
 
@@ -761,9 +770,7 @@ def _internal_trace_diagnostics(
     if retrieval_attempts is not None:
         raw.setdefault("phase", "grounded_generation")
         raw["retrieval_attempts"] = retrieval_attempts
-        raw["effective_retrieval_configuration"] = (
-            effective_retrieval_configuration
-        )
+        raw["effective_retrieval_configuration"] = effective_retrieval_configuration
         raw["workspace_sources"] = workspace_sources or []
         raw["workspace_sources_omitted"] = workspace_sources_omitted
         raw["indexed_parent_chunk_count"] = indexed_parent_chunk_count
@@ -774,7 +781,7 @@ def _internal_trace_diagnostics(
     payload = {key: value for key, value in raw.items() if key in allowed}
     try:
         return ProductTraceDiagnosticSummary.model_validate(payload)
-    except (TypeError, ValueError):
+    except TypeError, ValueError:
         # Diagnostic projection must never change a query's scientific outcome.
         return None
 
@@ -907,7 +914,7 @@ def run_bound_snapshot_query(
                 return
             try:
                 observed_attempts.append(_generation_attempt_observation(event))
-            except (AttributeError, TypeError, ValueError):
+            except AttributeError, TypeError, ValueError:
                 # This observation is optional and must not change query outcome.
                 return
 
@@ -931,6 +938,10 @@ def run_bound_snapshot_query(
             }
             if runtime.settings.retrieval_quality.terminology_evidence_enabled:
                 execute_kwargs["extra_terminology_records"] = extra_terminology_records
+            if source_scope is not None and source_scope.preferred_document_ids:
+                execute_kwargs["preferred_document_ids"] = frozenset(
+                    source_scope.preferred_document_ids
+                )
             result = _execute_snapshot_query(handle, **execute_kwargs)
             if control is not None:
                 control.checkpoint("post_execute")
@@ -1284,6 +1295,54 @@ def _resolve_workspace_source_scope(
     return scope, frozenset(logical_ids), frozenset(document_ids)
 
 
+def _apply_workspace_source_preferences(
+    record: WorkspaceRecord,
+    scope: ProductTraceSourceScope,
+    *,
+    enabled: bool,
+    question: str,
+    explicit: list[str] | None,
+) -> None:
+    allowed = set(scope.document_ids)
+    if explicit is not None and not set(explicit) <= allowed:
+        raise AppError(
+            ErrorCode.REQUEST_INVALID,
+            details=SafeErrorDetails(reason="preferred_document_outside_source_scope"),
+        )
+    if not enabled:
+        return
+    if explicit is not None:
+        scope.preferred_document_ids = sorted(set(explicit))
+        return
+
+    # Detect ambiguity against the whole authenticated inventory, even if a
+    # document was filtered out of the current retrieval scope.
+    names: dict[str, set[str]] = {}
+    for source in record.sources:
+        if not source.active or not source.document_id:
+            continue
+        filename = source.display_name
+        for name in (filename, Path(filename).stem, source.document_id):
+            key = " ".join(name.casefold().split())
+            if key:
+                names.setdefault(key, set()).add(source.document_id)
+    normalized = " ".join(question.casefold().split())
+    matches: list[tuple[int, int, set[str]]] = []
+    for name, ids in names.items():
+        for match in re.finditer(r"(?<!\w)" + re.escape(name) + r"(?!\w)", normalized):
+            matches.append((match.start(), match.end(), ids))
+    preferred: set[str] = set()
+    for start, end, ids in matches:
+        if any(
+            a <= start and end <= b and (a, b) != (start, end) for a, b, _ in matches
+        ):
+            continue
+        if len(ids) != 1:
+            return
+        preferred.update(ids & allowed)
+    scope.preferred_document_ids = sorted(preferred)
+
+
 def _capture_workspace_source_inventory(
     runtime: ApplicationRuntime,
     *,
@@ -1321,7 +1380,7 @@ def _capture_workspace_source_inventory(
         )
         if candidate_manifest.chunk_set_id == snapshot.identity.chunk_set_id:
             chunk_manifest = candidate_manifest
-    except (OSError, ValueError):
+    except OSError, ValueError:
         # Counts are optional diagnostics. Snapshot resolution remains the
         # authoritative readiness check and query execution continues normally.
         pass
@@ -1365,6 +1424,7 @@ def run_workspace_query(
     workspace_id: str,
     question: str,
     source_ids: list[str] | None = None,
+    preferred_document_ids: list[str] | None = None,
     control: OperationHandle | None = None,
 ) -> WorkspaceQueryResponse:
     """Workspace-scoped grounded query bound to the workspace's own snapshot.
@@ -1401,6 +1461,13 @@ def run_workspace_query(
     bound_snapshot_id = record.current_snapshot_id
     source_scope, selected_logical, document_scope = _resolve_workspace_source_scope(
         record, source_ids=source_ids
+    )
+    _apply_workspace_source_preferences(
+        record,
+        source_scope,
+        enabled=runtime.settings.retrieval_quality.source_prioritization_enabled,
+        question=normalized,
+        explicit=preferred_document_ids,
     )
     if control is not None:
         control.checkpoint("pre_resolve")

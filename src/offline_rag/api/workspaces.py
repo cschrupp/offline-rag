@@ -243,6 +243,7 @@ class WorkspaceQueryRequest(BaseModel):
 
     question: str
     source_ids: list[str] | None = None
+    preferred_document_ids: list[str] | None = Field(default=None, max_length=64)
 
     @field_validator("question")
     @classmethod
@@ -283,6 +284,7 @@ class ConversationTurnRequest(BaseModel):
 
     question: str
     source_ids: list[str] | None = None
+    preferred_document_ids: list[str] | None = Field(default=None, max_length=64)
     prior_turns: list[ConversationPriorTurnModel] = Field(default_factory=list)
 
     @field_validator("question")
@@ -568,16 +570,16 @@ def get_workspace_query_diagnostics(
             )
         ),
         effective_configuration=(
-            None if diagnostics is None else diagnostics.effective_retrieval_configuration
+            None
+            if diagnostics is None
+            else diagnostics.effective_retrieval_configuration
         ),
         sources=[] if diagnostics is None else diagnostics.workspace_sources,
         sources_omitted=(
             0 if diagnostics is None else diagnostics.workspace_sources_omitted
         ),
         indexed_parent_chunk_count=(
-            None
-            if diagnostics is None
-            else diagnostics.indexed_parent_chunk_count
+            None if diagnostics is None else diagnostics.indexed_parent_chunk_count
         ),
         indexed_child_chunk_count=(
             None if diagnostics is None else diagnostics.indexed_child_chunk_count
@@ -941,12 +943,23 @@ def workspace_query(
 ) -> dict[str, Any]:
     runtime = _runtime(request)
     runtime.require_ready()
-    result = run_workspace_query(
-        runtime,
-        workspace_id=workspace_id,
-        question=body.question,
-        source_ids=body.source_ids,
+    operation = (
+        runtime.operations.admit_query()
+        if runtime.settings.generation.response_repair_enabled
+        else None
     )
+    try:
+        result = run_workspace_query(
+            runtime,
+            workspace_id=workspace_id,
+            question=body.question,
+            source_ids=body.source_ids,
+            preferred_document_ids=body.preferred_document_ids,
+            control=operation,
+        )
+    finally:
+        if operation is not None:
+            runtime.operations.release(operation)
     return result.as_dict()
 
 
@@ -1029,6 +1042,7 @@ async def workspace_conversation_turn(
             workspace_id=workspace_id,
             validated=validated,
             source_ids=body.source_ids,
+            preferred_document_ids=body.preferred_document_ids,
             control=operation,
         )
         runtime.operations.promote_query_preflight(operation)

@@ -24,6 +24,7 @@ from offline_rag.generation.protocol import (
     GeneratorProbeResult,
     GeneratorRequest,
     GeneratorResponse,
+    VerifiedRequestMeasurement,
 )
 
 
@@ -98,8 +99,13 @@ class OpenAICompatibleGenerator:
         settings: AppSettings,
         *,
         client: httpx.Client | None = None,
+        verified_measurement: Callable[
+            [dict[str, Any]], VerifiedRequestMeasurement | None
+        ]
+        | None = None,
     ) -> None:
         self.settings = settings
+        self._verified_measurement = verified_measurement
         self._owned_client = client is None
         timeout = float(settings.generation.timeout_seconds)
         headers = _auth_headers(settings.generation.api_key)
@@ -247,14 +253,7 @@ class OpenAICompatibleGenerator:
             provider_submission_started=provider_submission_started,
         )
 
-    def _generate(
-        self,
-        request: GeneratorRequest,
-        *,
-        timeout_seconds: float | None = None,
-        provider_submission_started: Callable[[], None] | None = None,
-    ) -> GeneratorResponse:
-        self._assert_authorized()
+    def _request_body(self, request: GeneratorRequest) -> dict[str, Any]:
         body: dict[str, Any] = {
             "model": request.model,
             "temperature": request.temperature,
@@ -271,6 +270,25 @@ class OpenAICompatibleGenerator:
             deployment_profile=self.settings.deployment.profile,
             base_url=self.base_url,
         )
+        return body
+
+    def measure_request(
+        self, request: GeneratorRequest
+    ) -> VerifiedRequestMeasurement | None:
+        if self._verified_measurement is None:
+            return None
+        self._assert_authorized()
+        return self._verified_measurement(self._request_body(request))
+
+    def _generate(
+        self,
+        request: GeneratorRequest,
+        *,
+        timeout_seconds: float | None = None,
+        provider_submission_started: Callable[[], None] | None = None,
+    ) -> GeneratorResponse:
+        self._assert_authorized()
+        body = self._request_body(request)
         headers = self._request_headers()
         correlation_id = request.metadata.get("seneca_request_id")
         if isinstance(correlation_id, str) and re.fullmatch(

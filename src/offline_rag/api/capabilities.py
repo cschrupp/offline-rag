@@ -85,13 +85,10 @@ def get_capabilities(request: Request) -> dict[str, Any]:
         )
     active_profile_id = embedding_block.get("profile_id")
     active_embedder = (
-        runtime.resources.embedder
-        if runtime.resources is not None
-        else None
+        runtime.resources.embedder if runtime.resources is not None else None
     )
-    active_cuda_device = (
-        getattr(active_embedder, "resolved_device", None)
-        or getattr(active_embedder, "device", None)
+    active_cuda_device = getattr(active_embedder, "resolved_device", None) or getattr(
+        active_embedder, "device", None
     )
     large_pdf_eligible, large_pdf_reason = large_pdf_runtime_eligibility(
         settings,
@@ -103,6 +100,11 @@ def get_capabilities(request: Request) -> dict[str, Any]:
     active_sources = api.max_active_sources_per_workspace
     searchable_children = api.max_searchable_child_chunks_per_workspace
     return {
+        **(
+            {"source_prioritization": True}
+            if settings.retrieval_quality.source_prioritization_enabled
+            else {}
+        ),
         "product": {
             "name": "Seneca",
             "descriptor": "Grounded knowledge workspace",

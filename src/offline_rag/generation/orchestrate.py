@@ -22,6 +22,7 @@ from offline_rag.domain.indexing import (
 )
 from offline_rag.generation.attempt_observation import (
     GenerationAttemptEventV1,
+    GroundedDispatchObservation,
     ProviderSubmissionBudgetExceeded,
 )
 from offline_rag.generation.executor import (
@@ -66,7 +67,7 @@ def _context_latency_ms(context: HybridRerankContextResult) -> int:
     if isinstance(breakdown, dict) and "total" in breakdown:
         try:
             return int(breakdown["total"])
-        except (TypeError, ValueError):
+        except TypeError, ValueError:
             return 0
     return 0
 
@@ -151,6 +152,7 @@ class GroundedAnswerOrchestrator:
         corpus_id: str | None = None,
         snapshot_id: str | None = None,
         document_ids: frozenset[str] | None = None,
+        preferred_document_ids: frozenset[str] = frozenset(),
         extra_terminology_records: tuple[TerminologyEvidenceRecord, ...] = (),
         checkpoint: Callable[[str], None] | None = None,
         remaining_seconds: Callable[[], float] | None = None,
@@ -177,6 +179,7 @@ class GroundedAnswerOrchestrator:
             snapshot_id=snapshot_id,
             document_ids=document_ids,
             extra_terminology_records=extra_terminology_records,
+            preferred_document_ids=preferred_document_ids,
             checkpoint=checkpoint,
             remaining_seconds=remaining_seconds,
             provider_submission_started=provider_submission_started,
@@ -202,6 +205,7 @@ class GroundedAnswerOrchestrator:
         corpus_id: str | None = None,
         snapshot_id: str | None = None,
         document_ids: frozenset[str] | None = None,
+        preferred_document_ids: frozenset[str] = frozenset(),
         extra_terminology_records: tuple[TerminologyEvidenceRecord, ...] = (),
         checkpoint: Callable[[str], None] | None = None,
         remaining_seconds: Callable[[], float] | None = None,
@@ -239,6 +243,8 @@ class GroundedAnswerOrchestrator:
                 raise
 
         recovery_observation_state: dict | None = None
+
+        grounded_dispatches: list[GroundedDispatchObservation] = []
 
         def observe_attempt(
             *,
@@ -308,8 +314,10 @@ class GroundedAnswerOrchestrator:
                 ),
                 failure_stage=failure_stage,
                 failure_class=failure_class,
+                grounded_dispatches=tuple(grounded_dispatches),
             )
             attempt_observer(event)
+            grounded_dispatches.clear()
 
         retrieval_q = retrieval_question.strip()
         answer_q = answer_intent.strip()
@@ -354,6 +362,8 @@ class GroundedAnswerOrchestrator:
                 "source_name_by_document_id": source_name_by_document_id,
                 "extra_terminology_records": extra_terminology_records,
             }
+            if preferred_document_ids:
+                assemble_args["preferred_document_ids"] = preferred_document_ids
             if strategy is not None:
                 assemble_args.update(options)
             elif attempt_observer is not None and callable(
@@ -506,6 +516,14 @@ class GroundedAnswerOrchestrator:
                 # Provenance latency must match the active (recovered) context.
                 active_context_ms = _context_latency_ms(active_context)
 
+        repair_available = self.settings.generation.response_repair_enabled
+
+        def consume_repair() -> bool:
+            nonlocal repair_available
+            available = repair_available
+            repair_available = False
+            return available
+
         def generate(
             active_context: HybridRerankContextResult,
             active_context_ms: int,
@@ -584,6 +602,16 @@ class GroundedAnswerOrchestrator:
                         retrieval_question=retrieval_q,
                         answer_intent=answer_q,
                         product_v2=True,
+                        **(
+                            {"consume_repair": consume_repair}
+                            if repair_available
+                            else {}
+                        ),
+                        **(
+                            {"observe_dispatch": grounded_dispatches.append}
+                            if attempt_observer is not None
+                            else {}
+                        ),
                         checkpoint=checkpoint,
                         remaining_seconds=remaining_seconds,
                         provider_submission_started=provider_submission_started,

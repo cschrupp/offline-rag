@@ -128,6 +128,7 @@ class _SnapshotQueryRuntimeEntry:
         provider_correlation_id: str | None = None,
         attempt_observer: Callable[[GenerationAttemptEventV1], None] | None = None,
         document_ids: frozenset[str] | None = None,
+        preferred_document_ids: frozenset[str] = frozenset(),
         extra_terminology_records: tuple[TerminologyEvidenceRecord, ...] = (),
     ) -> GroundedAnswerResult:
         if self.closed:
@@ -168,6 +169,8 @@ class _SnapshotQueryRuntimeEntry:
             "provider_correlation_id": provider_correlation_id,
             "product_v2": True,
         }
+        if preferred_document_ids:
+            execution["preferred_document_ids"] = preferred_document_ids
         if attempt_observer is not None:
             execution["attempt_observer"] = attempt_observer
         return self.orchestrator.run_grounded_query_core(
@@ -243,6 +246,7 @@ class SnapshotQueryRuntimeHandle:
         provider_correlation_id: str | None = None,
         attempt_observer: Callable[[GenerationAttemptEventV1], None] | None = None,
         document_ids: frozenset[str] | None = None,
+        preferred_document_ids: frozenset[str] = frozenset(),
         extra_terminology_records: tuple[TerminologyEvidenceRecord, ...] = (),
     ) -> GroundedAnswerResult:
         execution = {
@@ -258,6 +262,8 @@ class SnapshotQueryRuntimeHandle:
             "document_ids": document_ids,
             "extra_terminology_records": extra_terminology_records,
         }
+        if preferred_document_ids:
+            execution["preferred_document_ids"] = preferred_document_ids
         if attempt_observer is not None:
             execution["attempt_observer"] = attempt_observer
         return self._entry.answer(question, **execution)

@@ -369,6 +369,7 @@ class RetrievalQualitySettings(BaseModel):
     contextual_metadata_max_tokens: int = Field(default=128, ge=0, le=128)
     complementary_evidence_enabled: bool = False
     terminology_evidence_enabled: bool = False
+    source_prioritization_enabled: bool = False
 
     @model_validator(mode="after")
     def _nomination_requires_broad_retrieval(self) -> RetrievalQualitySettings:
@@ -492,6 +493,9 @@ class GenerationSettings(BaseModel):
     temperature: Score = 0.0
     max_output_tokens: PositiveInt = 1200
     timeout_seconds: PositiveInt = 120
+    technical_synthesis_enabled: bool = False
+    response_repair_enabled: bool = False
+    response_repair_safety_margin_tokens: NonNegativeInt = 512
     # Optional Bearer token. Never appears in repr/serialization/hashes; prefer
     # environment overrides so operator credentials do not enter product files.
     api_key: str | None = Field(default=None, repr=False, exclude=True)
@@ -846,6 +850,11 @@ class AppSettings(BaseModel):
 
     @model_validator(mode="after")
     def _validate_candidate_nomination_budget(self) -> AppSettings:
+        if self.retrieval_quality.source_prioritization_enabled and not (
+            self.retrieval_quality.complementary_evidence_enabled
+            and self.retrieval_quality.terminology_evidence_enabled
+        ):
+            raise ValueError("source prioritization requires combined acquisition")
         if self.retrieval_quality.terminology_evidence_enabled and (
             not self.context.enabled
             or self.context.strategy != "child-only"
@@ -894,8 +903,15 @@ class AppSettings(BaseModel):
         data = self.model_dump(mode="json")
         data.pop("api", None)
         data.pop("diagnostics", None)
+        if not self.generation.technical_synthesis_enabled:
+            data["generation"].pop("technical_synthesis_enabled")
+        if not self.generation.response_repair_enabled:
+            data["generation"].pop("response_repair_enabled")
+            data["generation"].pop("response_repair_safety_margin_tokens")
         if not self.retrieval_quality.complementary_evidence_enabled:
             data["retrieval_quality"].pop("complementary_evidence_enabled")
+        if not self.retrieval_quality.source_prioritization_enabled:
+            data["retrieval_quality"].pop("source_prioritization_enabled")
         if not self.retrieval_quality.terminology_evidence_enabled:
             data["retrieval_quality"].pop("terminology_evidence_enabled")
         return data

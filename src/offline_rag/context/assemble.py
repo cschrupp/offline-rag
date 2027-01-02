@@ -128,6 +128,7 @@ class HybridRerankContextAssembler:
         document_ids: frozenset[str] | None = None,
         source_name_by_document_id: Mapping[str, str] | None = None,
         extra_terminology_records: tuple[TerminologyEvidenceRecord, ...] = (),
+        preferred_document_ids: frozenset[str] = frozenset(),
         search_query: str | None = None,
         original_pool: tuple[HybridCandidate, ...] = (),
         capture_pool: Callable[[tuple[HybridCandidate, ...]], None] | None = None,
@@ -264,6 +265,11 @@ class HybridRerankContextAssembler:
                         direct=tuple(upstream.candidates),
                         terminology=term_candidates,
                         c3=tuple(complements),
+                        preferred_document_ids=(
+                            preferred_document_ids
+                            if self.settings.retrieval_quality.source_prioritization_enabled
+                            else frozenset()
+                        ),
                     )
                 elif terminology_enabled:
                     selected_complements = term_candidates
