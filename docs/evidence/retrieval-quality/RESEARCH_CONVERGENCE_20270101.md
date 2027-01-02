@@ -176,6 +176,38 @@ capture correction uses explicit response closing and passed synthetic HTTP
 200 and 502 checks. Any further submission requires a new disposition on the
 failed live gate and the treatment of the recovered baseline.
 
+### GTS-02 continuation through ledger position 20
+
+The corrected private runner completed five supervised loopback scenarios
+before live resumption. The successful scenario executed all 35 remaining
+positions through the production runner entry point. The HTTP error, invalid
+citation, read timeout and cancellation scenarios tested persistent request
+and wire-byte capture and verified that the next ledger position was never
+dispatched. The original position-1 request was admitted using its outgoing
+byte digest, the sole charged dispatch, the server monitor timestamp and
+decoded request equality, plus offline schema and handle validation. The
+original client failure and monitor-derived custody were preserved.
+
+Live continuation started at position 2 and stopped at position 20, the
+MReX T2 C-context baseline. Its HTTP 200 response was retained verbatim by
+the corrected client. It finished with `stop` but omitted the required
+`evidence_handles` property in its first answer block. Both the transmitted
+schema and the canonical validator rejected the response. Read-only runtime
+checks still matched preflight. Positions 21–36 remain unstarted.
+
+The cumulative ledger is 20/36 submissions, 19 valid answers, nine complete
+pairs, 97,758 provider prompt tokens and 4,338 completion tokens, including
+the rejected cell. The continuation supervisor elapsed time was 212.903
+seconds including preflight and shutdown. Retained monitor timestamps
+correlated with all 19 continuation dispatches. Of the nine complete pairs,
+the treatment used 122 additional prompt tokens in each and a median of 18
+additional completion tokens. The median incremental latency was 0.561
+seconds across eight pairs with comparable client timing. The monitor-timed
+baseline pair is excluded from that latency statistic. These descriptions
+do not establish answer-quality improvement. The nine complete pairs and
+one unmatched validated answer are available for blinded review while the
+remaining comparisons await disposition.
+
 ## Scope and disposition
 
 This increment reconciles the accepted CRBR-03 and AEA-R1 evidence with the semantic-profile and terminology roadmap. It completed SRI-01 with read-only artifact inspection and completed SAQ-01 using retained retrieval evidence. It prepared TIE-01 assessment criteria, three deterministic SAQ-02 replay policies, and exact GTS-01 paired request bodies from the retained KDV contexts.

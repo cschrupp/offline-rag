@@ -3803,6 +3803,11 @@ capture the client response stream. The API Monitor response was retained and
 validated offline. The paired analysis awaits a disposition on the failed
 gate. The remaining 35 entries are unstarted.
 
+GTS-02 subsequently admitted the monitor-derived baseline and resumed with a
+qualified private runner. The continuation stopped at position 20 on a
+structured-output violation. The partial experiment retains nine complete
+pairs and 16 unstarted positions. Keep prompt promotion and CRBR-04 held.
+
 The semantic-profile lineages remain distinct: SP01 is an accepted
 provider-free contract and deterministic preparation; SP02E is accepted
 provider-free; the fixed G1 experiment remains incomplete and retired, and no
