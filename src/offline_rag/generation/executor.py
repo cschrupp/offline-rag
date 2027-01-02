@@ -976,6 +976,7 @@ class GroundedGenerationExecutor:
         # Start with the unresolved natural failure shape qualified in GTS-03.
         if (
             issue is None
+            or issue.code != "answer_block_keys_invalid"
             or issue.missing_fields != ("evidence_handles",)
             or issue.unexpected_fields
             or response.finish_reason != "stop"

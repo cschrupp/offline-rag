@@ -41,6 +41,7 @@ class ResponseContractIssue:
     unexpected_fields: tuple[str, ...] = ()
     expected_type: str | None = None
     invalid_handle: str | None = None
+    permitted_handles: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -101,37 +102,68 @@ def parse_grounded_answer_v2(
 
     def fail(
         detail: str,
+        path: tuple[str | int, ...],
         *,
         reason: str = "output_schema_invalid",
+        expected_type: str | None = None,
+        missing_fields: tuple[str, ...] = (),
+        unexpected_fields: tuple[str, ...] = (),
+        invalid_handle: str | None = None,
     ) -> ParseV2Outcome:
-        return _fail(
-            detail,
-            reason=reason,
+        return ParseV2Outcome(
+            ok=False,
+            failure_reason=reason,
+            failure_detail=detail,
             canonicalization_applied=canonicalization_applied,
+            issue=ResponseContractIssue(
+                code=detail,
+                path=path,
+                expected_type=expected_type,
+                missing_fields=missing_fields,
+                unexpected_fields=unexpected_fields,
+                invalid_handle=invalid_handle,
+                permitted_handles=tuple(sorted(allowed_handles))
+                if invalid_handle
+                else (),
+            ),
         )
 
-    if set(payload.keys()) != _GROUNDED_ANSWER_KEYS:
-        return fail("unexpected_or_missing_top_level_keys")
+    if payload.keys() != _GROUNDED_ANSWER_KEYS:
+        return fail(
+            "unexpected_or_missing_top_level_keys",
+            (),
+            expected_type="object",
+            missing_fields=tuple(sorted(_GROUNDED_ANSWER_KEYS - payload.keys())),
+            unexpected_fields=tuple(sorted(payload.keys() - _GROUNDED_ANSWER_KEYS)),
+        )
 
     abstain = payload["abstain"]
     blocks_raw = payload["blocks"]
     reason = payload["abstention_reason"]
     if not isinstance(abstain, bool):
-        return fail("abstain_not_boolean")
+        return fail("abstain_not_boolean", ("abstain",), expected_type="boolean")
     if not isinstance(blocks_raw, list):
-        return fail("blocks_not_array")
+        return fail("blocks_not_array", ("blocks",), expected_type="array")
     if reason is not None and not isinstance(reason, str):
-        return fail("abstention_reason_not_string_or_null")
+        return fail(
+            "abstention_reason_not_string_or_null",
+            ("abstention_reason",),
+            expected_type="string or null",
+        )
 
     if abstain:
         if blocks_raw:
-            return fail("abstention_contains_answer_blocks")
+            return fail("abstention_contains_answer_blocks", ("blocks",))
         if reason is None:
-            return fail("abstention_reason_missing")
+            return fail(
+                "abstention_reason_missing",
+                ("abstention_reason",),
+                expected_type="string",
+            )
         if reason in APPLICATION_ONLY_ABSTENTION_REASONS:
-            return fail("application_only_abstention_reason")
+            return fail("application_only_abstention_reason", ("abstention_reason",))
         if reason not in MODEL_ABSTENTION_REASONS:
-            return fail("unknown_model_abstention_reason")
+            return fail("unknown_model_abstention_reason", ("abstention_reason",))
         return ParseV2Outcome(
             ok=True,
             output=GroundedAnswerV2ModelOutput(
@@ -141,54 +173,67 @@ def parse_grounded_answer_v2(
         )
 
     if reason is not None:
-        return fail("answer_contains_abstention_reason")
+        return fail(
+            "answer_contains_abstention_reason",
+            ("abstention_reason",),
+            expected_type="null",
+        )
     if not blocks_raw:
-        return fail("answer_blocks_empty")
+        return fail("answer_blocks_empty", ("blocks",))
 
     blocks: list[GroundedAnswerV2Block] = []
     for index, item in enumerate(blocks_raw):
         if not isinstance(item, dict):
-            return fail("answer_block_not_object")
+            return fail(
+                "answer_block_not_object", ("blocks", index), expected_type="object"
+            )
         if set(item.keys()) != {"text", "evidence_handles"}:
             fields = {"text", "evidence_handles"}
-            return ParseV2Outcome(
-                ok=False,
-                failure_reason="output_schema_invalid",
-                failure_detail="answer_block_keys_invalid",
-                canonicalization_applied=canonicalization_applied,
-                issue=ResponseContractIssue(
-                    code="answer_block_keys_invalid",
-                    path=("blocks", index),
-                    missing_fields=tuple(sorted(fields - item.keys())),
-                    unexpected_fields=tuple(sorted(item.keys() - fields)),
-                    expected_type="object",
-                ),
+            return fail(
+                "answer_block_keys_invalid",
+                ("blocks", index),
+                expected_type="object",
+                missing_fields=tuple(sorted(fields - item.keys())),
+                unexpected_fields=tuple(sorted(item.keys() - fields)),
             )
         block_text = item["text"]
         handles = item["evidence_handles"]
         if not isinstance(block_text, str) or not block_text.strip():
-            return fail("answer_block_text_empty_or_invalid")
+            return fail(
+                "answer_block_text_empty_or_invalid",
+                ("blocks", index, "text"),
+                expected_type="nonempty string",
+            )
         if not isinstance(handles, list) or not handles:
-            return fail("evidence_handles_empty_or_invalid")
-        if any(not isinstance(h, str) for h in handles):
-            return fail("evidence_handle_not_string")
-        if len(handles) != len(set(handles)):
-            return fail("duplicate_evidence_handle")
+            return fail(
+                "evidence_handles_empty_or_invalid",
+                ("blocks", index, "evidence_handles"),
+                expected_type="nonempty array",
+            )
         for handle_index, handle in enumerate(handles):
+            if not isinstance(handle, str):
+                return fail(
+                    "evidence_handle_not_string",
+                    ("blocks", index, "evidence_handles", handle_index),
+                    expected_type="string",
+                )
+        if len(handles) != len(set(handles)):
+            return fail(
+                "duplicate_evidence_handle", ("blocks", index, "evidence_handles")
+            )
+        for handle_index, handle in enumerate(handles):
+            path = ("blocks", index, "evidence_handles", handle_index)
             if not is_valid_handle_syntax(handle):
-                return fail("evidence_handle_syntax_invalid")
+                return fail(
+                    "evidence_handle_syntax_invalid", path, invalid_handle=handle
+                )
             if handle not in allowed_handles:
-                return ParseV2Outcome(
-                    ok=False,
-                    failure_reason="citation_invalid",
-                    failure_detail="evidence_handle_not_in_prompt",
-                    issue=ResponseContractIssue(
-                        code="evidence_handle_not_in_prompt",
-                        path=("blocks", index, "evidence_handles", handle_index),
-                        expected_type="string",
-                        invalid_handle=handle,
-                    ),
-                    canonicalization_applied=canonicalization_applied,
+                return fail(
+                    "evidence_handle_not_in_prompt",
+                    path,
+                    reason="citation_invalid",
+                    expected_type="string",
+                    invalid_handle=handle,
                 )
         blocks.append(
             GroundedAnswerV2Block(text=block_text, evidence_handles=list(handles))
