@@ -3808,6 +3808,13 @@ qualified private runner. The continuation stopped at position 20 on a
 structured-output violation. The partial experiment retains nine complete
 pairs and 16 unstarted positions. Keep prompt promotion and CRBR-04 held.
 
+GTS-02 subsequently exhausted its frozen 36-submission ledger. All 16
+positions after the stopping-rule amendment passed, for 35 validated answers
+and 17 complete pairs overall. The one structured-output rejection remains
+recorded. The blinded assessment found context-dependent improvements and
+regressions. Independent review remains pending. Keep prompt promotion and
+CRBR-04 held.
+
 The semantic-profile lineages remain distinct: SP01 is an accepted
 provider-free contract and deterministic preparation; SP02E is accepted
 provider-free; the fixed G1 experiment remains incomplete and retired, and no

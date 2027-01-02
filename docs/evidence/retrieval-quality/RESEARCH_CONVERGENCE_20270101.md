@@ -208,6 +208,37 @@ do not establish answer-quality improvement. The nine complete pairs and
 one unmatched validated answer are available for blinded review while the
 remaining comparisons await disposition.
 
+### GTS-02 final execution and blinded assessment
+
+The prospective stopping-rule amendment first applied at position 21. A
+fully captured model-output fault advances the charged ledger, remains
+invalid under the frozen schema and does not halt the next dispatch.
+Infrastructure, transport, custody, integrity and runtime failures still
+stop execution. Five full-run loopback scenarios passed, including a mixed
+run that continued after invalid output, invalid handles and truncation.
+
+All 16 remaining frozen positions executed once and validated. The final
+ledger records 36/36 charged and 35/36 valid responses: baseline 17/18,
+treatment 18/18, with 17 complete validated pairs. The original position-20
+rejection is preserved. The preliminary technical inspection found that its
+readable T2 content addressed the central question, but failed the required
+structured citation contract. The separate exploratory assessment does not
+change its invalid status. Across all charged submissions, provider usage
+was 189,698 prompt and 10,681 completion tokens. The final supervised run
+took 244.227 seconds.
+
+The arm-blind technical assessment was frozen before opening the mapping.
+The instruction better preserved specific MReX operating conditions in
+the saline C context and added grounded interpretation caveats in some gas
+and T2 contexts. It could also blur instrument attribution and leave
+explicit conflicts unresolved. NPHI and Archie required coverage was
+equivalent. The median paired costs were 122 extra prompt tokens, 87 extra
+completion tokens, and 1.292 seconds of additional latency across the 16
+pairs with comparable client timing. The sample does not establish a
+general reliability or answer-quality gain. Keep prompt promotion and
+CRBR-04 held. Primary evidence and frozen assessments are delivered in
+an incremental private archive with checksum-bound historical references.
+
 ## Scope and disposition
 
 This increment reconciles the accepted CRBR-03 and AEA-R1 evidence with the semantic-profile and terminology roadmap. It completed SRI-01 with read-only artifact inspection and completed SAQ-01 using retained retrieval evidence. It prepared TIE-01 assessment criteria, three deterministic SAQ-02 replay policies, and exact GTS-01 paired request bodies from the retained KDV contexts.
