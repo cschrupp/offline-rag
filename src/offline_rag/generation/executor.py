@@ -1190,6 +1190,12 @@ class GroundedGenerationExecutor:
         gen_ms = generation_call.elapsed_ms
         if generation_call.failure is not None:
             exc = generation_call.failure
+            if observe_dispatch is not None:
+                observe_dispatch(
+                    GroundedDispatchObservation(
+                        "initial", request, None, None, None, exc.failure_reason
+                    )
+                )
             return self._failed(
                 query=query_text,
                 status="generation_failed",
@@ -1279,15 +1285,18 @@ class GroundedGenerationExecutor:
                     checked = parse_grounded_answer_v2(
                         repaired.content, allowed_handles=allowed_handles
                     )
+                    repair_validation_detail = checked.failure_detail
                     if repaired.finish_reason == "stop":
                         parsed, response = checked, repaired
+                    else:
+                        repair_validation_detail = "repair_completion_not_confirmed"
                     if observe_dispatch is not None:
                         observe_dispatch(
                             GroundedDispatchObservation(
                                 "repair",
                                 augmented,
                                 repaired,
-                                checked.failure_detail,
+                                repair_validation_detail,
                                 checked.canonicalization_operation,
                             )
                         )

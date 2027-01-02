@@ -1302,6 +1302,7 @@ def _apply_workspace_source_preferences(
     enabled: bool,
     question: str,
     explicit: list[str] | None,
+    published_names: dict[str, str] | None = None,
 ) -> None:
     allowed = set(scope.document_ids)
     if explicit is not None and not set(explicit) <= allowed:
@@ -1321,8 +1322,14 @@ def _apply_workspace_source_preferences(
     for source in record.sources:
         if not source.active or not source.document_id:
             continue
-        filename = source.display_name
-        for name in (filename, Path(filename).stem, source.document_id):
+        filename = (published_names or {}).get(source.document_id, source.display_name)
+        for name in (
+            filename,
+            Path(filename).stem,
+            source.display_name,
+            Path(source.display_name).stem,
+            source.document_id,
+        ):
             key = " ".join(name.casefold().split())
             if key:
                 names.setdefault(key, set()).add(source.document_id)
@@ -1462,17 +1469,23 @@ def run_workspace_query(
     source_scope, selected_logical, document_scope = _resolve_workspace_source_scope(
         record, source_ids=source_ids
     )
+    if control is not None:
+        control.checkpoint("pre_resolve")
+    snapshot = runtime.publication.resolve_snapshot(
+        record.backing_corpus_name, bound_snapshot_id
+    )
     _apply_workspace_source_preferences(
         record,
         source_scope,
         enabled=runtime.settings.retrieval_quality.source_prioritization_enabled,
         question=normalized,
         explicit=preferred_document_ids,
-    )
-    if control is not None:
-        control.checkpoint("pre_resolve")
-    snapshot = runtime.publication.resolve_snapshot(
-        record.backing_corpus_name, bound_snapshot_id
+        published_names={
+            entry.document_id: entry.source_name
+            for entry in snapshot.corpus_manifest.documents
+        }
+        if runtime.settings.retrieval_quality.source_prioritization_enabled
+        else None,
     )
     source_inventory = _capture_workspace_source_inventory(
         runtime,

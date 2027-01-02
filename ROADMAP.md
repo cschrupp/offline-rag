@@ -3703,3 +3703,12 @@ The six-case KDV-06C development campaign is complete and accepted. Follow the
 for the opt-in integration candidate, the return to SP06–SP09, and the proposed
 unseen-question comparison. Revisit KDV-07 only if separate evidence establishes
 a repeatable sufficiency gap.
+
+### Canonical quality convergence
+
+GTS-03 is accepted as a closed feasibility investigation. The integration
+candidate applies corrected source preference scheduling, the exact optional
+GTS-02 synthesis policy and bounded grounded-answer repair in the canonical
+application. See [scope, configuration and qualification](docs/evidence/retrieval-quality/CANONICAL_QUALITY_CONVERGENCE.md).
+The three capabilities default to disabled. The broader source-repair work,
+CRBR-04 and independent live qualification retain their separate gates.

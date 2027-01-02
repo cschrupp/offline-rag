@@ -132,8 +132,12 @@ def test_repair_negative_paths(
     tmp_path, monkeypatch, scenario, expected_calls, success
 ):
     checkpoint = OperationHandle.checkpoint
+    active_operation = None
 
     def controlled_checkpoint(operation, stage):
+        nonlocal active_operation
+        if stage == "before_grounded_response_repair_admission":
+            active_operation = operation
         if (
             scenario == "cancel_before_repair"
             and stage == "before_grounded_response_repair_admission"
@@ -183,9 +187,8 @@ def test_repair_negative_paths(
 
         def measure(request):
             if scenario == "deadline_before_repair" and len(request.messages) > 2:
-                monkeypatch.setattr(
-                    OperationHandle, "remaining_seconds", lambda _operation: 0.0
-                )
+                assert active_operation is not None
+                active_operation.deadline_mono = 0.0
             if scenario == "measurement_unavailable":
                 return None
             repair = len(request.messages) > 2
@@ -263,8 +266,8 @@ def test_source_names_are_resolved_within_unchanged_scope():
 
 def test_retrieval_recovery_does_not_replenish_repair(tmp_path, monkeypatch):
     from tests.unit.app.test_conditional_recovery_product_api import (
-        _QualifiedRewriteStub,
         _enable_experimental_recovery,
+        _QualifiedRewriteStub,
     )
 
     with _conversation_client(tmp_path) as (client, runtime, capture, generator):
@@ -311,3 +314,74 @@ def test_retrieval_recovery_does_not_replenish_repair(tmp_path, monkeypatch):
         assert len(rewriter.calls) == 1
         assert [len(request.messages) for request in requests] == [2, 3, 2]
         assert len(capture["assemble_queries"]) == before + 2
+
+
+def test_workspace_repair_wire_custody(tmp_path):
+    import httpx
+
+    from offline_rag.generation.openai_compatible import OpenAICompatibleGenerator
+
+    with _conversation_client(tmp_path) as (client, runtime, _, generator):
+        workspace, _, _, _ = _seed_workspace(client, key="qc-wire")
+        runtime.settings.generation.response_repair_enabled = True
+        captured = []
+        measured = []
+
+        def provider(request):
+            content = {
+                "abstain": False,
+                "blocks": [{"text": "A sourced statement."}],
+                "abstention_reason": None,
+            }
+            if captured:
+                content["blocks"][0]["evidence_handles"] = ["E1"]
+            raw = json.dumps(
+                {
+                    "choices": [
+                        {
+                            "message": {"content": json.dumps(content)},
+                            "finish_reason": "stop",
+                        }
+                    ]
+                }
+            ).encode()
+            captured.append((request.content, raw))
+            return httpx.Response(200, content=raw, request=request)
+
+        def measure(body):
+            measured.append(body)
+            return VerifiedRequestMeasurement(1500, 8192, "synthetic-httpx")
+
+        with httpx.Client(transport=httpx.MockTransport(provider)) as http:
+            adapter = OpenAICompatibleGenerator(
+                runtime.settings, client=http, verified_measurement=measure
+            )
+            generator.generate = adapter.generate
+            generator.generate_with_timeout = adapter.generate_with_timeout
+            generator.measure_request = adapter.measure_request
+            response = client.post(
+                f"/v1/workspaces/{workspace}/conversation/turn",
+                json={"question": "What does Alpha describe?"},
+            )
+        assert response.status_code == 200, response.text
+        assert response.json()["status"] == "answered"
+        assert len(captured) == 2
+        for index, ((request_bytes, response_bytes), rendered) in enumerate(
+            zip(captured, measured, strict=True), start=1
+        ):
+            (tmp_path / f"wire-{index}-request.json").write_bytes(request_bytes)
+            (tmp_path / f"wire-{index}-response.json").write_bytes(response_bytes)
+            assert json.loads(request_bytes) == rendered
+            assert json.loads(response_bytes)["choices"][0]["finish_reason"] == "stop"
+        initial, repair = (json.loads(pair[0]) for pair in captured)
+        assert repair["messages"][:-1] == initial["messages"]
+        assert repair["response_format"] == initial["response_format"]
+        initial_model_text = json.loads(captured[0][1])["choices"][0]["message"][
+            "content"
+        ]
+        assert (
+            json.loads(repair["messages"][-1]["content"].split("\n", 1)[1])[
+                "untrusted_rejected_output"
+            ]
+            == initial_model_text
+        )

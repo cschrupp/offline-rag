@@ -215,13 +215,6 @@ def prepare_conversation_turn(
     source_scope, selected_logical, document_scope = _resolve_workspace_source_scope(
         record, source_ids=source_ids
     )
-    _apply_workspace_source_preferences(
-        record,
-        source_scope,
-        enabled=runtime.settings.retrieval_quality.source_prioritization_enabled,
-        question=validated[0],
-        explicit=preferred_document_ids,
-    )
 
     # 9. Bind immutable snapshot (scientific publication identity).
     if control is not None:
@@ -242,6 +235,19 @@ def prepare_conversation_turn(
                 ),
             ) from exc
         raise
+    _apply_workspace_source_preferences(
+        record,
+        source_scope,
+        enabled=runtime.settings.retrieval_quality.source_prioritization_enabled,
+        question=validated[0],
+        explicit=preferred_document_ids,
+        published_names={
+            entry.document_id: entry.source_name
+            for entry in snapshot.corpus_manifest.documents
+        }
+        if runtime.settings.retrieval_quality.source_prioritization_enabled
+        else None,
+    )
     source_inventory = _capture_workspace_source_inventory(
         runtime,
         record=record,
