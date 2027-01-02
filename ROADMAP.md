@@ -3720,3 +3720,47 @@ Authoritative provider request measurement is a separate, nonblocking runtime
 compatibility item (`seneca-cw2.13`). Independent acquisition and synthesis
 qualification (`seneca-cw2.14`) awaits reference freeze and execution approval.
 Production promotion (`seneca-cw2.15`) retains its separate gate.
+
+### Seneca release critical path
+
+| Milestone | Evidence already available | Remaining acceptance and dependency |
+| --- | --- | --- |
+| Reference freeze and execution readiness · seneca-cw2.16 | 36 source-bound draft questions, controlled 7/12 pilot exposure, accepted canonical code, retained supervisor and synthetic custody | Independent proposition adjudication, sealed ledger and complete captured synthetic run on verified isolated derivatives with denied egress. |
+| Provider-free acquisition · seneca-cw2.14 | S1 replay 24/24 and 72-cell paired plan | After readiness acceptance and execution authority, collect complete paired observations on the independent population. |
+| Live technical pilot · seneca-cw2.19 | Frozen GTS-02 prompt identity and existing custody machinery | After acquisition review and separate Human authority, complete at most 36 physical submissions and blinded assessment. Repair stays off. |
+| Capability disposition · seneca-cw2.15 | Optional controls default off and disabled hashes match main | Apply the predeclared criteria below. Record eligible opt-in capabilities and safe deferrals. A 72-call extension requires a specific unresolved acceptance decision and separate approval. |
+| Canonical merge qualification · seneca-cw2.17 | Provider-free implementation accepted, 114 targeted passes, prior baseline-relative results | Pin base/head, reconcile materially changed paths, pass required hosted CI and obtain Human merge authority. No automatic activation. |
+| Product readiness and release candidate · seneca-cw2.18 | Existing ingestion, publication, workspace, CUDA, capture and build evidence | Verify coverage against the release commit and distribution artifacts. Run only uncovered or materially affected checks. Release requires a separate disposition. |
+
+**Scientific promotion criteria to freeze before execution.** For S1, require
+a demonstrated paired gain in semantically sufficient evidence among exposed
+queries, with exact reference recovery reported separately. Review useful
+evidence displaced, neutral and unresolved controls, provenance, and measured
+latency/token costs. For synthesis, require a blinded paired gain in support
+or material technical completeness without a demonstrated regression in
+material attribution, numerical applicability, citation support or appropriate
+abstention. Retain failed first-pass contracts in the denominator. A material
+unsupported operational recommendation or scope violation blocks promotion of
+the affected option. If benefit is absent, cost is unacceptable to the Human,
+or findings are inconclusive, keep the option off. Record the judged
+propositions and paired outcomes before unblinding. Do not claim general
+superiority from the pilot. Freeze applicable latency and cost tolerances
+against the intended deployment before execution.
+
+**Bounded release checks.** Verify clean supported installation and offline
+asset provisioning; representative ingestion including clear unsupported-file
+behavior; workspace creation, source updates, snapshot publication,
+cancellation and restart recovery; reopening existing workspaces and context
+binding upgrade; configured CPU/GPU placement and expected failure/fallback
+behavior; authorized inference settings, timeout and provider errors; bounded
+interactive latency and resource use on the supported configuration;
+persistence integrity after restart and failure; signed-off build artifacts,
+checksums, reproducible packaging and an installation/rollback smoke. Reuse
+existing evidence for these checks where configuration and identities match.
+Document shared test debt and any supported operational limitations.
+
+Release blockers require evidence of a failed established criterion. LAN
+repair availability, adaptive acquisition, semantic profile expansion,
+embedding modernization and advanced source recognition remain outside the
+critical path absent such a defect. Optional activation is separate from
+code merge and from release.

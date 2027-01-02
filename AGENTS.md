@@ -561,3 +561,15 @@ This `AGENTS.md` defines **how to work**.
 The active Relay / slice artifacts define **what is currently allowed**.
 
 Neither substitutes for the other.
+
+### Release convergence
+
+Use the release milestones in ROADMAP.md as the critical path. Classify
+findings as demonstrated release blockers against an established criterion,
+non-blocking limitations, or future improvements. Only a demonstrated blocker
+justifies requesting corrective work beyond the authorized scope. Reuse
+applicable qualification evidence. Preserve primary evidence and the canonical
+application. Keep code merge, optional capability activation and release as
+separate decisions. Defer optional research unless a demonstrated critical
+product defect requires it. An extended comparison requires a specific
+unresolved release criterion and separate authorization.
