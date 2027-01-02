@@ -1,4 +1,4 @@
-import { screen, waitFor, within } from "@testing-library/react";
+import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { renderApp } from "./render";
@@ -431,6 +431,51 @@ describe("Slice 16D-B Ask & Evidence workspace", () => {
     });
     expect(bodies[0]).not.toHaveProperty("source_ids");
     mock.restore();
+  });
+
+  it("sends preferred document identities without restricting all-active search", async () => {
+    const user = userEvent.setup();
+    const bodies: Array<Record<string, unknown>> = [];
+    const mock = installFetchMock(async (call) => {
+      if (call.url === "/v1/capabilities") {
+        return jsonResponse({ ...capabilities(), source_prioritization: true });
+      }
+      if (call.url === "/health/ready") return jsonResponse({ status: "ready" });
+      if (call.url === "/v1/workspaces/ws_1" && call.method === "GET") {
+        return jsonResponse(workspace({
+          workspace_id: "ws_1", title: "Ask Desk", revision: 5,
+          source_count: 2, status: "active", current_snapshot_id: "snap_1",
+        }));
+      }
+      if (call.url === "/v1/workspaces/ws_1/sources") {
+        return jsonResponse({
+          workspace_id: "ws_1", revision: 5,
+          sources: [
+            source({ source_id: "src_1", document_id: "doc_alpha", display_name: "Alpha.pdf" }),
+            source({ source_id: "src_2", document_id: "doc_beta", display_name: "Beta.pdf" }),
+          ],
+        });
+      }
+      if (call.url === "/v1/workspaces/ws_1/conversation/turn" && call.method === "POST") {
+        bodies.push(JSON.parse(String(call.body)));
+        return jsonResponse(queryResponse());
+      }
+      return errorResponse("not_found", "x", 404);
+    });
+    try {
+      renderApp("/workspaces/ws_1");
+      const priority = await screen.findByRole("group", { name: "Prioritize sources" });
+      await user.click(within(priority).getByRole("checkbox", { name: "Alpha.pdf" }));
+      fireEvent.change(screen.getByLabelText("Ask a follow-up"), {
+        target: { value: "Compare the two sources." },
+      });
+      await user.click(screen.getByRole("button", { name: "Send" }));
+      await waitFor(() => expect(bodies).toHaveLength(1));
+      expect(bodies[0]?.preferred_document_ids).toEqual(["doc_alpha"]);
+      expect(bodies[0]).not.toHaveProperty("source_ids");
+    } finally {
+      mock.restore();
+    }
   });
 
   it("mode=subset always sends explicit source_ids even when all known sources are checked", async () => {
