@@ -101,6 +101,14 @@ class ProductTraceSourceScope(BaseModel):
         default_factory=list, exclude_if=lambda value: not value
     )
 
+    source_preference_origin: Literal["explicit", "text"] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    source_preference_status: (
+        Literal["resolved", "ambiguous", "unresolved", "excluded", "neutral", "cleared"]
+        | None
+    ) = Field(default=None, exclude_if=lambda value: value is None)
+
 
 class ProductTraceIdentitySummary(BaseModel):
     model_config = ConfigDict(extra="forbid")

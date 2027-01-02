@@ -1314,6 +1314,8 @@ def _apply_workspace_source_preferences(
         return
     if explicit is not None:
         scope.preferred_document_ids = sorted(set(explicit))
+        scope.source_preference_origin = "explicit"
+        scope.source_preference_status = "resolved" if explicit else "cleared"
         return
 
     # Detect ambiguity against the whole authenticated inventory, even if a
@@ -1338,16 +1340,75 @@ def _apply_workspace_source_preferences(
     for name, ids in names.items():
         for match in re.finditer(r"(?<!\w)" + re.escape(name) + r"(?!\w)", normalized):
             matches.append((match.start(), match.end(), ids))
+    comparison = re.match(r"^(?:compare|contrast)\b", normalized) is not None
+    instruction = re.search(
+        r"\b(?:using|according to|based on|without|excluding)\b", normalized
+    )
+    if not matches:
+        if comparison or instruction:
+            scope.source_preference_origin = "text"
+            scope.source_preference_status = "unresolved"
+        else:
+            scope.source_preference_status = "neutral"
+        return
+
+    scope.source_preference_origin = "text"
+    scope.source_preference_status = "unresolved"
+    if re.search(
+        r"\b(?:without|exclude|excluding|except|avoid|not|no|ignore)\b", normalized
+    ):
+        scope.source_preference_status = "excluded"
+        return
+
     preferred: set[str] = set()
-    for start, end, ids in matches:
-        if any(
-            a <= start and end <= b and (a, b) != (start, end) for a, b, _ in matches
-        ):
+    spans: list[tuple[int, int]] = []
+    for start, end, ids in sorted(matches, key=lambda match: (match[0], -match[1])):
+        if spans and start < spans[-1][1]:
+            if end > spans[-1][1]:
+                scope.source_preference_status = "ambiguous"
+                return
             continue
         if len(ids) != 1:
+            scope.source_preference_status = "ambiguous"
             return
-        preferred.update(ids & allowed)
-    scope.preferred_document_ids = sorted(preferred)
+        if not ids <= allowed:
+            return
+        preferred.update(ids)
+        spans.append((start, end))
+
+    # Recognize only simple positive clauses. Replace matched names with a
+    # marker so conjunctions inside a verified title are left intact.
+    if "@" in normalized:
+        return
+    shape = normalized
+    for start, end in reversed(spans):
+        shape = shape[:start] + "@" + shape[end:]
+    if re.search(
+        r"\b(?:another|unidentified|unnamed|unspecified)\s+(?:source|manual|document|textbook)\b",
+        shape,
+    ):
+        return
+    source_list = r"@(?:(?:\s+(?:and|with|versus|vs\.?)\s+|,\s*(?:and\s+)?)@)*"
+    qualifier = r"(?:\s+(?:about|on|for|regarding|in|over)\s+[^@]+)?"
+    if comparison:
+        recognized = len(spans) >= 2 and re.fullmatch(
+            r"(?:compare|contrast)\s+" + source_list + qualifier + r"[?.]?", shape
+        )
+    else:
+        named_subject = re.fullmatch(
+            r"(?:what|how|why)\s+(?:does|do|did)\s+@\s+[^@]+", shape
+        )
+        using_sources = re.fullmatch(
+            r"[^@]*\b(?:using|according to|based on)\s+"
+            + source_list
+            + qualifier
+            + r"[?.]?",
+            shape,
+        )
+        recognized = named_subject or using_sources
+    if recognized:
+        scope.preferred_document_ids = sorted(preferred)
+        scope.source_preference_status = "resolved"
 
 
 def _capture_workspace_source_inventory(

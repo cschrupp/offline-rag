@@ -38,24 +38,44 @@ increased completion length and benefits that depend on the supplied context.
 
 The workspace API accepts optional `preferred_document_ids` on query and conversation
 requests. Existing `source_ids` remain the hard search scope. The UI shows the
-preference control when the running service advertises the capability. Without
-an explicit override, complete case-folded title, filename, established display
-name or document-ID matches may set a preference. Ambiguous textual matches
-leave the default ordering intact. No alias table is inferred from historical
-queries. Both the published filename and current workspace display name are
-admitted aliases. Enabling S1 changes context identity and may require the
-existing context-upgrade operation.
+preference control when the running service advertises the capability.
+Text recognition uses complete authenticated names and document identifiers in
+a small positive grammar. It supports direct comparisons between named
+sources, source-use clauses such as “using” and “according to”, and questions
+that ask what a named source says. Published filenames and current workspace
+display names supply names and filename stems. Ambiguous or out-of-scope
+mentions, mixed identified and unidentified sources, exclusionary wording
+and unsupported sentence forms preserve ordinary ordering. Operation traces
+record the origin when present and the resolution status. Enabling S1 changes
+context identity and may require the existing context-upgrade operation.
 
-The first repair policy targets the unresolved GTS-03 missing structured handles
-shape. It requires a completed response and matching authoritative request
-measurements for the original and expanded requests. It reserves the original
-completion allowance and configured safety margin. One operation allowance is
-shared by the initial and retrieval-recovery paths. The repair submission has
-no implicit transport retry and uses the remaining original deadline. Existing
-validation handles the returned answer, including citations and abstention.
-Adapters without an attested measurement binding continue ordinary answering
-with repair unavailable. The generic OpenAI-compatible deployment supplies no
-default attestation. The injectable adapter boundary was qualified synthetically.
+The initial repair capability is **missing structured evidence handles
+repair**. Eligibility requires the canonical validator code
+`answer_block_keys_invalid`, exactly one missing field `evidence_handles`
+and zero unexpected fields at the failing block. The original provider must
+return a complete response with `finish_reason=stop`. Deterministic nullable
+abstention-reason canonicalization remains first. Malformed JSON, wrong or
+unknown handles, other missing fields, extra fields, incomplete outputs and
+provider failures remain ineligible for model-assisted repair.
+
+Admission requires matching authoritative measurements for the original and
+expanded requests, the original completion allowance, the configured safety
+margin and a live original operation deadline with cancellation checks.
+One allowance is shared across initial answering and conditional retrieval
+recovery. The repair submission uses the remaining deadline and does not
+retry on transport failure. Its output passes the same canonical validation
+and publication path.
+
+Read-only QC-IR01 inspection matched the historical model identifier,
+PolyStrata build, reported 65,536-token context and chat-template digest.
+The local tokenizer files still match the retained digests. Four historical
+interactions with the frozen grounded schema recorded a 289-token difference
+between locally rendered messages and provider input accounting. That
+constant has qualified scope only for those retained interactions. The
+current normal application factory cannot attest the complete current
+schema-framed request or bind a verified provider measurement. The ordinary
+LAN configuration therefore skips model-assisted repair. No generation
+submission was needed to establish this blocker.
 
 Private evaluation observes individual model-visible generation attempts.
 Authorized HTTP client capture retains exact transport bodies when enabled.
@@ -65,7 +85,7 @@ adapter's parsed payload is distinct from captured HTTP bytes.
 ## Proposed independent qualification
 
 The private review package contains a 36-question working population and
-SHA-verified source-side reference seeds. Complete independent source judgments
+SHA-verified source-side reference seeds. QC-IR01 revised the unsealed draft and checked the four conflict cases against the original PDF pages. Complete independent source judgments
 and review the draft for semantic overlap before freezing it. A 12-question
 pilot spans all eight categories. The remaining 24 are held out of pilot
 decisions. Keep source requests and source-neutral questions in both groups.

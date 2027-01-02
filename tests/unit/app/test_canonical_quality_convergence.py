@@ -81,6 +81,17 @@ def test_workspace_quality_controls(tmp_path, bits):
         )
         assert response.status_code == 200, response.text
         assert response.json()["status"] == "answered", response.text
+        trace = response.json()["query_trace_id"]
+        diagnostic = client.get(f"/v1/workspaces/{workspace}/diagnostics/{trace}")
+        assert diagnostic.status_code == 200
+        scope = diagnostic.json()["source_scope"]
+        assert len(scope["document_ids"]) == 2
+        if source:
+            assert scope["preferred_document_ids"] == [alpha_document]
+            assert scope["source_preference_origin"] == "explicit"
+            assert scope["source_preference_status"] == "resolved"
+        else:
+            assert "source_preference_origin" not in scope
         assert len(capture["assemble_queries"]) == before + 1
         assert len(requests) == (2 if repair else 1)
         digest = hashlib.sha256(requests[0].messages[0].content.encode()).hexdigest()
@@ -239,11 +250,38 @@ def test_source_names_are_resolved_within_unchanged_scope():
         record,
         scope,
         enabled=True,
-        question="Compare ALPHA Manual with Beta Manual.pdf and Gamma.",
+        question="Compare ALPHA Manual with Beta Manual.pdf.",
         explicit=None,
     )
     assert scope.preferred_document_ids == ["doc_alpha", "doc_beta"]
     assert scope.document_ids == ["doc_alpha", "doc_beta"]
+    scope.preferred_document_ids = []
+    for question, status in [
+        ("Explain without relying on Alpha Manual.", "excluded"),
+        ("Compare Alpha Manual with an unidentified manual.", "unresolved"),
+        (
+            "Compare Alpha Manual with Beta Manual and an unidentified manual.",
+            "unresolved",
+        ),
+        ("Compare Alpha Manual with Gamma.", "unresolved"),
+        ("What does compensation mean?", "neutral"),
+        ("I saw Alpha Manual yesterday.", "unresolved"),
+    ]:
+        _apply_workspace_source_preferences(
+            record, scope, enabled=True, question=question, explicit=None
+        )
+        assert scope.preferred_document_ids == []
+        assert scope.source_preference_status == status
+    _apply_workspace_source_preferences(
+        record,
+        scope,
+        enabled=True,
+        question="Explain using Original Alpha.pdf.",
+        explicit=None,
+        published_names={"doc_alpha": "Original Alpha.pdf"},
+    )
+    assert scope.preferred_document_ids == ["doc_alpha"]
+    assert scope.source_preference_status == "resolved"
     scope.preferred_document_ids = []
     record.sources[2].display_name = "Alpha Manual.pdf"
     _apply_workspace_source_preferences(
@@ -316,37 +354,102 @@ def test_retrieval_recovery_does_not_replenish_repair(tmp_path, monkeypatch):
         assert len(capture["assemble_queries"]) == before + 2
 
 
-def test_workspace_repair_wire_custody(tmp_path):
+@pytest.mark.parametrize(
+    ("scenario", "calls", "answered"),
+    [
+        ("success", 2, True),
+        ("initial_reset", 2, True),
+        ("malformed_provider_body", 1, False),
+        ("malformed_model_output", 1, False),
+        ("invalid_repair", 2, False),
+        ("repair_transport_error", 2, False),
+        ("cancel_before", 1, False),
+        ("cancel_during", 2, False),
+        ("deadline", 1, False),
+        ("unexpected_provider_exception", 2, False),
+    ],
+)
+def test_workspace_repair_wire_custody(
+    tmp_path, monkeypatch, scenario, calls, answered
+):
     import httpx
 
     from offline_rag.generation.openai_compatible import OpenAICompatibleGenerator
 
+    active = None
+    original_checkpoint = OperationHandle.checkpoint
+
+    def checkpoint(operation, stage):
+        nonlocal active
+        if stage == "before_initial_repair_measurement":
+            active = operation
+        if stage == "before_grounded_response_repair_admission":
+            if scenario == "cancel_before":
+                operation.signal_cancel(CancelReason.CLIENT_DISCONNECT)
+            elif scenario == "deadline":
+                operation.deadline_mono = 0
+        return original_checkpoint(operation, stage)
+
+    monkeypatch.setattr(OperationHandle, "checkpoint", checkpoint)
     with _conversation_client(tmp_path) as (client, runtime, _, generator):
         workspace, _, _, _ = _seed_workspace(client, key="qc-wire")
         runtime.settings.generation.response_repair_enabled = True
-        captured = []
+        captures = []
         measured = []
 
         def provider(request):
-            content = {
-                "abstain": False,
-                "blocks": [{"text": "A sourced statement."}],
-                "abstention_reason": None,
-            }
-            if captured:
-                content["blocks"][0]["evidence_handles"] = ["E1"]
-            raw = json.dumps(
+            index = len(captures) + 1
+            captures.append(
                 {
-                    "choices": [
-                        {
-                            "message": {"content": json.dumps(content)},
-                            "finish_reason": "stop",
-                        }
-                    ]
+                    "index": index,
+                    "correlation_id": request.headers["X-Seneca-Request-ID"],
+                    "available_response_bytes": False,
                 }
-            ).encode()
-            captured.append((request.content, raw))
-            return httpx.Response(200, content=raw, request=request)
+            )
+            record = captures[-1]
+            (tmp_path / f"wire-{index}-request.json").write_bytes(request.content)
+            if index == 2 and scenario == "repair_transport_error":
+                record["transport"] = "ReadError"
+                raise httpx.ReadError("synthetic incomplete exchange", request=request)
+            if index == 2 and scenario == "unexpected_provider_exception":
+                record["transport"] = "RuntimeError"
+                raise RuntimeError("synthetic provider boundary exception")
+
+            status = 200
+            if index == 1 and scenario == "initial_reset":
+                status = 500
+                raw = b'{"error":"wsarecv: an existing connection was forcibly closed by the remote host"}'
+            elif scenario == "malformed_provider_body":
+                raw = b"{"
+            else:
+                content = {
+                    "abstain": False,
+                    "blocks": [{"text": "A sourced statement."}],
+                    "abstention_reason": None,
+                }
+                if index == 2:
+                    content["blocks"][0]["evidence_handles"] = [
+                        "E999" if scenario == "invalid_repair" else "E1"
+                    ]
+                model_text = (
+                    "{" if scenario == "malformed_model_output" else json.dumps(content)
+                )
+                raw = json.dumps(
+                    {
+                        "choices": [
+                            {
+                                "message": {"content": model_text},
+                                "finish_reason": "stop",
+                            }
+                        ]
+                    }
+                ).encode()
+            (tmp_path / f"wire-{index}-response.bin").write_bytes(raw)
+            record.update(available_response_bytes=True, status=status)
+            if index == 2 and scenario == "cancel_during":
+                assert active is not None
+                active.signal_cancel(CancelReason.CLIENT_DISCONNECT)
+            return httpx.Response(status, content=raw, request=request)
 
         def measure(body):
             measured.append(body)
@@ -359,29 +462,57 @@ def test_workspace_repair_wire_custody(tmp_path):
             generator.generate = adapter.generate
             generator.generate_with_timeout = adapter.generate_with_timeout
             generator.measure_request = adapter.measure_request
-            response = client.post(
-                f"/v1/workspaces/{workspace}/conversation/turn",
-                json={"question": "What does Alpha describe?"},
-            )
-        assert response.status_code == 200, response.text
-        assert response.json()["status"] == "answered"
-        assert len(captured) == 2
-        for index, ((request_bytes, response_bytes), rendered) in enumerate(
-            zip(captured, measured, strict=True), start=1
-        ):
-            (tmp_path / f"wire-{index}-request.json").write_bytes(request_bytes)
-            (tmp_path / f"wire-{index}-response.json").write_bytes(response_bytes)
-            assert json.loads(request_bytes) == rendered
-            assert json.loads(response_bytes)["choices"][0]["finish_reason"] == "stop"
-        initial, repair = (json.loads(pair[0]) for pair in captured)
-        assert repair["messages"][:-1] == initial["messages"]
-        assert repair["response_format"] == initial["response_format"]
-        initial_model_text = json.loads(captured[0][1])["choices"][0]["message"][
-            "content"
-        ]
-        assert (
-            json.loads(repair["messages"][-1]["content"].split("\n", 1)[1])[
-                "untrusted_rejected_output"
-            ]
-            == initial_model_text
+
+            def submit():
+                return client.post(
+                    f"/v1/workspaces/{workspace}/conversation/turn",
+                    json={"question": "What does Alpha describe?"},
+                )
+
+            if scenario == "unexpected_provider_exception":
+                try:
+                    response = submit()
+                except RuntimeError as exc:
+                    assert str(exc) == "synthetic provider boundary exception"
+                    response = None
+            else:
+                response = submit()
+        (tmp_path / "wire-bindings.json").write_text(
+            json.dumps(captures, indent=2) + "\n"
         )
+        assert (
+            bool(
+                response is not None
+                and response.status_code == 200
+                and response.json()["status"] == "answered"
+            )
+            == answered
+        )
+        assert len(captures) == calls
+        assert len({r["correlation_id"] for r in captures}) == 1
+        for r in captures:
+            index = r["index"]
+            assert (tmp_path / f"wire-{index}-request.json").is_file()
+            assert (tmp_path / f"wire-{index}-response.bin").is_file() == r[
+                "available_response_bytes"
+            ]
+        first = json.loads((tmp_path / "wire-1-request.json").read_bytes())
+        assert first == measured[0]
+        if scenario == "initial_reset":
+            assert (tmp_path / "wire-1-request.json").read_bytes() == (
+                tmp_path / "wire-2-request.json"
+            ).read_bytes()
+        if scenario == "success":
+            repair = json.loads((tmp_path / "wire-2-request.json").read_bytes())
+            assert repair == measured[1]
+            assert repair["messages"][:-1] == first["messages"]
+            assert repair["response_format"] == first["response_format"]
+            model_text = json.loads((tmp_path / "wire-1-response.bin").read_bytes())[
+                "choices"
+            ][0]["message"]["content"]
+            assert (
+                json.loads(repair["messages"][-1]["content"].split("\n", 1)[1])[
+                    "untrusted_rejected_output"
+                ]
+                == model_text
+            )
