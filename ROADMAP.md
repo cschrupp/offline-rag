@@ -3815,6 +3815,12 @@ recorded. The blinded assessment found context-dependent improvements and
 regressions. Independent review remains pending. Keep prompt promotion and
 CRBR-04 held.
 
+SOL accepted GTS-02 as a completed development investigation. GTS-03
+compared exact regeneration and feedback repair on two retained natural
+response-contract failures. Both strategies passed both cases. A bounded
+canonical repair design is prepared for review. Implementation and prompt
+promotion require separate disposition.
+
 The semantic-profile lineages remain distinct: SP01 is an accepted
 provider-free contract and deterministic preparation; SP02E is accepted
 provider-free; the fixed G1 experiment remains incomplete and retired, and no

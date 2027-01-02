@@ -239,6 +239,41 @@ general reliability or answer-quality gain. Keep prompt promotion and
 CRBR-04 held. Primary evidence and frozen assessments are delivered in
 an incremental private archive with checksum-bound historical references.
 
+### GTS-02 acceptance and GTS-03 repair feasibility
+
+SOL accepted GTS-02 at `66ab580888a04bfa214e536b7d2c969eec5d58f7`.
+The final incremental package and the 36-submission ledger remain unchanged.
+Baseline accepted 17/18, treatment 18/18, with 17 complete validated pairs.
+The treatment added 122 prompt tokens per pair, a median 87 completion
+tokens and a median 1.292 seconds across comparable client timings.
+Technical enrichment was context dependent. Instrument attribution and
+historical conflict limitations remain. NPHI and Archie required coverage
+was equivalent. The prompt remains a development candidate.
+
+GTS-03 qualified two naturally rejected grounded answers with retained
+exact outbound bodies: GTS-02 position 20 (missing block evidence handles)
+and historical KDV-06C saline A (missing nullable abstention reason).
+SP02 D2 and D4 retained rejected content but labeled their HTTP request
+bodies reconstructed. They were excluded from the exact regeneration
+comparison. The actual private runner passed four supervised loopback
+scenarios before four frozen LAN submissions. R1 and R2 both passed
+strict schema and handle validation on both cases. The review used opaque
+answer labels and froze its observations before arm disclosure.
+
+R2 preserved supported claims in both cases and made the T2 claims easier
+to trace to their evidence blocks. R1 also recovered both contracts.
+Compared with R1, R2 added 446 and 728 prompt tokens, with completion
+changes of +28 and −103 tokens. Prompt cache reuse followed execution
+order, so elapsed time differences do not isolate repair cost. These two
+cases establish feasibility and leave incremental reliability unmeasured.
+
+The candidate design places one optional repair attempt after deterministic
+canonicalization and validation in the existing generation executor. It
+retains the original context, schema, request deadline and attempt records.
+It requires context and dispatch budget admission and publishes only a
+fully validated result. Independent SOL review and separate implementation
+authority are pending. SAQ-03, CRBR-04 and SRI-02 retain their dispositions.
+
 ## Scope and disposition
 
 This increment reconciles the accepted CRBR-03 and AEA-R1 evidence with the semantic-profile and terminology roadmap. It completed SRI-01 with read-only artifact inspection and completed SAQ-01 using retained retrieval evidence. It prepared TIE-01 assessment criteria, three deterministic SAQ-02 replay policies, and exact GTS-01 paired request bodies from the retained KDV contexts.
