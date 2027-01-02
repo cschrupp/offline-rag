@@ -430,6 +430,28 @@ An experimental handoff containing only aggregate metrics, discrete classificati
 
 Retain primary evidence privately where required by source confidentiality, and provide authorized reviewers with an accessible review package.
 
+### Incremental experimental review packages
+
+Preserve original primary evidence and historical artifacts at their pinned
+local locations. Leave the original bytes and identities intact. Deliver new
+or changed evidence, scripts, configuration, qualification, analysis, and
+relevant roadmap and Beads changes in incremental review archives.
+
+Include a SHA-256 manifest for the files in the package and a separate manifest
+for historical dependencies. For each dependency record its filename,
+immutable local location, SHA-256, byte size, originating experiment, and role
+in reproducing or reviewing the new work. Reference unchanged requests, source
+PDFs, model and tokenizer artifacts, past review packages, and historical Beads
+exports when the reviewer already has them. Include a historical artifact only
+when explicitly requested or needed because the reviewer has not received it.
+Provide consolidated standalone archives only on explicit request.
+
+Before delivery, verify the package checksums and the availability and
+identities of referenced dependencies. Check for repeated archive dependencies,
+report compressed and uncompressed sizes, and identify the largest included
+files. State which evidence is included and which is referenced. Preserve
+primary evidence and reproducibility even when a smaller package is possible.
+
 ### Benchmark provenance and baseline evolution
 
 Distinguish an aspirational performance target from an empirically calibrated
